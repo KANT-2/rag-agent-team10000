@@ -44,6 +44,11 @@ def filter_by_models(chunks: list[dict], models: list[str], keep_unscoped: bool 
     - applicable_models 가 질문 모델과 하나라도 겹치면 남긴다.
     - models_source 가 document_default/unresolved 인 조각은 keep_unscoped=True 일 때 남긴다
       (적용 모델을 확인하지 못했다고 버리면 근거를 놓칠 수 있음. 실험으로 비교할 것).
+
+    ⚠ 주의 (2026-11-20 조각 v0.1 검증 결과): "X 모델에서 ○○ 되나요?" 같은 유사 제품 구분 질문은
+    **X가 빠진 조각**(예: ADF 절의 관련 모델에 DCP-T530DW 없음)이 바로 "안 된다"의 근거다.
+    이 함수로 엄격히 거르면 그 근거가 사라진다. 검색에서는 모델 일치를 가산점(재정렬·순위 보정)으로 쓰고,
+    생성 단계에 각 조각의 applicable_models 를 함께 보여 주는 방식을 먼저 시험할 것.
     """
     if not models:
         return list(chunks)
