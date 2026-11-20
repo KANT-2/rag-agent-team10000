@@ -1,0 +1,82 @@
+"""파이프라인(검색+생성)과 평가 실행기 사이의 약속.
+
+검색·생성 담당자는 아래 형태의 함수 하나를 만들면 평가 실행기에 연결된다.
+
+    from brag.tracing import Trace, RetryableError, RetrievalError, GenerationError
+
+    def answer(question: dict, trace: Trace) -> dict:
+        trace.query_used = "리라이트한 질문 (안 했으면 생략)"
+        trace.retrieval = {...}            # docs/data_contract.md 3절의 candidates 형식
+        trace.add_call("모델이름", input_tokens=1200, output_tokens=180)   # 생성 API를 부를 때마다
+        return {
+            "status": "answered",          # 또는 "no_evidence" (근거가 없어 거부)
+            "answer": "답변 문장",
+            "citations": [{"chunk_id": "...", "document_id": "...", "page_pdf": 41,
+                           "page_label": "35", "section": "...", "title": "...", "source_url": "..."}],
+        }
+
+오류는 예외로 알린다.
+- 네트워크 오류·HTTP 5xx  → RetryableError   (실행기가 시간이 남아 있으면 1회 재시도)
+- 검색 단계에서 실패       → RetrievalError
+- 생성 단계에서 실패       → GenerationError
+- 그 밖의 예외             → 실행기가 status "pipeline_error"로 기록 (원인 확인 필요)
+
+trace 에 기록한 호출·토큰은 오류나 시간 초과가 나도 그때까지의 값이 로그에 남는다.
+"""
+from __future__ import annotations
+
+import threading
+from dataclasses import dataclass, field
+
+
+class RetryableError(Exception):
+    """네트워크 오류 또는 HTTP 5xx. 발제문 기준으로 1회만 재시도한다.
+
+    stage 는 "retrieval" 또는 "generation". 재시도 후에도 실패하면 "<stage>_error" 상태가 된다.
+    """
+
+    def __init__(self, message: str = "", stage: str = "generation"):
+        super().__init__(message)
+        self.stage = stage
+
+
+class RetrievalError(Exception):
+    """검색 단계 실패 (색인 없음, 검색기 예외 등)."""
+
+
+class GenerationError(Exception):
+    """생성 단계 실패 (API 4xx, 응답 형식 오류 등)."""
+
+
+@dataclass
+class Trace:
+    """질문 1개를 처리하는 동안의 기록. 파이프라인이 채우고 실행기가 읽는다."""
+
+    calls: list[dict] = field(default_factory=list)
+    retrieval: dict | None = None
+    query_used: str | None = None
+    cache_hit: bool = False
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+
+    def add_call(self, model: str, input_tokens: int, output_tokens: int,
+                 cost_usd: float | None = None, measured: bool = True, purpose: str = "generation") -> None:
+        """과금되는 모델 호출 1회를 기록한다.
+
+        measured=False 는 API가 토큰 수를 주지 않아 추정한 값이라는 뜻이다.
+        cost_usd 를 생략하면 configs/eval.yaml 의 단가로 계산한다.
+        """
+        with self._lock:
+            self.calls.append({
+                "model": model, "purpose": purpose,
+                "input_tokens": int(input_tokens), "output_tokens": int(output_tokens),
+                "cost_usd": cost_usd, "measured": bool(measured),
+            })
+
+    def snapshot(self) -> dict:
+        with self._lock:
+            return {
+                "calls": [dict(c) for c in self.calls],
+                "retrieval": self.retrieval,
+                "query_used": self.query_used,
+                "cache_hit": self.cache_hit,
+            }

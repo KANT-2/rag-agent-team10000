@@ -93,23 +93,37 @@ PDF를 실제로 열어본 뒤 데이터 담당이 수정한다. 바꿀 때는 �
 
 ## 4. 답변 로그 (`runs/<run_id>/answers.jsonl`)
 
+평가 실행기(`scripts/run_eval.py`, `src/brag/runner.py`)가 자동으로 쓴다. 파이프라인은 직접 쓰지 않는다. 파이프라인 함수 모양은 `src/brag/tracing.py` 맨 위 설명을 따른다.
+
 ```json
 {
-  "run_id": "...", "question_id": "dev-001",
-  "generator": "모델 이름@버전", "prompt_version": "p1",
-  "status": "answered | no_evidence | retrieval_error | generation_error | timeout",
+  "run_id": "...", "config_hash": "...", "question_id": "dev-001", "origin": "public_dev", "type": "spec",
+  "target_models": ["DCP-T830DW"],
+  "status": "answered | no_evidence | retrieval_error | generation_error | pipeline_error | timeout",
   "answer": "...",
-  "citations": [{"chunk_id": "...", "title": "...", "source_url": "...", "page_pdf": 123, "section": "..."}],
-  "cache_hit": false,
+  "citations": [{"chunk_id": "...", "document_id": "...", "page_pdf": 123, "page_label": "118", "section": "...", "title": "...", "source_url": "..."}],
+  "error": {"type": "예외 이름", "message": "..."},
   "attempts": 1,
-  "tokens": {"input": 0, "output": 0, "measured": true},
-  "cost_usd": 0.0, "price_basis": "단가·통화·기준일",
-  "latency_ms_total": 0
+  "latency_ms_total": 0, "timed_out": false,
+  "tokens": {"input": 0, "output": 0, "total": 0, "measured": true},
+  "cost": 0.0, "cost_currency": "USD",
+  "calls": [{"model": "...", "purpose": "generation", "input_tokens": 0, "output_tokens": 0, "cost": 0.0, "measured": true}],
+  "cache_hit": false,
+  "query_original": "...", "query_used": "... (리라이트 결과)",
+  "meta": {"generator": "모델 이름@버전", "prompt_version": "p1"}
 }
 ```
 
-- `status` 의미: `no_evidence` = 검색은 정상인데 근거가 없어 거부, `retrieval_error` = 검색 단계 예외, `generation_error` = 생성 API 예외·형식 오류, `timeout` = 60초 초과.
-- 재시도는 네트워크·5xx 오류에 한해 1회. 재시도 시간·토큰·비용도 합산한다.
+- `status` 의미
+  - `answered`: 근거를 인용해 답함
+  - `no_evidence`: 검색은 정상인데 근거가 없어 거부
+  - `retrieval_error`: 검색 단계 예외
+  - `generation_error`: 생성 API 예외·형식 오류
+  - `pipeline_error`: 단계를 알 수 없는 예외 또는 잘못된 반환값 (코드 버그 가능성)
+  - `timeout`: 60초 초과
+- 재시도는 네트워크·5xx 오류(`RetryableError`)에 한해 1회. 재시도 시간·토큰·비용도 합산한다.
+- `cost`는 파이프라인이 준 값이 없으면 `configs/eval.yaml`의 단가로 계산한다. 단가가 없으면 `null`(미산정)이다.
+- 지표 계산(`scripts/score_run.py`)은 이 파일과 `retrieval.jsonl`을 읽는다. Hit@k는 `retrieval.jsonl`의 순위 목록을 쓴다. 우선순위는 `reranked` → `fused` → `vector` → `bm25`이며, chunk_id의 쪽 번호를 정답 근거 쪽과 비교한다.
 
 ## 5. 평가 질문 (`eval/*.jsonl`)
 

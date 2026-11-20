@@ -1,0 +1,74 @@
+"""평가 질문을 파이프라인에 넣어 실행하고 원본 로그를 runs/<run_id>/ 에 남긴다.
+
+예 (저장소 루트, 가상환경 켠 상태):
+    python scripts/run_eval.py --questions eval/questions.example.jsonl
+    python scripts/run_eval.py --questions eval/dev_questions.jsonl --pipeline brag.pipeline:answer --run-id 1123_B_rrf60
+
+- --pipeline 은 '모듈:함수'. 함수 모양은 src/brag/tracing.py 맨 위 설명을 따른다.
+- verified=false 인 질문(사람이 정답을 확인하지 않은 질문)은 기본적으로 빠진다. --include-unverified 로 포함.
+- 제한 시간·재시도는 configs/eval.yaml (기본 60초, 1회). 시험할 때만 --timeout 으로 바꾸고, 바꾼 값은 run_meta.json 에 남는다.
+다음 단계: python scripts/score_run.py runs/<run_id>
+"""
+from __future__ import annotations
+
+import argparse
+import sys
+from datetime import datetime
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+
+from brag.runner import git_state, load_pipeline, load_questions, run_questions, sha256_file  # noqa: E402
+
+
+def main() -> int:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="replace")
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--questions", required=True, type=Path, help="질문 JSONL 파일")
+    ap.add_argument("--pipeline", default="brag.demo_pipeline:answer", help="'모듈:함수' (기본: 데모)")
+    ap.add_argument("--run-id", help="결과 폴더 이름 (기본: 날짜시각_파이프라인)")
+    ap.add_argument("--include-unverified", action="store_true", help="verified=false 질문도 포함")
+    ap.add_argument("--limit", type=int, help="앞에서 N개만 실행 (빠른 확인용)")
+    ap.add_argument("--timeout", type=float, help="시험용: 제한 시간(초) 바꾸기. 공식 비교 실험에서는 쓰지 않는다")
+    args = ap.parse_args()
+
+    eval_cfg = yaml.safe_load((ROOT / "configs" / "eval.yaml").read_text(encoding="utf-8")) or {}
+    overrides = {}
+    if args.timeout is not None:
+        overrides["timeout_s"] = eval_cfg["timeout_s"] = args.timeout
+        print(f"주의: 제한 시간을 {args.timeout}초로 바꿨습니다 (공식 기준 60초). run_meta.json 에 기록됩니다.")
+
+    questions, skipped = load_questions(args.questions, args.include_unverified)
+    if args.limit:
+        questions = questions[: args.limit]
+    if not questions:
+        print("실행할 질문이 없습니다. (verified=false 질문만 있다면 --include-unverified 를 쓰거나 먼저 검증하세요)")
+        return 1
+    if skipped:
+        print(f"verified=false 질문 {skipped}개는 제외했습니다.")
+
+    fn = load_pipeline(args.pipeline)
+    short = args.pipeline.split(":")[0].split(".")[-1]
+    run_id = args.run_id or f"{datetime.now():%m%d_%H%M%S}_{short}"
+    out_dir = ROOT / "runs" / run_id
+    if (out_dir / "answers.jsonl").exists():
+        print(f"runs/{run_id} 에 이미 실행 기록이 있습니다. 기록을 지우지 않도록 다른 --run-id 를 쓰세요.")
+        return 1
+    meta = run_questions(
+        fn, args.pipeline, questions, out_dir, eval_cfg,
+        pipeline_config=getattr(sys.modules[fn.__module__], "CONFIG", None),
+        extra_meta={"questions_path": str(args.questions).replace("\\", "/"),
+                    "questions_sha256": sha256_file(args.questions),
+                    "skipped_unverified": skipped, "overrides": overrides, "git": git_state(ROOT)},
+    )
+    print(f"완료: {out_dir.relative_to(ROOT)}  (설정 해시 {meta['config_hash']})")
+    print(f"다음: python scripts/score_run.py runs/{run_id}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -7,7 +7,7 @@
 - 팀 저장소: https://github.com/KANT-2/rag-agent-team10000
 - 사용자 로컬 작업 폴더: `C:\dev\rag-teamwork`
 - 제출일: 2026-11-27
-- 조영우 부재 예정: 11/23~11/24. 팀원들이 독립적으로 진행할 수 있게 결정과 실행 방법을 기록한다.
+- 조영우 부재: **11/21(토)~11/24(화)**, 11/25(수) 복귀 예정(2026-11-20 조영우 알림으로 시작일을 11/23에서 11/21로 변경, 복귀일은 기존 계획 기준). 팀원들이 독립적으로 진행할 수 있게 결정과 실행 방법을 기록한다.
 
 ## 협업 방식
 
@@ -40,11 +40,39 @@ Claude와 Codex는 작업 전에 이 파일과 저장소의 현재 상태, 기�
 - 자료: 공식 PDF 2종 수집 완료, 해시는 `data/manifest/sources_manifest.json`. PDF 원문은 각자 `python scripts/fetch_sources.py`로 받는다(저장소에 없음). 구조 조사 결과는 `docs/data_contract.md` 0절.
 - 팀 합의: 아직 없음. 임시 담당(안중섭 데이터, 양성용 검색, 장충만 생성·화면, 조영우 평가)과 담당별 작업은 `docs/TEAM_TASK_GUIDE.md`(검증본, 팀 합의 전).
 - 데이터 규약: `docs/data_contract.md` v0.2 — `관련 모델:` 줄이 없어도 전 모델 적용으로 단정하지 않고 `unresolved`(미확인)를 둔다.
-- 커밋 상태: README 개편과 `fetch_sources.py` 비교 방식 변경(`aacbf6f`)까지 팀 GitHub `main`에 **푸시 완료**(2026-11-20 기준).
+- 커밋 상태: 평가 도구·내부 질문 후보·부재 인수인계(2026-11-20 "feat: 평가 실행기·채점기…" 커밋)까지 팀 GitHub `main`에 푸시. 팀원이 적어 PR 리뷰 없이 조영우 결정으로 `main`에 바로 올렸다. 다음 작업부터는 브랜치 + PR 권장.
 - 요구사항 대조: `docs/requirements_checklist.md` (발제문 요약 포함).
 - 미확인: 공개 개발 질문 10개, 허용 생성 모델·API 키·예산, 외부 모델로 자료 전송 가능 여부, 다른 팀원 PC 환경.
-- 코드: `scripts/fetch_sources.py`(PDF 수집 + 팀 manifest와 비교)만 있음. 파싱·검색·생성 코드는 아직 없음.
+- 코드
+  - `scripts/fetch_sources.py`: PDF 수집 + 팀 manifest와 비교
+  - 평가 도구: `scripts/run_eval.py`, `score_run.py`, `compare_runs.py`, `src/brag/`
+  - 파싱·검색·생성 코드는 아직 없다.
 - PDF 확인 방법: `python scripts/fetch_sources.py --verify` → 두 문서 모두 `[일치]`. 이 명령은 manifest를 수정하지 않는다. manifest를 덮어쓰는 것은 `--update-manifest`뿐이다.
+- 내부 검증 질문: `eval/extended_questions.candidates.jsonl`은 AI 초안이고 **사람 검증 전**(`verified: false`)이다. 검증 전 질문은 평가 실행기가 자동으로 뺀다.
+
+## 조영우 부재 중 인수인계 (11/21 토 ~ 11/24 화, 11/25 수 복귀 예정)
+
+**준비된 것 (11/20 조영우·Claude)**
+- 평가 실행기 `scripts/run_eval.py`
+  - 문항당 60초 제한, 네트워크·5xx만 1회 재시도
+  - 상태를 구분해 기록한다: 답변 / 근거 없음 / 검색 오류 / 생성 오류 / 파이프라인 오류 / 시간 초과
+- 채점기 `scripts/score_run.py`
+  - 발제문 지표와 분모로 계산한다: Answer/Evidence Accuracy, Hit@5, Abstention, 평균·P50·P95 지연, 토큰, 비용, 성공률·시간 초과율, 캐시 적중/미적중
+  - 공식(`public_dev`)과 내부(`extended`) 질문을 따로 집계한다.
+  - 사람 채점표 `grading_sheet.csv`를 만든다.
+- 비교표 `scripts/compare_runs.py`: A/B/C 실행이나 생성 모델 2개를 한 표로 비교한다.
+- 파이프라인 연결 약속: `src/brag/tracing.py` 맨 위 설명. 함수 하나 `answer(question, trace)`만 만들면 된다.
+- 내부 질문 후보와 검증 체크리스트: `eval/extended_questions.candidates.*`
+
+**부재 중 팀원이 할 일**
+1. **검색 담당(양성용)**: A/B/C 검색기를 `answer(question, trace)` 모양으로 감싼다. `trace.retrieval`에 후보·순위·점수를 넣는다(`docs/data_contract.md` 3절). 생성 전이라도 `status: "answered"`와 빈 답변으로 돌려주면 Hit@5만 먼저 측정할 수 있다.
+2. **생성 담당(장충만)**: 생성 모델을 부를 때마다 `trace.add_call(모델, 입력토큰, 출력토큰)`을 기록한다. 단가가 정해지면 `configs/eval.yaml`의 `prices`를 채운다.
+3. **누구든**: 공개 개발 질문 10개를 받으면 `eval/dev_questions.jsonl`에 넣는다. 형식은 `docs/data_contract.md` 5절, `origin: "public_dev"`로 한다.
+4. **실험 이름 규칙(제안)**: `--run-id 1123_A_vector`, `1123_B_rrf60`, `1123_C_rerank` 식으로 날짜_구성_설정. 같은 질문 파일로 돌린다.
+5. 실행 후 `reports/<run_id>.md`(원문 없음)를 커밋하고, 결과 요약을 이 파일에 남긴다.
+6. 결정이 필요하면 `docs/plan_and_roles.md` 3절 규칙을 따른다. 그래도 판단이 어려우면 팀 회의에서 정한 결정 담당자가 정한다.
+
+**조영우 복귀 후(11/25)**: 쌓인 `runs/`·`reports/`로 실패 분석(검색 누락·다른 모델 인용·부당 거부)과 개선 전후 비교를 한다.
 
 ## 작업 기록
 
@@ -242,8 +270,82 @@ Claude와 Codex는 작업 전에 이 파일과 저장소의 현재 상태, 기�
 **다음 담당자가 이어서 할 일**
 1. (팀원 전원) `git pull` 후 README의 "처음 시작하기"를 실행하고, `--verify` 결과(`[일치]` 여부)를 이 파일에 남긴다. 이것이 팀원 재실행 증빙의 첫 기록이 된다.
 
-
 ### 2026-11-20 — Codex
 
 - GitHub `main`에서 기존 폴더와 README를 확인했습니다. `src/brag/README.md`와 `reports/README.md`를 추가하고 루트 README의 폴더 표를 갱신했습니다.
 - GitHub에서 두 디렉터리와 README 링크가 표시되는 것을 확인했습니다. Python 기능 구현과 테스트는 이후 작업입니다.
+
+### 2026-11-20 — Claude (조영우 요청: 부재가 11/21부터로 앞당겨져 주말 할 일을 오늘 처리)
+
+- 병합 메모: 이 작업 중 Codex가 `main`에 4개 커밋(`7f17782`~`8267c52`: `src/brag/README.md`, `reports/README.md`, README 폴더 표, 이 파일의 Codex 기록)을 먼저 올렸다. Claude 커밋을 그 위에 rebase했다.
+  - README는 Codex의 "폴더 구조" 표 형식을 유지하고, 평가 도구·`tests/`를 반영해 칸을 갱신했다.
+  - `src/brag/README.md`에 이미 있는 평가 모듈 행을 추가했다.
+  - 강제 푸시는 하지 않았다.
+
+**작업 내용과 변경 파일**
+- 부재 일정 반영: `AI_WORKLOG.md`(프로젝트 정보, 인수인계 절 추가), `docs/TEAM_TASK_GUIDE.md`(전제, 4.4, 5절 일정표, 7절), `docs/plan_and_roles.md`(1~3절).
+  - 기존 11/23~24를 **11/21~24**로 고쳤다. 복귀일 11/25는 기존 계획 기준이며 조영우 확인이 필요하다.
+- 평가 도구 (새 파일)
+  - `src/brag/tracing.py`: 파이프라인 함수 약속(`answer(question, trace)`), `Trace`, `RetryableError`·`RetrievalError`·`GenerationError`
+  - `src/brag/runner.py`: 60초 제한(재시도 포함), RetryableError만 1회 재시도, 상태 구분, 토큰·비용 누적, 질문마다 즉시 기록, `verified:false` 질문 자동 제외, 설정 해시·질문 파일 해시·git 커밋 기록
+  - `src/brag/metrics.py`: 발제문 지표와 분모, 공식/내부 그룹 분리, 캐시 적중/미적중 분리, 다른 매뉴얼 인용·부당 거부·근거 없이 답한 비율, 사람 채점표 입출력, 원문 없는 보고서
+  - `src/brag/demo_pipeline.py`: 실행기 시험용 가짜 파이프라인(PDF·정답을 보지 않음)
+  - `scripts/run_eval.py`, `scripts/score_run.py`, `scripts/compare_runs.py`, `configs/eval.yaml`
+  - `tests/test_eval.py`: 단위 테스트 16개
+- 내부 검증 질문 후보 (Claude가 보조 에이전트에게 맡겨 작성): `eval/extended_questions.candidates.jsonl`(25문항), `eval/extended_questions.candidates.md`(검증 체크리스트)
+  - 유형: spec 5, howto 6, model_diff 7, complex 4, no_evidence 3. 이 중 3문항은 모델명만 바꾼 변형(`ext-mswap-*`)이다.
+  - 문서: 잉크젯 12, 레이저 13
+  - **모두 `verified: false`(사람 검증 전)**
+- 문서
+  - `docs/data_contract.md` 4절: 실제 로그 형식, `pipeline_error` 상태, `cost`/`cost_currency`, Hit@k 계산 기준
+  - `eval/README.md`: 후보 검증 방법, 평가 실행 방법
+  - `README.md`: 평가 실행 절, 폴더 표 갱신
+
+**실행한 검증과 결과 (실측)**
+- `python -m unittest discover -s tests -v` → **16개 모두 통과**(0.5초). 확인한 항목:
+  - 백분위 계산
+  - Hit@5 순위와 분모(정답 근거가 있는 정답형만)
+  - Answer Accuracy 분모(전체 문항, 누락·시간 초과 0점)
+  - Evidence 분모(거부 제외 정답형)
+  - Abstention, 부당 거부, 다른 매뉴얼 인용
+  - 비용 미산정 처리, 공식/내부 그룹 분리
+  - 재시도 1회 제한(토큰 누적), 재시도 대상 외 오류는 재시도 안 함
+  - 잘못된 반환값, 시간 초과 시 3초를 기다리지 않고 끊음
+- 데모 파이프라인 전체 흐름
+  - 첫 시도 실패를 흉내 냄 → `시도 2회` 후 answered
+  - `--timeout 1.5`와 4초 지연 → `timeout`(1504ms), 성공률 50%·시간 초과율 50%
+  - 채점표에 점수를 넣고 다시 채점 → Answer Accuracy 100%(근거 없음 자동 1점 포함), Evidence 0%
+  - `compare_runs.py` 표가 출력됐다.
+  - 같은 run-id로 다시 실행하면 기록을 지우지 않고 거부했다.
+  - 데모 결과 폴더는 커밋하지 않도록 삭제했다.
+- 질문 후보 검증
+  - 에이전트의 검증 스크립트: 25행, ID 중복 없음, 쪽 범위·대상 모델·필수 필드 이상 없음(`ERRORS: none`)
+  - 인쇄 쪽 번호가 `page.get_label()`과 일치했다.
+  - Claude가 2문항을 원문 텍스트로 직접 대조했다.
+    - `ext-model_diff-004`: 레이저 PDF 627쪽(인쇄 620) LAN 행 목록이 `DCP-L2605DW/DCP-L2640DW/HL-L2480DW/…`로 시작하고 HL-L2464DW가 없다.
+    - `ext-model_diff-001`: 잉크젯 64쪽(인쇄 58) ADF 절 `관련 모델`에 DCP-T530DW가 없다.
+  - 나머지 23문항은 사람 검증 전이다.
+
+**PDF에서 새로 확인된 점 (질문 작성 중 에이전트 관찰, 데이터 담당 참고)**
+- 레이저 일부 절은 `관련 모델`에 **범위 밖 모델만** 있다(예: 범용 인쇄, LDAP 인증, 인쇄 로그 저장, 수신 팩스 네트워크 전달). 대상 모델에는 없는 기능이다.
+- 레이저 오류 메시지 표·드럼 재설정 등은 `관련 모델:` 줄 없이 **모델 그룹 소제목**으로 절차를 나눈다. 청킹할 때 이 소제목으로 나눠야 다른 모델 절차가 섞이지 않는다.
+- ID 카드 복사(레이저 143쪽) 모델 그룹에 프린터인 HL-L2464DW가 들어 있다. 조작부 유형 기준 묶음이라 복사 기능 근거로 쓰면 오답이 될 수 있다.
+- 사양표가 모델별 기능을 가른다.
+  - 레이저: HL-L2464DW는 유선 LAN·ADF·에뮬레이션 목록에 없다. 대상 중 자동 양면 스캔·NFC는 MFC-L2885DW만 있다.
+  - 잉크젯: 유선 LAN은 T830DW/T835DW/MFC-T930DW만 있다. DCP-T530DW에는 ADF가 없다.
+
+**미해결 문제**
+- 질문 후보 25개의 사람 검증. 특히 다음 4문항은 해석이 필요하다.
+  - `ext-model_diff-004`: 사양표만 근거다.
+  - `ext-complex-002`: 한국을 '기타 국가'로 본 해석이다.
+  - `ext-complex-004`: 각주 번역 문구가 본문과 다르게 읽힌다.
+  - `ext-mswap-003`: 아이콘 이름이 그림에만 있다.
+- 시간 초과가 나도 파이썬은 스레드를 강제로 멈출 수 없다. 시간 초과된 파이프라인은 뒤에서 끝날 때까지 돌 수 있다(결과는 무시하고 timeout으로 기록). API 호출에 각자 타임아웃을 거는 것을 권장한다.
+- Answer/Evidence Accuracy는 사람 채점(또는 나중에 LLM 판정)이 필요하다. 지금은 채점표 방식이다.
+- 단가(`configs/eval.yaml` `prices`)가 비어 있어 비용은 "미산정"으로 나온다.
+- 실제 파이프라인으로는 아직 실행하지 않았다.
+- 이번 변경은 PR 리뷰 없이 `main`에 바로 커밋·푸시했다(조영우 결정: 팀원 부재). 팀원이 코드를 검토하고 의견을 이 파일이나 GitHub 이슈로 남겨 주면 좋다.
+
+**다음 담당자가 이어서 할 일**
+1. (조영우, 가능하면 오늘) `eval/extended_questions.candidates.md` 체크리스트로 질문 후보를 검증하고 `verified: true`로 바꾼다. 못 끝내면 남은 것을 팀원에게 넘긴다.
+2. (팀원) 위 "조영우 부재 중 인수인계" 절을 따른다.

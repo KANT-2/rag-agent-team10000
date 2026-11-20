@@ -95,16 +95,36 @@ git restore data/manifest/sources_manifest.json
 
 PDF를 받았다고 질문·답변 프로그램이 완성된 것은 아닙니다. 파싱·검색·답변 화면이 구현되면 실행 방법을 이 README에 추가합니다.
 
+## 평가 실행하기 (평가 도구는 준비됨)
+
+검색·생성 파이프라인이 생기면 아래 순서로 평가합니다. 지금은 실행기를 시험하는 **가짜(데모) 파이프라인**으로만 돌아갑니다.
+
+```powershell
+python scripts/run_eval.py --questions eval/questions.example.jsonl --pipeline brag.demo_pipeline:answer
+python scripts/score_run.py runs/<run_id>
+python scripts/compare_runs.py runs/<A> runs/<B> runs/<C>
+```
+
+- 실행 조건은 [`configs/eval.yaml`](configs/eval.yaml)을 따릅니다.
+  - 문항당 60초
+  - 네트워크·5xx 오류만 1회 재시도
+  - Hit@5
+  - 생성 모델 단가는 모델이 정해지면 채웁니다.
+- 파이프라인을 연결하려면 [`src/brag/tracing.py`](src/brag/tracing.py) 맨 위 설명대로 `answer(question, trace)` 함수를 만듭니다.
+- 사람 채점과 내부 질문 검증 방법은 [eval/README.md](eval/README.md)에 있습니다.
+- 평가 도구 테스트: `python -m unittest discover -s tests -v`
+
 ## 폴더 구조
 
 | 경로 | 여기에 두는 것 |
 | --- | --- |
-| [`src/brag/`](src/brag/README.md) | 파싱·검색·답변 코드. 현재는 모듈별 배치 안내가 있습니다. |
-| [`scripts/`](scripts/) | PDF 수집과 실행 명령. 현재 `fetch_sources.py`로 PDF를 받고 검증할 수 있습니다. |
-| [`configs/`](configs/) | 공식 PDF 주소와 대상 모델 설정. |
+| [`src/brag/`](src/brag/README.md) | 파싱·검색·답변 코드. 현재는 평가 실행기·채점기·데모 파이프라인만 있고, 파싱·검색·답변 모듈은 **계획**입니다. |
+| [`scripts/`](scripts/) | 실행 명령. `fetch_sources.py`(PDF 수집·검증), `run_eval.py`·`score_run.py`·`compare_runs.py`(평가). |
+| [`configs/`](configs/) | 공식 PDF 주소와 대상 모델(`sources.yaml`), 평가 조건(`eval.yaml`). |
 | [`data/manifest/`](data/manifest/) | 팀 기준 문서 URL·해시·쪽수. |
-| [`eval/`](eval/README.md) | 평가 질문 형식과 예시. |
-| [`reports/`](reports/README.md) | 팀이 공유할 실험 요약. |
+| [`eval/`](eval/README.md) | 평가 질문 형식과 예시, 내부 검증 질문 후보(사람 검증 전). |
+| [`reports/`](reports/README.md) | 팀이 공유할 실험 요약. `score_run.py`가 원문 없는 보고서를 여기에 씁니다. |
+| [`tests/`](tests/) | 단위 테스트. `python -m unittest discover -s tests -v` |
 | [`docs/`](docs/) | 팀원별 작업지시서, 데이터 규약, 과제 체크리스트. |
 
 `data/raw/`, `data/processed/`, `indexes/`, `runs/`, `eval/private/`는 각자 PC에서 사용하는 경로입니다. 저장소의 `.gitignore`에 등록돼 있습니다.

@@ -1,0 +1,18 @@
+# 평가 실행 조건 (발제문 공통 기준). 실험 중에는 바꾸지 않는다.
+timeout_s: 60          # 문항당 제한 시간 (재시도 시간 포함)
+max_retries: 1         # 네트워크·5xx 오류(RetryableError)에만 적용
+hit_k: 5               # Hit@k
+
+# 생성 모델 단가. 모델·예산이 확정되면 채운다. 값이 없으면 비용은 "미산정"으로 표시된다.
+# 단가는 100만 토큰당 가격. currency 와 as_of(기준일)를 반드시 적는다.
+prices: {}
+#  예시 (실제 단가 아님):
+#  some-model-name:
+#    input_per_1m: 0.0
+#    output_per_1m: 0.0
+#    currency: USD
+#    as_of: "2026-11-20"
+#    source: "공식 가격 페이지 URL"
+
+# 로컬에서 돌리는 모델(임베딩·재정렬 등)의 비용 처리 기준
+local_compute_cost: "로컬 실행 비용은 0으로 계산하고 하드웨어를 함께 표기한다 (팀 합의 전 제안)"
