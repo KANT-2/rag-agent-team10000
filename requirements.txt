@@ -1,5 +1,6 @@
-# 현재 스크립트(fetch_sources.py)에 필요한 최소 의존성.
-# 검색·생성 단계 의존성(임베딩, BM25, 재정렬, Streamlit 등)은 구현하면서 추가하고,
-# 설치 확인 후 `pip freeze`로 버전을 고정한다.
-pymupdf>=1.24
-pyyaml>=6.0
+# 현재 코드에 필요한 의존성 (하한만 지정).
+# 검색·생성 단계 의존성(임베딩, BM25, 재정렬, 생성 API 등)은 구현하면서 추가하고,
+# 최종 제출 전에 설치 확인 후 `pip freeze`로 버전을 고정한다.
+pymupdf>=1.24      # PDF 읽기 (fetch_sources, ingest)
+pyyaml>=6.0        # configs/*.yaml
+streamlit>=1.64    # 화면 (app/streamlit_app.py). 2026-11-20 1.64.0 에서 동작 확인

@@ -1,0 +1,115 @@
+"""모델명 인식·표기 통일 — 검색·답변·평가가 공통으로 쓴다.
+
+질문 속 다양한 표기를 정식 모델명으로 바꾼다.
+    "DCP-T830DW", "dcp t830dw", "DCPT830DW", "T830", "t830dw에서", "L2805DW"  ->  DCP-T830DW / MFC-L2805DW
+과제 범위 밖 모델(표지에만 있는 모델, 예: DCP-T735DW)은 따로 돌려준다. 답변에서 "범위 밖"이라고 알릴 때 쓴다.
+
+모델 목록은 configs/sources.yaml 의 target_models / out_of_scope_models 에서 읽는다.
+
+    >>> detect_models("t830 에서 ADF 쓸 수 있나요?")["targets"]
+    ['DCP-T830DW']
+"""
+from __future__ import annotations
+
+import re
+from functools import lru_cache
+from pathlib import Path
+
+import yaml
+
+SOURCES = Path(__file__).resolve().parents[2] / "configs" / "sources.yaml"
+
+# 전체 표기: DCP-T830DW, MFC L2885DW, hl-l2464dw, DCPT830DW, MFC-L2880DWXL
+_FULL = re.compile(r"(?<![A-Za-z0-9])(DCP|MFC|HL)[\s\-_]*([TL])[\s\-_]*(\d{3,4})[\s\-_]*([A-Z]{0,4})(?![A-Za-z0-9])", re.I)
+# 줄인 표기: T830, t830dw, L2805, L2880DWXL  (한글 조사가 바로 붙어도 인식: "T830에서")
+_SHORT = re.compile(r"(?<![A-Za-z0-9\-])([TL])[\s\-]?(\d{3,4})(DW|DWXL)?(?![A-Za-z0-9])", re.I)
+
+
+@lru_cache(maxsize=1)
+def catalog() -> dict:
+    """{'targets': {model: doc}, 'out_of_scope': {model: doc}}"""
+    docs = yaml.safe_load(SOURCES.read_text(encoding="utf-8"))["documents"]
+    return {
+        "targets": {m: d["document_id"] for d in docs for m in d.get("target_models", [])},
+        "out_of_scope": {m: d["document_id"] for d in docs for m in d.get("out_of_scope_models", [])},
+    }
+
+
+def _key(series_letter: str, digits: str) -> str:
+    return f"{series_letter.upper()}{digits}"
+
+
+@lru_cache(maxsize=1)
+def _index() -> dict[str, list[str]]:
+    """'T830' -> ['DCP-T830DW'], 'L2880' -> ['MFC-L2880DW', 'MFC-L2880DWXL'] 처럼 줄인 표기로 찾는 표."""
+    idx: dict[str, list[str]] = {}
+    cat = catalog()
+    for m in list(cat["targets"]) + list(cat["out_of_scope"]):
+        mm = re.match(r"(DCP|MFC|HL)-([TL])(\d{3,4})([A-Z]*)$", m)
+        if mm:
+            idx.setdefault(_key(mm[2], mm[3]), []).append(m)
+    return idx
+
+
+def canonical(prefix: str | None, letter: str, digits: str, suffix: str | None) -> list[str]:
+    """인식한 조각으로 알려진 모델명을 찾는다. 접미사(DW/DWXL)가 없으면 같은 번호의 모델을 모두 후보로 돌려준다."""
+    cands = _index().get(_key(letter, digits), [])
+    if prefix:
+        cands = [m for m in cands if m.startswith(prefix.upper() + "-")]
+    if suffix:
+        exact = [m for m in cands if m.endswith(f"{digits}{suffix.upper()}")]
+        if exact:
+            return exact
+    elif len(cands) > 1:
+        # 'L2880' 처럼 접미사가 없고 후보가 여럿이면, 가장 짧은 이름(기본형)을 우선한다
+        base = [m for m in cands if m.endswith(f"{digits}DW")]
+        return base or cands
+    return cands
+
+
+def detect_models(text: str) -> dict[str, list[str]]:
+    """질문에서 모델명을 찾는다.
+
+    돌려주는 값 (나온 순서대로, 중복 제거)
+    - targets      : 과제 대상 10개 중 질문에 나온 모델
+    - out_of_scope : 표지에만 있는 범위 밖 모델 (답변 대상 아님)
+    - unknown      : 모델명처럼 생겼지만 두 PDF 어디에도 없는 이름 (예: 오타, 다른 제품)
+    """
+    cat = catalog()
+    found: list[str] = []
+    unknown: list[str] = []
+    spans: list[tuple[int, int]] = []
+
+    for m in _FULL.finditer(text or ""):
+        spans.append(m.span())
+        names = canonical(m[1], m[2], m[3], m[4] or None)
+        if names:
+            found.extend(names)
+        else:
+            unknown.append(f"{m[1].upper()}-{m[2].upper()}{m[3]}{(m[4] or '').upper()}")
+    for m in _SHORT.finditer(text or ""):
+        if any(s <= m.start() < e for s, e in spans):
+            continue  # 이미 전체 표기로 잡은 부분
+        names = canonical(None, m[1], m[2], m[3] or None)
+        if names:
+            found.extend(names)
+        # 줄인 표기에서 못 찾은 것(예: 'T100')은 모델이 아닐 가능성이 커서 unknown 에 넣지 않는다
+
+    seen: set[str] = set()
+    ordered = [x for x in found if not (x in seen or seen.add(x))]
+    return {
+        "targets": [x for x in ordered if x in cat["targets"]],
+        "out_of_scope": [x for x in ordered if x in cat["out_of_scope"]],
+        "unknown": list(dict.fromkeys(unknown)),
+    }
+
+
+def document_for(model: str) -> str | None:
+    """모델이 들어 있는 PDF의 document_id (대상·범위 밖 모두)."""
+    cat = catalog()
+    return cat["targets"].get(model) or cat["out_of_scope"].get(model)
+
+
+def documents_for(models: list[str]) -> list[str]:
+    """여러 모델의 PDF 목록 (순서 유지, 중복 제거). 검색할 문서를 고를 때 쓴다."""
+    return list(dict.fromkeys(d for d in (document_for(m) for m in models) if d))

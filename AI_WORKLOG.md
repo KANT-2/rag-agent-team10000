@@ -46,7 +46,8 @@ Claude와 Codex는 작업 전에 이 파일과 저장소의 현재 상태, 기�
 - 코드
   - `scripts/fetch_sources.py`: PDF 수집 + 팀 manifest와 비교
   - 평가 도구: `scripts/run_eval.py`, `score_run.py`, `compare_runs.py`, `src/brag/`
-  - 파싱·검색·생성 코드는 아직 없다.
+  - 모델명 인식 `src/brag/models.py`, RRF·모델 필터 `retrieval.py`, 진입점 `answer.py`, 화면 `app/streamlit_app.py`(데모로 동작)
+  - 파싱·검색기·생성 본체는 아직 없다(뼈대만 있음, 파일별 담당은 `src/brag/README.md`).
 - PDF 확인 방법: `python scripts/fetch_sources.py --verify` → 두 문서 모두 `[일치]`. 이 명령은 manifest를 수정하지 않는다. manifest를 덮어쓰는 것은 `--update-manifest`뿐이다.
 - 내부 검증 질문: `eval/extended_questions.candidates.jsonl`은 AI 초안이고 **사람 검증 전**(`verified: false`)이다. 검증 전 질문은 평가 실행기가 자동으로 뺀다.
 
@@ -349,3 +350,48 @@ Claude와 Codex는 작업 전에 이 파일과 저장소의 현재 상태, 기�
 **다음 담당자가 이어서 할 일**
 1. (조영우, 가능하면 오늘) `eval/extended_questions.candidates.md` 체크리스트로 질문 후보를 검증하고 `verified: true`로 바꾼다. 못 끝내면 남은 것을 팀원에게 넘긴다.
 2. (팀원) 위 "조영우 부재 중 인수인계" 절을 따른다.
+
+### 2026-11-20 — Claude (조영우 요청: 폴더 구조 정리 1단계 — 코드 뼈대)
+
+**작업 내용과 변경 파일**
+- 폴더 구조는 Codex가 `src/brag/README.md`에 정한 파일 이름(`ingest.py`, `retrieval.py`, `answer.py`)을 따랐다. 화면은 `app/`에 두었다.
+- **새 파일**
+  - `src/brag/models.py` (**구현**): 질문 속 모델명 인식과 표기 통일.
+    - 인식하는 표기: 전체/줄임/띄어쓰기/조사 붙음(예: `T830에서`), DW/DWXL 구분
+    - 범위 밖 모델과 알 수 없는 모델명을 따로 구분한다.
+    - 모델이 어느 PDF에 있는지 알려준다.
+  - `src/brag/retrieval.py`
+    - **구현**: `rrf_fuse`(k=60, 중복 제거, 검색기별 원래 순위 보존), `filter_by_models`(질문 모델과 겹치는 조각만 남김, unresolved·document_default는 기본으로 남김)
+    - **뼈대**: BM25 / Vector / Reranker 클래스
+  - `src/brag/ingest.py` (**뼈대**): 함수 이름과 구현 순서 메모. 2단계에서 구현한다.
+  - `src/brag/answer.py`: 진입점 `answer(question, trace)`.
+    - **구현**: 모델 인식. 범위 밖 모델만 물으면 `no_evidence`로 안내한다. 평가 정답의 `target_models`는 쓰지 않고 질문 문장만 쓴다.
+    - **TODO**: 검색·생성 연결. 연결 전에는 `RetrievalError`를 내서 평가에 `retrieval_error`로 기록된다.
+  - `app/streamlit_app.py`: 평가 실행기와 같은 `run_one`을 써서 60초·재시도·상태 구분이 평가와 같다.
+    - 표시: 인식 모델, 답변, 근거 표, 지연·시도·토큰·비용, 검색 후보
+  - 테스트: `tests/test_models.py`(9), `tests/test_pipeline_skeleton.py`(5), `tests/test_app.py`(3, 브라우저 없이 Streamlit AppTest)
+- **수정**
+  - `configs/sources.yaml`
+    - 문서별 `out_of_scope_models` 추가(표지 확인 결과)
+    - 문서 제목을 표지 실제 제목 "온라인 사용자 설명서"로 수정
+  - `requirements.txt`: `streamlit>=1.64` 추가
+  - `README.md`: 폴더 표에 `app/` 추가
+  - `src/brag/README.md`: 파일별 담당·상태 표
+
+**실행한 검증과 결과 (실측)**
+- `python -m unittest discover -s tests` → **33개 모두 통과**(기존 16 + 새 17).
+- 내부 질문 후보 25문항의 질문 문장에 `detect_models`를 돌려, 기록된 `target_models`와 **25/25 일치**했다.
+- 브라우저로 Streamlit 화면을 직접 확인했다(로컬 8501 포트).
+  - 데모 파이프라인에 "T830에 다용도 용지함이 있나요?" 입력 → 인식 모델 DCP-T830DW, "처리 상태: 정상 답변", 토큰 800/60이 표시됐다.
+  - 실제 파이프라인에 "DCP-T735DW 잉크 충전 방법" 입력 → "범위 밖 모델: DCP-T735DW", "근거 부족" 상태와 대상 모델 안내가 나왔다.
+  - 처음에는 모델명이 좁은 칸에서 잘려 보였다("DCP-T83…"). 텍스트 줄로 바꿔 고쳤다.
+  - 범위 밖 모델일 때 "모델명 없이 전체 검색"으로 잘못 보이던 문구도 고쳤다.
+
+**미해결 문제**
+- 범위 밖 모델 질문을 `no_evidence`로 처리하는 것은 제안이다. 발제문의 "범위 밖 모델은 응답 대상 제외"를 근거로 했다. 팀 확인이 필요하다.
+- 검색기 3종·생성·PDF 조각은 아직 없다(2·3단계).
+- 이번 변경은 조영우 승인으로 `main`에 바로 커밋·푸시했다.
+
+**다음 담당자가 이어서 할 일**
+1. (Claude, 오늘) 2단계 PDF → 조각 v0 (`ingest.py`, `scripts/build_chunks.py`). 안중섭 리뷰용 브랜치 + PR로 올린다.
+2. (Claude, 오늘) 3단계 BM25 기본형 + 검증된 질문으로 첫 Hit@5를 측정한다.

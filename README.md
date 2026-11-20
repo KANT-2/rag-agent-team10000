@@ -118,9 +118,10 @@ python scripts/compare_runs.py runs/<A> runs/<B> runs/<C>
 
 | 경로 | 여기에 두는 것 |
 | --- | --- |
-| [`src/brag/`](src/brag/README.md) | 파싱·검색·답변 코드. 현재는 평가 실행기·채점기·데모 파이프라인만 있고, 파싱·검색·답변 모듈은 **계획**입니다. |
+| [`src/brag/`](src/brag/README.md) | 파이프라인 코드. 파일별 담당과 상태는 링크 참고. 모델명 인식·평가 도구는 구현됨, 파싱·검색·생성은 뼈대만 있고 **계획**입니다. |
+| [`app/`](app/streamlit_app.py) | Streamlit 화면 (`streamlit run app/streamlit_app.py`). 질문·인식 모델·답변·근거·처리 상태·지연·토큰 표시. 지금은 데모 파이프라인으로만 답이 나옵니다. |
 | [`scripts/`](scripts/) | 실행 명령. `fetch_sources.py`(PDF 수집·검증), `run_eval.py`·`score_run.py`·`compare_runs.py`(평가). |
-| [`configs/`](configs/) | 공식 PDF 주소와 대상 모델(`sources.yaml`), 평가 조건(`eval.yaml`). |
+| [`configs/`](configs/) | 공식 PDF 주소·대상 모델·범위 밖 모델(`sources.yaml`), 평가 조건(`eval.yaml`). |
 | [`data/manifest/`](data/manifest/) | 팀 기준 문서 URL·해시·쪽수. |
 | [`eval/`](eval/README.md) | 평가 질문 형식과 예시, 내부 검증 질문 후보(사람 검증 전). |
 | [`reports/`](reports/README.md) | 팀이 공유할 실험 요약. `score_run.py`가 원문 없는 보고서를 여기에 씁니다. |
