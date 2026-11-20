@@ -47,9 +47,16 @@ Claude와 Codex는 작업 전에 이 파일과 저장소의 현재 상태, 기�
   - `scripts/fetch_sources.py`: PDF 수집 + 팀 manifest와 비교
   - 평가 도구: `scripts/run_eval.py`, `score_run.py`, `compare_runs.py`, `src/brag/`
   - 모델명 인식 `src/brag/models.py`, RRF·모델 필터 `retrieval.py`, 진입점 `answer.py`, 화면 `app/streamlit_app.py`(데모로 동작)
-  - 파싱·검색기·생성 본체는 아직 없다(뼈대만 있음, 파일별 담당은 `src/brag/README.md`).
+  - PR 검토 대기 중인 작업
+    - PR #1 `feat/ingest-v0`: PDF → 조각 v0.1
+    - PR #2 `feat/bm25-baseline`: PR #1 위에 쌓음. 조각 v0.2, BM25 기본형, 검색 연결, 내부 질문 50개
+  - 기준값(내부 질문 50개, BM25 + PDF 제한): **Hit@5 84.4% (38/45)**, 다른 매뉴얼 인용 0, P95 약 3 ms
+  - Vector·재정렬·생성은 아직 없다. 파일별 담당은 `src/brag/README.md`.
 - PDF 확인 방법: `python scripts/fetch_sources.py --verify` → 두 문서 모두 `[일치]`. 이 명령은 manifest를 수정하지 않는다. manifest를 덮어쓰는 것은 `--update-manifest`뿐이다.
-- 내부 검증 질문: `eval/extended_questions.candidates.jsonl`은 AI 초안이고 **사람 검증 전**(`verified: false`)이다. 검증 전 질문은 평가 실행기가 자동으로 뺀다.
+- 내부 검증 질문: `eval/extended_questions.jsonl` **50개** (PR #2 브랜치). 유형 비율은 발제문과 같다.
+  - Claude가 PDF 원문과 대조해 검증했다(`verified_by` 표시).
+  - `python scripts/verify_questions.py` 50/50 통과
+  - 읽기용 표는 `eval/extended_questions.md`
 
 ## 조영우 부재 중 인수인계 (11/21 토 ~ 11/24 화, 11/25 수 복귀 예정)
 
@@ -63,7 +70,8 @@ Claude와 Codex는 작업 전에 이 파일과 저장소의 현재 상태, 기�
   - 사람 채점표 `grading_sheet.csv`를 만든다.
 - 비교표 `scripts/compare_runs.py`: A/B/C 실행이나 생성 모델 2개를 한 표로 비교한다.
 - 파이프라인 연결 약속: `src/brag/tracing.py` 맨 위 설명. 함수 하나 `answer(question, trace)`만 만들면 된다.
-- 내부 질문 후보와 검증 체크리스트: `eval/extended_questions.candidates.*`
+- 내부 검증 질문 50개: `eval/extended_questions.jsonl`(읽기용 `eval/extended_questions.md`). PR #2를 병합하면 `main`에 들어온다.
+- PDF → 조각(PR #1), BM25 검색과 `answer()` 연결(PR #2): 화면에서 질문하면 실제 근거 페이지가 나온다. 생성 모델은 아직 없다.
 
 **부재 중 팀원이 할 일**
 1. **검색 담당(양성용)**: A/B/C 검색기를 `answer(question, trace)` 모양으로 감싼다. `trace.retrieval`에 후보·순위·점수를 넣는다(`docs/data_contract.md` 3절). 생성 전이라도 `status: "answered"`와 빈 답변으로 돌려주면 Hit@5만 먼저 측정할 수 있다.
@@ -348,7 +356,7 @@ Claude와 Codex는 작업 전에 이 파일과 저장소의 현재 상태, 기�
 - 이번 변경은 PR 리뷰 없이 `main`에 바로 커밋·푸시했다(조영우 결정: 팀원 부재). 팀원이 코드를 검토하고 의견을 이 파일이나 GitHub 이슈로 남겨 주면 좋다.
 
 **다음 담당자가 이어서 할 일**
-1. (조영우, 가능하면 오늘) `eval/extended_questions.candidates.md` 체크리스트로 질문 후보를 검증하고 `verified: true`로 바꾼다. 못 끝내면 남은 것을 팀원에게 넘긴다.
+1. (완료 2026-11-20 — 조영우 요청으로 Claude가 원문 대조 검증. 아래 "내부 질문 50개" 기록 참고) 질문 후보를 검증하고 `verified: true`로 바꾼다.
 2. (팀원) 위 "조영우 부재 중 인수인계" 절을 따른다.
 
 ### 2026-11-20 — Claude (조영우 요청: 폴더 구조 정리 1단계 — 코드 뼈대)
@@ -459,3 +467,133 @@ Claude와 Codex는 작업 전에 이 파일과 저장소의 현재 상태, 기�
 1. (안중섭) PR 리뷰: 표본 쪽을 PDF와 대조하고 위 한계 중 우선순위를 정한 뒤 병합한다.
 2. (양성용) `chunks.jsonl`로 BM25·Vector 색인을 만든다. 필터 대신 모델 가산점을 시험한다.
 3. (Claude, 오늘) 3단계 BM25 기본형과 첫 Hit@5를 측정한다.
+
+### 2026-11-20 — Claude (조영우 요청: 3단계 BM25 기본형 + 첫 Hit@5, 브랜치 `feat/bm25-baseline`)
+
+브랜치는 `feat/ingest-v0` 위에서 이어서 만들었다(PR #1의 조각이 필요). PR #2는 PR #1 위에 쌓인 PR이다.
+
+**작업 내용과 변경 파일**
+- `src/brag/textproc.py` (새 파일): BM25 토큰화
+  - 모델명은 통째로 + 줄인 형태(t830dw, t830)도 함께 넣는다.
+  - 영문·숫자 단어는 통째로, 한글은 2글자 bigram으로 자른다.
+  - 추가 설치가 필요 없다.
+- `src/brag/retrieval.py`
+  - `BM25Retriever`: Robertson BM25, k1=1.2, b=0.75, Lucene식 idf, PDF 제한 지원
+  - `boost_by_models`: 거르지 않고 가산점만 준다. 원래 순위를 남긴다.
+  - `load_chunks`
+- `src/brag/answer.py`: 모델 인식 → 질문 모델의 PDF만 검색 → BM25 → (가산점) → 근거 반환
+  - 생성 모델이 없으므로 `[생성 모델 미연결]` 표시와 근거 3개를 돌려준다.
+  - 검색 로그 `final_ranking`에 조각 쪽 범위를 남긴다.
+  - 설정 해시에 `chunks_sha256`·`chunker_version`을 넣는다.
+- `configs/retrieval.yaml` (새 파일): 환경변수로 바꿔 실험한다. `BRAG_ROUTE`, `BRAG_MODEL_BOOST` 등
+- `src/brag/metrics.py`
+  - Hit@k가 `final_ranking`을 우선 쓴다.
+  - 여러 쪽에 걸친 조각은 쪽 범위로 판정한다.
+- `src/brag/ingest.py` v0.2: 절 안 소제목(예: "팩스 사양")을 조각 머리와 `subsection`에 붙인다. `configs/ingest.yaml`의 chunker_version은 0.2다.
+- 테스트: 토큰화 1, BM25 2, Hit 쪽 범위 1을 추가했다. 검색 연결 후 동작에 맞게 기존 테스트 2개를 고쳤다.
+- 문서: `docs/data_contract.md`(subsection, final_ranking), `docs/TEAM_TASK_GUIDE.md` 4.2(Kiwi 불가), `src/brag/README.md`, `README.md`(검색해 보기)
+
+**환경 문제 (실측)**
+- `kiwipiepy`는 설치돼 있었지만 import 시 "응용 프로그램 제어 정책에서 이 파일을 차단"(DLL 로드 차단)으로 실패했다.
+- 보안 설정은 바꾸지 않았다. 설치가 필요 없는 bigram 방식으로 대신했다.
+
+**실행한 검증과 결과 (실측, 내부 질문 후보 25개 — 사람 검증 전이라 임시값)**
+- 분모는 정답 근거가 있는 정답형 22문항이다.
+
+| 실행 | 조각 | 설정 | Hit@5 | P95 | 다른 매뉴얼 인용 |
+| --- | --- | --- | --- | --- | --- |
+| 1120_bm25_plain | v0.1 | BM25만 | 86.4% (19/22) | 3.1 ms | **5건** |
+| 1120_bm25_route | v0.1 | + PDF 제한 | 86.4% | 2.4 ms | 0건 |
+| 1120_bm25_route_boost03 | v0.1 | + 모델 가산점 0.3 | **81.8%** | 3.0 ms | 0건 |
+| 1120_v02_bm25_route | v0.2 | + PDF 제한 | 86.4% | 3.6 ms | 0건 |
+| 1120_v02_default | v0.2 | 기본값(PDF 제한, 가산점 0) | 86.4% | 2.6 ms | 0건 |
+
+- **PDF 제한**: Hit@5는 같다. 다른 매뉴얼 인용이 5 → 0건이 되어 기본값으로 켰다.
+- **모델 가산점 0.3**: v0.1에서 "안 된다" 질문 2개가 나빠졌다.
+  - `ext-model_diff-001`(T530 ADF): 1위 → 2위
+  - `ext-mswap-002`(T730 다용도 용지함): 2위 → 5위 밖
+  - 근거 조각에서 그 모델이 빠져 있어서 밀렸다. 2단계에서 예상한 위험이 실측으로 확인됐다. 기본값을 0으로 했다.
+- **남은 놓침 3개**
+  - `ext-model_diff-002`(T830 다용도 용지함): 상위 5개(61쪽 용지함 용량, 459쪽 사양)도 실제로 답이 되는 근거다. 정답 근거가 47쪽 하나만 적혀 있어 놓침으로 처리됐다. **사람 검증 때 대체 정답 쪽을 추가해야 한다.**
+  - `ext-spec-004`(L2605 기본 용지함): "용지함"이 반복되는 오류 표 행이 위로 왔다. 정답은 20위다. 재정렬(C) 후보다.
+  - `ext-spec-001`(T930 팩스 주소록): v0.1에서는 상위 50개 밖이었다. v0.2(소제목 붙임) 후 30위로 올랐다. 재정렬 후보다.
+- 첫 질문 지연 약 180 ms(조각 4,066개 색인 생성 포함), 이후 약 2~4 ms
+- `python -m unittest discover -s tests` → **55개 모두 통과**
+
+**미해결 문제**
+- 위 수치는 사람 검증 전 질문 기준이다. 평가 실행기는 기본적으로 미검증 질문을 빼므로 `--include-unverified`로 측정했다.
+- Answer Accuracy는 생성 모델이 없어 측정할 수 없다.
+- 조각 개선 아이디어(안중섭 참고): 팩스 사양 절의 "이 기능은 MFC-T930DW/MFC-T935DW에서 사용할 수 있습니다" 같은 문장도 모델 한정 표시로 쓸 수 있다.
+- PR #1·#2 모두 병합 전이다.
+
+**다음 담당자가 이어서 할 일**
+1. (완료, 아래 기록) 내부 질문 검증. 놓침 사례처럼 **같은 답을 주는 다른 쪽**이 있으면 `gold_evidence`에 추가한다.
+2. (양성용) Vector 검색 + `rrf_fuse`로 Hybrid(B), 재정렬(C)을 만든다. 위 놓침 2개(spec-004, spec-001)가 재정렬로 올라오는지 본다. 같은 질문 파일로 `compare_runs.py`를 실행한다.
+3. (장충만) `answer.py`의 TODO 자리에 생성 모델을 연결한다. 프롬프트에 각 근거의 `applicable_models`를 넣는다.
+
+### 2026-11-20 — Claude (조영우 요청: "체크리스트 대신 직접 문제를 만들어라" → 내부 질문 50개 작성·검증, 브랜치 `feat/bm25-baseline`)
+
+**작업 내용과 변경 파일**
+- 기존 후보 25개를 PDF 원문과 대조해 고쳤다.
+  - `ext-complex-004`
+    - 사양 각주3("Letter/A4 크기 **이상** 1매만")과 본문이 충돌했다.
+    - 61쪽 용지함 용량 표가 "80(A4/Letter 이하) / 1(A4/Letter **보다 큰** 용지)"로 명시해서 이것을 기준으로 정답을 바꿨다.
+    - 61쪽을 정답 쪽에 추가했다.
+  - `ext-model_diff-001`: 원문에 없는 추론 문장("스캐너 유리 사용")을 정답 요점에서 뺐다.
+  - `ext-model_diff-002`: 같은 답을 주는 61쪽 용지함 용량 표를 대체 정답 쪽으로 추가했다.
+  - `ext-mswap-003`: 그림이라 추출되지 않는 아이콘을 표현만 고쳤다.
+  - `ext-complex-002`: 해석 근거를 메모했다(한국=기타 국가 → TN2560/TN2560XL).
+- 새 질문 25개를 Claude가 원문에서 사실을 찾아 직접 작성했다.
+  - 사양 8: 메모리, LCD, 무게, ADF 매수, 팩스 메모리, 소음, 첫 복사 시간
+  - 사용법 6: 수신 모드, Wi-Fi Direct 오류, 토너 부족, 토너 교체 계속 설정, 노즐 확인, 코로나 와이어
+  - 유사 제품 구분 3: NFC, 자동 양면 복사, 잉크젯 유선 LAN
+  - 복합 6: 팩스 메모리·동보 비교, 복사 해상도 비교, 양면 속도 + 무선 각주, 절전 전력 비교, 봉투·광택지 매수 + 각주, 한국판 LCD
+  - 근거 없음 2: 출시일, 고객센터 전화번호
+- **총 50개**: 사양 13, 사용법 12, 구분 10, 복합 10, 근거 없음 5. 발제문 25:25:20:20:10과 같은 비율이다. 대상 모델 10개를 모두 포함한다.
+- 새 파일
+  - `eval/extended_questions.jsonl`
+  - `eval/extended_questions.md`(읽기용 표)
+  - `eval/extended_questions.checks.json`(원문 대조 기준: 짧은 사실 문자열)
+  - `scripts/verify_questions.py`(대조 스크립트)
+  - `tests/test_questions.py`(형식·비율·모델 인식 5개)
+- 삭제: `eval/extended_questions.candidates.jsonl`·`.md`(내용은 위 파일로 옮김)
+- 수정: `eval/README.md`, 이 파일의 상태 스냅샷·인수인계
+
+**검증 방식과 한계**
+- `verified: true` + `verified_by: "claude (PDF 원문 텍스트 대조, 2026-11-20)"`로 표시했다. **사람 검증이 아니라 Claude의 원문 대조 검증**이다.
+- 대조 기준
+  - 정답 쪽에 핵심 사실 문자열이 실제로 있는지
+  - "안 된다" 질문은 그 쪽에 해당 모델명이 없는지
+  - 근거 없음 질문은 관련 단어가 두 PDF에서 0건인지("Bluetooth"는 상표 고지·간섭 안내에 나와서 근거 없음 후보에서 제외했다)
+  - 인쇄 쪽 번호
+  - 질문 문장의 모델 인식
+- 근거 없음 검색어 조정: "080-"·"080-9"가 용지 두께·무게 숫자(예: "0.08 - 0.15mm", "10 80 - 95gsm")와 우연히 겹쳐 오탐이 났다. 그래서 1588/1544/1577 형식과 "고객센터 전화"로 바꿨다.
+
+**실행한 검증과 결과 (실측)**
+- `python scripts/verify_questions.py` → **통과 50 / 실패 0**
+- 정답 쪽 64곳 모두 조각에 포함된다(조각 v0.2).
+- 질문 문장 모델 인식 50/50
+- `python -m unittest discover -s tests` → **60개 모두 통과**
+- Hit@5 (검증된 50문항, 정답형 45문항 분모)
+
+| 실행 | 설정 | Hit@5 | P95 | 다른 매뉴얼 인용 |
+| --- | --- | --- | --- | --- |
+| 1120_q50_bm25_plain | BM25만 | 84.4% (38/45) | 4.0 ms | **9건** |
+| 1120_q50_bm25_route | + PDF 제한 (기본값) | 84.4% | 2.4 ms | 0건 |
+| 1120_q50_bm25_route_boost03 | + 모델 가산점 0.3 | 84.4% | 2.8 ms | 0건 |
+
+- 가산점 0.3은 총점은 같다. 하지만 "안 된다" 질문의 근거 순위를 떨어뜨린다(`ext-model_diff-001` 1→2위, `ext-mswap-002` 1→5위). 기본값 0을 유지한다.
+- **놓친 7문항 중 6개가 사양표 행 사실**이다.
+  - spec-001 팩스 주소록, spec-004 용지함 용량, spec-007 LCD, spec-009 ADF 매수, model_diff-006 NFC, model_diff-007 자동 양면 복사
+  - 나머지 1개는 howto-009(토너 교체 계속 설정)다.
+  - BM25가 짧은 표 행에 약하다는 뜻이다. Vector·재정렬(B/C)의 개선 목표로 삼는다.
+
+**미해결 문제**
+- 사람 검증은 하지 않았다. 팀원이 `eval/extended_questions.md`의 "확인 메모" 문항부터 PDF를 열어 보면 좋다.
+- 잉크젯 18 : 레이저 27로 레이저 쪽이 많다. MFC-T930DW·DCP-T835DW 질문은 각 2개뿐이다.
+- 질문 파일은 PR #2 브랜치에 있다. PR #1 → #2 순으로 병합해야 `main`에 들어간다.
+
+**다음 담당자가 이어서 할 일**
+1. (안중섭 → 양성용) PR #1, PR #2를 리뷰하고 병합한다. #2는 #1 병합 후 대상 브랜치를 `main`으로 바꾼다.
+2. (양성용) 같은 50문항으로 Hybrid(B)·재정렬(C)을 만들고 `compare_runs.py`로 위 표와 비교한다. 목표는 사양표 놓침 6개다.
+3. (누구든) 공개 개발 질문 10개를 받으면 `eval/dev_questions.jsonl`(`origin: public_dev`)에 넣고 같은 방식으로 실행한다.

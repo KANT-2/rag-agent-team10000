@@ -55,7 +55,7 @@ PDF를 실제로 열어본 뒤 데이터 담당이 수정한다. 바꿀 때는 �
   "collected_at": "2026-11-20T09:58:56+09:00",
   "chunker_version": "0.1",
   "page_pdf": 627, "page_pdf_end": 627, "page_label": "620",
-  "section_path": ["부록", "사양"], "section_title": "사양",
+  "section_path": ["부록", "사양"], "section_title": "사양", "subsection": "프린터 사양 (v0.2부터, 절 안 소제목)",
   "chunk_type": "text | table_row",
   "applicable_models": ["DCP-L2605DW", "DCP-L2640DW", "MFC-L2805DW", "MFC-L2885DW"],
   "models_source": "model_group | section_related_models | table_cell_models | unresolved | document_default",
@@ -106,7 +106,10 @@ PDF를 실제로 열어본 뒤 데이터 담당이 수정한다. 바꿀 때는 �
     "fused":  [{"chunk_id": "...", "rank": 1, "score": 0.032}],
     "reranked": [{"chunk_id": "...", "rank": 1, "score": 4.1, "rank_before": 3}]
   },
+  "final_ranking": [{"chunk_id": "...", "rank": 1, "score": 9.8, "rank_before": 1, "page_pdf": 47, "page_pdf_end": 48}],
   "final_context_ids": ["..."],
+  "documents": ["inkjet_ko"],
+  "detected_models": {"targets": ["DCP-T830DW"], "out_of_scope": [], "unknown": []},
   "latency_ms": {"vector": 0, "bm25": 0, "fusion": 0, "rerank": 0}
 }
 ```

@@ -285,6 +285,17 @@ def read_sections(pdf_path: Path) -> tuple[list[Section], dict]:
                     pending_group = ""
                 foot = None
                 continue
+            # 소제목 (예: "팩스 사양", "프린터 사양"): 큰 글자·글머리 없음. 아래 조각 머리에 붙여 문맥을 준다.
+            if ln.size >= GROUP_MIN_SIZE and not text.startswith(BULLET) and not re.match(r"^\d+\.\s", text):
+                if para:
+                    cur.items.append(Item("text", para.page, para.text)); para = None
+                last = cur.items[-1] if cur.items else None
+                if last and last.kind == "sub" and last.page == ln.page:
+                    last.text = join_wrapped(last.text, text)  # 두 줄 소제목
+                else:
+                    cur.items.append(Item("sub", ln.page, text=text))
+                foot = None
+                continue
             # 각주: 숫자만 있는 줄 + 같은 높이(±4pt)·오른쪽의 문장. 바로 위 표(table_count)에 연결한다.
             # 같은 높이에 문장이 없는 숫자만 있는 줄은 그림 속 번호(콜아웃)라서 버린다.
             if re.fullmatch(r"\d{1,2}", text):
@@ -373,16 +384,18 @@ def build_chunks(doc: dict, manifest_entry: dict | None = None, max_chars: int =
     seq: dict[int, int] = {}
 
     def emit(section: Section, kind: str, pages: list[int], text: str, group: list[str] | None, extra: dict | None = None,
-             cell_models: list[str] | None = None):
+             cell_models: list[str] | None = None, sub: str = ""):
         start, end = min(pages), max(pages)
         seq[start] = seq.get(start, 0) + 1
-        head = section.title + (f" [{'/'.join(m for m in group if m in targets) or '/'.join(group)}]" if group else "")
+        head = (section.title + (f" > {sub}" if sub else "")
+                + (f" [{'/'.join(m for m in group if m in targets) or '/'.join(group)}]" if group else ""))
         chunk = {
             "chunk_id": f"{doc['document_id']}:p{start:04d}:{seq[start]:03d}",
             **base,
             "page_pdf": start, "page_pdf_end": end, "page_label": pdf[start - 1].get_label(),
             "section_path": [s.strip() for s in section.breadcrumb.replace("Home >", "").split(">") if s.strip()],
             "section_title": section.title,
+            "subsection": sub,
             "chunk_type": kind,
             **assign_models(section, group, text, targets, cell_models),
             "text": f"{head}\n{text}",
@@ -393,19 +406,24 @@ def build_chunks(doc: dict, manifest_entry: dict | None = None, max_chars: int =
 
     for sec in sections:
         group: list[str] | None = None
+        sub = ""
         buf: list[str] = []
         buf_pages: list[int] = []
 
         def flush():
             nonlocal buf, buf_pages
             if buf:
-                emit(sec, "text", buf_pages, "\n".join(buf), group)
+                emit(sec, "text", buf_pages, "\n".join(buf), group, sub=sub)
             buf, buf_pages = [], []
 
         for it in sec.items:
             if it.kind == "group":
                 flush()
                 group = it.models
+                continue
+            if it.kind == "sub":
+                flush()
+                sub = it.text
                 continue
             if it.kind == "table_row":
                 flush()
@@ -416,7 +434,7 @@ def build_chunks(doc: dict, manifest_entry: dict | None = None, max_chars: int =
                         notes.append(f"주{m}) {note}")
                 text = it.text + ("\n" + "\n".join(notes) if notes else "")
                 emit(sec, "table_row", [it.page], text, group, {"footnotes": notes, "cells": it.cells},
-                     cell_models=it.cell_models)
+                     cell_models=it.cell_models, sub=sub)
                 continue
             piece = it.text
             if buf and len("\n".join(buf)) + len(piece) > max_chars:
@@ -431,6 +449,7 @@ def build_chunks(doc: dict, manifest_entry: dict | None = None, max_chars: int =
         p = merged[-1] if merged else None
         if (p and c["chunk_type"] == "text" and p["chunk_type"] == "text" and len(c["text"]) < min_chars
                 and p["section_title"] == c["section_title"] and p["applicable_models"] == c["applicable_models"]
+                and p.get("subsection") == c.get("subsection")
                 and p["page_pdf"] <= c["page_pdf"]):
             p["text"] += "\n" + c["text"].split("\n", 1)[-1]
             p["page_pdf_end"] = max(p["page_pdf_end"], c["page_pdf_end"])

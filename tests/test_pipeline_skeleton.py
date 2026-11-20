@@ -6,9 +6,48 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from brag.answer import answer  # noqa: E402
-from brag.retrieval import filter_by_models, rrf_fuse  # noqa: E402
+from brag.retrieval import BM25Retriever, boost_by_models, filter_by_models, rrf_fuse  # noqa: E402
 from brag.runner import run_one  # noqa: E402
-from brag.tracing import RetrievalError, Trace  # noqa: E402
+from brag.textproc import tokenize  # noqa: E402
+from brag.tracing import Trace  # noqa: E402
+
+CHUNKS = Path(__file__).resolve().parents[1] / "data" / "processed" / "chunks.jsonl"
+
+
+class Tokenize(unittest.TestCase):
+    def test_model_tokens_and_bigrams(self):
+        t = tokenize("DCP-T830DW에 다용도 용지함이 있나요?")
+        for tok in ("dcp-t830dw", "t830dw", "t830", "다용", "용도", "용지", "지함"):
+            self.assertIn(tok, t)
+        self.assertIn("t830", tokenize("T830 잉크"))          # 줄인 모델명도 같은 토큰으로 만난다
+        self.assertIn("adf", tokenize("자동 문서 공급장치(ADF)"))
+        self.assertIn("wi-fi", tokenize("Wi-Fi Direct"))
+
+
+class BM25(unittest.TestCase):
+    chunks = [
+        {"chunk_id": "inkjet_ko:p0001:001", "document_id": "inkjet_ko", "text": "다용도 용지함에 용지 적재", "applicable_models": ["DCP-T830DW"]},
+        {"chunk_id": "inkjet_ko:p0002:001", "document_id": "inkjet_ko", "text": "잉크 탱크 충전", "applicable_models": ["DCP-T530DW"]},
+        {"chunk_id": "laser_ko:p0001:001", "document_id": "laser_ko", "text": "용지함에 용지 적재 방법", "applicable_models": ["HL-L2464DW"]},
+    ]
+
+    def test_ranking_and_doc_filter(self):
+        bm = BM25Retriever(self.chunks)
+        top = bm.search("다용도 용지함 적재")
+        self.assertEqual(top[0]["chunk_id"], "inkjet_ko:p0001:001")
+        only_laser = bm.search("용지함 적재", doc_ids=["laser_ko"])
+        self.assertEqual([c["chunk_id"] for c in only_laser], ["laser_ko:p0001:001"])
+        self.assertEqual(bm.search("없는단어xyz"), [])
+
+    def test_boost_reorders_but_keeps_all(self):
+        by_id = {c["chunk_id"]: c for c in self.chunks}
+        ranked = [{"chunk_id": "inkjet_ko:p0001:001", "rank": 1, "score": 1.0},
+                  {"chunk_id": "inkjet_ko:p0002:001", "rank": 2, "score": 0.9}]
+        out = boost_by_models(ranked, by_id, ["DCP-T530DW"], 0.3)
+        self.assertEqual([c["chunk_id"] for c in out], ["inkjet_ko:p0002:001", "inkjet_ko:p0001:001"])
+        self.assertEqual(len(out), 2)                       # 모델이 안 맞는 조각도 버리지 않음
+        self.assertEqual(out[0]["rank_before"], 2)
+        self.assertEqual(boost_by_models(ranked, by_id, [], 0.3)[0]["chunk_id"], "inkjet_ko:p0001:001")
 
 
 def ranked(*ids):
@@ -51,11 +90,17 @@ class AnswerEntry(unittest.TestCase):
         self.assertEqual(r["status"], "no_evidence")
         self.assertIn("DCP-T735DW", r["answer"])
 
-    def test_not_connected_yet_is_retrieval_error(self):
-        with self.assertRaises(RetrievalError):
-            answer({"question_id": "x", "question": "DCP-T830DW 잉크 충전 방법"}, Trace())
-        a, _ = run_one(answer, {"question_id": "x", "question": "DCP-T830DW 잉크 충전 방법"}, timeout_s=5)
-        self.assertEqual(a["status"], "retrieval_error")
+    def test_search_or_clear_error(self):
+        """chunks.jsonl 이 있으면 질문 모델의 PDF에서 근거를 찾고, 없으면 검색 오류로 기록된다."""
+        q = {"question_id": "x", "question": "DCP-T830DW 잉크 충전 방법"}
+        a, r = run_one(answer, q, timeout_s=30)
+        if CHUNKS.exists():
+            self.assertEqual(a["status"], "answered")
+            self.assertTrue(a["citations"])
+            self.assertTrue(all(c["document_id"] == "inkjet_ko" for c in a["citations"]))  # 잉크젯 모델 → 잉크젯 PDF만
+            self.assertEqual(r["documents"], ["inkjet_ko"])
+        else:
+            self.assertEqual(a["status"], "retrieval_error")
 
 
 if __name__ == "__main__":

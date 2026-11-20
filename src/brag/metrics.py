@@ -60,7 +60,11 @@ def gold_pages(question: dict) -> set[tuple[str, int]]:
 
 
 def ranked_ids(retrieval: dict | None) -> list[str]:
-    """최종 순위 목록. 재정렬 결과가 있으면 그것, 없으면 결합(fused), 없으면 vector, bm25 순."""
+    """최종 순위 목록. final_ranking(가산점 등 최종 보정 후)이 있으면 그것,
+    없으면 재정렬(reranked) → 결합(fused) → vector → bm25 순."""
+    final = (retrieval or {}).get("final_ranking") or []
+    if final:
+        return [c["chunk_id"] for c in sorted(final, key=lambda c: c.get("rank", 10**9))]
     cands = (retrieval or {}).get("candidates") or {}
     for stage in ("reranked", "fused", "vector", "bm25"):
         lst = cands.get(stage) or []
@@ -72,10 +76,20 @@ def ranked_ids(retrieval: dict | None) -> list[str]:
 # ---------- 문항별 자동 판정 ----------
 
 def hit_rank(question: dict, retrieval: dict | None, k: int) -> int | None:
-    """정답 근거 쪽이 처음 나온 순위(1부터). 상위 k개 안에 없으면 None."""
+    """정답 근거 쪽이 처음 나온 순위(1부터). 상위 k개 안에 없으면 None.
+
+    검색 로그의 final_ranking 에 page_pdf/page_pdf_end 가 있으면 조각이 걸친 쪽 범위 전체로 판정하고,
+    없으면 chunk_id 의 시작 쪽만 본다.
+    """
     gold = gold_pages(question)
+    spans = {c["chunk_id"]: c for c in (retrieval or {}).get("final_ranking") or [] if c.get("page_pdf")}
     for i, cid in enumerate(ranked_ids(retrieval)[:k], 1):
-        if chunk_page(cid) in gold:
+        doc_page = chunk_page(cid)
+        if not doc_page:
+            continue
+        doc, start = doc_page
+        end = spans[cid].get("page_pdf_end", start) if cid in spans else start
+        if any((doc, p) in gold for p in range(start, end + 1)):
             return i
     return None
 

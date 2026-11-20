@@ -46,6 +46,12 @@ class MetricHelpers(unittest.TestCase):
         self.assertEqual(M.hit_rank(q("a"), r, 5), 2)
         self.assertIsNone(M.hit_rank(q("a"), r, 1))
 
+    def test_hit_rank_uses_page_span(self):
+        r = {"final_ranking": [{"chunk_id": "inkjet_ko:p0009:001", "rank": 1, "score": 1, "page_pdf": 9, "page_pdf_end": 10}]}
+        self.assertEqual(M.hit_rank(q("a"), r, 5), 1)           # 9~10쪽 조각 → 정답 10쪽 적중
+        r2 = {"final_ranking": [{"chunk_id": "inkjet_ko:p0009:001", "rank": 1, "score": 1}]}
+        self.assertIsNone(M.hit_rank(q("a"), r2, 5))            # 범위 정보 없으면 시작 쪽만
+
     def test_ranked_ids_prefers_reranked(self):
         r = {"candidates": {"fused": [{"chunk_id": "x:p0001:001", "rank": 1}],
                             "reranked": [{"chunk_id": "y:p0002:001", "rank": 1}]}}
