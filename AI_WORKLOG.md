@@ -47,7 +47,11 @@ Claude와 Codex는 작업 전에 이 파일과 저장소의 현재 상태, 기�
   - `scripts/fetch_sources.py`: PDF 수집 + 팀 manifest와 비교
   - 평가 도구: `scripts/run_eval.py`, `score_run.py`, `compare_runs.py`, `src/brag/`
   - 모델명 인식 `src/brag/models.py`, RRF·모델 필터 `retrieval.py`, 진입점 `answer.py`, 화면 `app/streamlit_app.py`(데모로 동작)
-  - 파싱·검색기·생성 본체는 아직 없다(뼈대만 있음, 파일별 담당은 `src/brag/README.md`).
+  - PR 검토 대기 중인 작업
+    - PR #1 `feat/ingest-v0`: PDF → 조각 v0.1
+    - PR #2 `feat/bm25-baseline`: PR #1 위에 쌓음. 조각 v0.2, BM25 기본형, 검색 연결
+  - 두 PR의 임시 측정값(미검증 질문 25개): Hit@5 86.4%
+  - Vector·재정렬·생성은 아직 없다. 파일별 담당은 `src/brag/README.md`.
 - PDF 확인 방법: `python scripts/fetch_sources.py --verify` → 두 문서 모두 `[일치]`. 이 명령은 manifest를 수정하지 않는다. manifest를 덮어쓰는 것은 `--update-manifest`뿐이다.
 - 내부 검증 질문: `eval/extended_questions.candidates.jsonl`은 AI 초안이고 **사람 검증 전**(`verified: false`)이다. 검증 전 질문은 평가 실행기가 자동으로 뺀다.
 
@@ -459,3 +463,66 @@ Claude와 Codex는 작업 전에 이 파일과 저장소의 현재 상태, 기�
 1. (안중섭) PR 리뷰: 표본 쪽을 PDF와 대조하고 위 한계 중 우선순위를 정한 뒤 병합한다.
 2. (양성용) `chunks.jsonl`로 BM25·Vector 색인을 만든다. 필터 대신 모델 가산점을 시험한다.
 3. (Claude, 오늘) 3단계 BM25 기본형과 첫 Hit@5를 측정한다.
+
+### 2026-11-20 — Claude (조영우 요청: 3단계 BM25 기본형 + 첫 Hit@5, 브랜치 `feat/bm25-baseline`)
+
+브랜치는 `feat/ingest-v0` 위에서 이어서 만들었다(PR #1의 조각이 필요). PR #2는 PR #1 위에 쌓인 PR이다.
+
+**작업 내용과 변경 파일**
+- `src/brag/textproc.py` (새 파일): BM25 토큰화
+  - 모델명은 통째로 + 줄인 형태(t830dw, t830)도 함께 넣는다.
+  - 영문·숫자 단어는 통째로, 한글은 2글자 bigram으로 자른다.
+  - 추가 설치가 필요 없다.
+- `src/brag/retrieval.py`
+  - `BM25Retriever`: Robertson BM25, k1=1.2, b=0.75, Lucene식 idf, PDF 제한 지원
+  - `boost_by_models`: 거르지 않고 가산점만 준다. 원래 순위를 남긴다.
+  - `load_chunks`
+- `src/brag/answer.py`: 모델 인식 → 질문 모델의 PDF만 검색 → BM25 → (가산점) → 근거 반환
+  - 생성 모델이 없으므로 `[생성 모델 미연결]` 표시와 근거 3개를 돌려준다.
+  - 검색 로그 `final_ranking`에 조각 쪽 범위를 남긴다.
+  - 설정 해시에 `chunks_sha256`·`chunker_version`을 넣는다.
+- `configs/retrieval.yaml` (새 파일): 환경변수로 바꿔 실험한다. `BRAG_ROUTE`, `BRAG_MODEL_BOOST` 등
+- `src/brag/metrics.py`
+  - Hit@k가 `final_ranking`을 우선 쓴다.
+  - 여러 쪽에 걸친 조각은 쪽 범위로 판정한다.
+- `src/brag/ingest.py` v0.2: 절 안 소제목(예: "팩스 사양")을 조각 머리와 `subsection`에 붙인다. `configs/ingest.yaml`의 chunker_version은 0.2다.
+- 테스트: 토큰화 1, BM25 2, Hit 쪽 범위 1을 추가했다. 검색 연결 후 동작에 맞게 기존 테스트 2개를 고쳤다.
+- 문서: `docs/data_contract.md`(subsection, final_ranking), `docs/TEAM_TASK_GUIDE.md` 4.2(Kiwi 불가), `src/brag/README.md`, `README.md`(검색해 보기)
+
+**환경 문제 (실측)**
+- `kiwipiepy`는 설치돼 있었지만 import 시 "응용 프로그램 제어 정책에서 이 파일을 차단"(DLL 로드 차단)으로 실패했다.
+- 보안 설정은 바꾸지 않았다. 설치가 필요 없는 bigram 방식으로 대신했다.
+
+**실행한 검증과 결과 (실측, 내부 질문 후보 25개 — 사람 검증 전이라 임시값)**
+- 분모는 정답 근거가 있는 정답형 22문항이다.
+
+| 실행 | 조각 | 설정 | Hit@5 | P95 | 다른 매뉴얼 인용 |
+| --- | --- | --- | --- | --- | --- |
+| 1120_bm25_plain | v0.1 | BM25만 | 86.4% (19/22) | 3.1 ms | **5건** |
+| 1120_bm25_route | v0.1 | + PDF 제한 | 86.4% | 2.4 ms | 0건 |
+| 1120_bm25_route_boost03 | v0.1 | + 모델 가산점 0.3 | **81.8%** | 3.0 ms | 0건 |
+| 1120_v02_bm25_route | v0.2 | + PDF 제한 | 86.4% | 3.6 ms | 0건 |
+| 1120_v02_default | v0.2 | 기본값(PDF 제한, 가산점 0) | 86.4% | 2.6 ms | 0건 |
+
+- **PDF 제한**: Hit@5는 같다. 다른 매뉴얼 인용이 5 → 0건이 되어 기본값으로 켰다.
+- **모델 가산점 0.3**: v0.1에서 "안 된다" 질문 2개가 나빠졌다.
+  - `ext-model_diff-001`(T530 ADF): 1위 → 2위
+  - `ext-mswap-002`(T730 다용도 용지함): 2위 → 5위 밖
+  - 근거 조각에서 그 모델이 빠져 있어서 밀렸다. 2단계에서 예상한 위험이 실측으로 확인됐다. 기본값을 0으로 했다.
+- **남은 놓침 3개**
+  - `ext-model_diff-002`(T830 다용도 용지함): 상위 5개(61쪽 용지함 용량, 459쪽 사양)도 실제로 답이 되는 근거다. 정답 근거가 47쪽 하나만 적혀 있어 놓침으로 처리됐다. **사람 검증 때 대체 정답 쪽을 추가해야 한다.**
+  - `ext-spec-004`(L2605 기본 용지함): "용지함"이 반복되는 오류 표 행이 위로 왔다. 정답은 20위다. 재정렬(C) 후보다.
+  - `ext-spec-001`(T930 팩스 주소록): v0.1에서는 상위 50개 밖이었다. v0.2(소제목 붙임) 후 30위로 올랐다. 재정렬 후보다.
+- 첫 질문 지연 약 180 ms(조각 4,066개 색인 생성 포함), 이후 약 2~4 ms
+- `python -m unittest discover -s tests` → **55개 모두 통과**
+
+**미해결 문제**
+- 위 수치는 사람 검증 전 질문 기준이다. 평가 실행기는 기본적으로 미검증 질문을 빼므로 `--include-unverified`로 측정했다.
+- Answer Accuracy는 생성 모델이 없어 측정할 수 없다.
+- 조각 개선 아이디어(안중섭 참고): 팩스 사양 절의 "이 기능은 MFC-T930DW/MFC-T935DW에서 사용할 수 있습니다" 같은 문장도 모델 한정 표시로 쓸 수 있다.
+- PR #1·#2 모두 병합 전이다.
+
+**다음 담당자가 이어서 할 일**
+1. (조영우, 오늘) 내부 질문 검증. 놓침 사례처럼 **같은 답을 주는 다른 쪽**이 있으면 `gold_evidence`에 추가한다.
+2. (양성용) Vector 검색 + `rrf_fuse`로 Hybrid(B), 재정렬(C)을 만든다. 위 놓침 2개(spec-004, spec-001)가 재정렬로 올라오는지 본다. 같은 질문 파일로 `compare_runs.py`를 실행한다.
+3. (장충만) `answer.py`의 TODO 자리에 생성 모델을 연결한다. 프롬프트에 각 근거의 `applicable_models`를 넣는다.

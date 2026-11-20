@@ -8,8 +8,9 @@
 | --- | --- | --- | --- |
 | `models.py` | 질문 속 모델명 인식·표기 통일("T830" → DCP-T830DW), 범위 밖 모델 구분 | 공통 | **구현됨**, 테스트 9개 |
 | `ingest.py` | PDF를 읽어 모델·페이지가 연결된 조각을 만듭니다 (`python scripts/build_chunks.py`) | 안중섭 (v0.1은 Claude 작성, 검토 요청) | **v0.1 구현됨** — 조각 3,976개, 테스트 18개, 정답 근거 35/35쪽 포함 |
-| `retrieval.py` | Vector, BM25 기반 Hybrid 검색과 재정렬 | 양성용 | `rrf_fuse`·`filter_by_models` **구현됨**, 검색기 3종은 뼈대 |
-| `answer.py` | 진입점 `answer(question, trace)`: 모델 인식 → 검색 → 답변·인용·상태 | 장충만 | 모델 인식·범위 밖 안내 **구현됨**, 검색·생성 연결은 TODO |
+| `textproc.py` | BM25용 토큰화 (한글 bigram + 모델명 통째, 설치 불필요) | 공통 | **구현됨** |
+| `retrieval.py` | Vector, BM25 기반 Hybrid 검색과 재정렬 | 양성용 | `BM25Retriever`·`boost_by_models`·`rrf_fuse` **구현됨**, Vector·재정렬은 뼈대 |
+| `answer.py` | 진입점 `answer(question, trace)`: 모델 인식 → 문서 제한 → BM25 → (생성) | 장충만 | 검색까지 **구현됨**(설정 `configs/retrieval.yaml`), 생성은 TODO → 지금은 근거만 반환 |
 
 `answer.py`의 `answer()`는 평가 실행기와 화면(`app/streamlit_app.py`)이 함께 부릅니다. 검색·생성이 연결되기 전에는 `retrieval_error`로 기록됩니다.
 

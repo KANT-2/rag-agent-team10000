@@ -1,12 +1,15 @@
 """검색: A Vector / B BM25+Vector Hybrid(RRF) / C Hybrid+재정렬.  담당: 양성용 (임시)
 
-이미 구현된 것 (공통 약속이라 먼저 만들어 둠)
+이미 구현된 것
 - rrf_fuse(): 여러 검색기 순위를 RRF로 합치기 (Cormack et al. 2009, k=60)
-- filter_by_models(): 질문 모델에 맞지 않는 조각 빼기
+- filter_by_models(): 질문 모델에 맞지 않는 조각 빼기 (엄격 필터 — 아래 주의 참고)
+- BM25Retriever (2026-11-20 Claude 기본형): Robertson BM25(k1, b), 토큰화는 brag.textproc
+  (한글 2글자 bigram + 모델명 통째, 추가 설치 없음). 문서 제한(doc_ids) 지원.
+- boost_by_models(): 질문 모델이 applicable_models 에 있으면 가산점 (거르지 않음)
 
-구현할 것
-- BM25Retriever: 한국어 형태소(Kiwi) + 모델명·오류 코드는 쪼개지 않기
+구현할 것 (양성용)
 - VectorRetriever: BGE-M3 등 임베딩 (PC 실행 가능 여부 측정)
+- Hybrid: rrf_fuse 로 BM25 + Vector 결합
 - Reranker: cross-encoder 재정렬 (후보 수와 P95 지연 함께 기록)
 
 검색 결과 한 개의 모양 (docs/data_contract.md 3절 candidates 항목과 같음)
@@ -14,7 +17,78 @@
 """
 from __future__ import annotations
 
+import json
+import math
+from collections import Counter, defaultdict
+from pathlib import Path
+
+from .textproc import tokenize
+
 UNSCOPED_SOURCES = {"document_default", "unresolved"}
+
+
+def load_chunks(path: Path) -> list[dict]:
+    path = Path(path)
+    if not path.exists():
+        raise FileNotFoundError(f"{path} 가 없습니다. 먼저 python scripts/build_chunks.py 를 실행하세요.")
+    return [json.loads(l) for l in path.read_text(encoding="utf-8").splitlines() if l.strip()]
+
+
+class BM25Retriever:
+    """B 구성에 들어갈 키워드 검색 (Robertson & Zaragoza 2009 의 BM25).
+
+    점수(문서 d, 질의 q) = Σ_t∈q  idf(t) · tf(t,d)·(k1+1) / (tf(t,d) + k1·(1 − b + b·|d|/avgdl))
+    idf(t) = ln(1 + (N − df + 0.5) / (df + 0.5))   (음수가 나오지 않는 Lucene 방식)
+    """
+
+    def __init__(self, chunks: list[dict], k1: float = 1.2, b: float = 0.75):
+        self.chunks, self.k1, self.b = chunks, k1, b
+        self.postings: dict[str, list[tuple[int, int]]] = defaultdict(list)
+        self.doc_len = []
+        for i, c in enumerate(chunks):
+            tf = Counter(tokenize(c["text"]))
+            self.doc_len.append(sum(tf.values()))
+            for t, n in tf.items():
+                self.postings[t].append((i, n))
+        n = len(chunks)
+        self.avgdl = (sum(self.doc_len) / n) if n else 0.0
+        self.idf = {t: math.log(1 + (n - len(p) + 0.5) / (len(p) + 0.5)) for t, p in self.postings.items()}
+
+    def search(self, query: str, models: list[str] | None = None, k: int = 50,
+               doc_ids: list[str] | None = None) -> list[dict]:
+        """상위 k개. doc_ids 를 주면 그 PDF 안에서만 찾는다. models 는 여기서 쓰지 않는다(가산점은 boost_by_models)."""
+        allowed = set(doc_ids or [])
+        scores: dict[int, float] = defaultdict(float)
+        for t in set(tokenize(query)):
+            idf = self.idf.get(t)
+            if idf is None:
+                continue
+            for i, tf in self.postings[t]:
+                if allowed and self.chunks[i]["document_id"] not in allowed:
+                    continue
+                norm = tf + self.k1 * (1 - self.b + self.b * self.doc_len[i] / self.avgdl)
+                scores[i] += idf * tf * (self.k1 + 1) / norm
+        top = sorted(scores.items(), key=lambda x: (-x[1], x[0]))[:k]
+        return [{"chunk_id": self.chunks[i]["chunk_id"], "rank": r, "score": round(s, 4)}
+                for r, (i, s) in enumerate(top, 1)]
+
+
+def boost_by_models(ranked: list[dict], chunk_by_id: dict[str, dict], models: list[str], boost: float) -> list[dict]:
+    """질문 모델이 조각의 applicable_models 에 있으면 점수 × (1 + boost). 순위를 다시 매긴다.
+
+    조각을 버리지 않는다. "X 모델에서 되나요?"의 '안 된다' 근거(X가 빠진 조각)가 남아 있게 하기 위해서다.
+    결과 각 항목에 rank_before(원래 순위)와 model_match 를 남긴다.
+    """
+    want = set(models or [])
+    out = []
+    for c in ranked:
+        match = bool(want & set(chunk_by_id[c["chunk_id"]].get("applicable_models") or []))
+        score = c["score"] * (1 + boost) if (want and boost and match) else c["score"]
+        out.append({"chunk_id": c["chunk_id"], "score": round(score, 4), "rank_before": c["rank"], "model_match": match})
+    out.sort(key=lambda x: (-x["score"], x["rank_before"]))
+    for r, c in enumerate(out, 1):
+        c["rank"] = r
+    return out
 
 
 def rrf_fuse(rankings: dict[str, list[dict]], k: int = 60, top_n: int | None = None) -> list[dict]:
@@ -60,13 +134,6 @@ def filter_by_models(chunks: list[dict], models: list[str], keep_unscoped: bool 
         elif keep_unscoped and c.get("models_source") in UNSCOPED_SOURCES:
             out.append(c)
     return out
-
-
-class BM25Retriever:
-    """B 구성의 키워드 검색. 3단계에서 기본형을 만들 예정."""
-
-    def search(self, query: str, models: list[str], k: int = 50) -> list[dict]:
-        raise NotImplementedError("BM25 검색 미구현")
 
 
 class VectorRetriever:

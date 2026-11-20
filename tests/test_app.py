@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 
 APP = str(Path(__file__).resolve().parents[1] / "app" / "streamlit_app.py")
+CHUNKS = Path(__file__).resolve().parents[1] / "data" / "processed" / "chunks.jsonl"
 
 try:
     from streamlit.testing.v1 import AppTest
@@ -27,9 +28,13 @@ class StreamlitApp(unittest.TestCase):
         self.assertIn("정상 답변", " ".join(s.value for s in at.success))
         self.assertEqual(len(at.dataframe), 1)
 
-    def test_real_pipeline_not_connected_shows_retrieval_error(self):
+    def test_real_pipeline_shows_search_result_or_clear_error(self):
         at = self.run_app(0, "T830 잉크 충전 방법")
-        self.assertIn("검색 오류", " ".join(e.value for e in at.error))
+        if CHUNKS.exists():   # 조각이 있으면 실제 근거 표가 나온다 (생성 모델은 아직 미연결)
+            self.assertIn("정상 답변", " ".join(s.value for s in at.success))
+            self.assertEqual(len(at.dataframe), 1)
+        else:
+            self.assertIn("검색 오류", " ".join(e.value for e in at.error))
 
     def test_out_of_scope_model(self):
         at = self.run_app(0, "DCP-T735DW 잉크 충전 방법")

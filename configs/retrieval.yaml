@@ -1,0 +1,13 @@
+# 검색 설정. 실험할 때는 이 파일을 고치지 말고 환경변수로 바꾼다(아래). 바꾼 값은 run_meta.json 의 설정 해시에 남는다.
+chunks: data/processed/chunks.jsonl
+retriever: bm25            # 지금은 bm25 만 있음. vector / hybrid / rerank 는 양성용 담당 (계획)
+bm25:
+  k1: 1.2
+  b: 0.75
+candidates_k: 50           # 검색기에서 가져올 후보 수
+final_k: 5                 # 최종 근거 수 (Hit@5 기준)
+route_by_document: true    # 질문 모델의 PDF만 검색 (두 PDF는 대상 모델이 겹치지 않음)
+model_boost: 0.0           # 질문 모델이 applicable_models 에 있으면 점수 x(1+값). 0이면 끔. 걸러내지는 않음
+                           # 2026-11-20 실측: 0.3 이면 "안 된다" 질문의 근거(그 모델이 빠진 조각)가 밀려 Hit@5 86.4% → 81.8%. 기본은 끔
+citations_k: 3             # 생성 모델이 없을 때 화면·로그에 보여 줄 근거 수
+# 환경변수로 덮어쓰기: BRAG_ROUTE=0|1, BRAG_MODEL_BOOST=0.3, BRAG_CANDIDATES_K=50, BRAG_FINAL_K=5

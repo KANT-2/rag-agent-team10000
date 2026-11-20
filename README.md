@@ -106,6 +106,23 @@ python scripts/build_chunks.py
 - 2026-11-20 기준 결과: 잉크젯 1,411개, 레이저 2,565개, 약 20초
 - 조각마다 적용 모델(`applicable_models`)과 그 판단 근거(`models_source`)가 붙습니다. 규칙은 [docs/data_contract.md](docs/data_contract.md) 2절에 있습니다.
 
+## 검색해 보기 (BM25 기본형, 생성 모델은 아직 없음)
+
+조각을 만든 뒤(`python scripts/build_chunks.py`) 아래 화면에서 질문하면 실제 매뉴얼의 근거 페이지가 나옵니다.
+
+```powershell
+streamlit run app/streamlit_app.py
+```
+
+- 답변 문장은 아직 없습니다. 생성 모델을 연결하면 만들어집니다.
+- 검색 설정: [`configs/retrieval.yaml`](configs/retrieval.yaml)
+  - 질문 모델의 PDF만 검색
+  - 모델 가산점은 기본으로 끔(실측에서 손해)
+- 2026-11-20 내부 질문 25개 측정 결과 (사람 검증 전이라 **임시값**)
+  - Hit@5 86.4% (19/22)
+  - P95 지연 약 3 ms
+  - 다른 매뉴얼 인용 0건
+
 ## 평가 실행하기 (평가 도구는 준비됨)
 
 검색·생성 파이프라인이 생기면 아래 순서로 평가합니다. 지금은 실행기를 시험하는 **가짜(데모) 파이프라인**으로만 돌아갑니다.
