@@ -73,7 +73,7 @@ def main() -> int:
         pipeline_config=getattr(sys.modules[fn.__module__], "CONFIG", None),
         extra_meta={"questions_path": str(args.questions).replace("\\", "/"),
                     "questions_sha256": sha256_file(args.questions),
-                    "skipped_unverified": skipped, "overrides": overrides, "git": git_state(ROOT), "warmup": warm},
+                    "skipped_unverified": skipped, "limit": args.limit, "overrides": overrides, "git": git_state(ROOT), "warmup": warm},
     )
     print(f"완료: {out_dir.relative_to(ROOT)}  (설정 해시 {meta['config_hash']})")
     print(f"다음: python scripts/score_run.py runs/{run_id}")
