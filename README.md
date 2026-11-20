@@ -95,24 +95,19 @@ git restore data/manifest/sources_manifest.json
 
 PDF를 받았다고 질문·답변 프로그램이 완성된 것은 아닙니다. 파싱·검색·답변 화면이 구현되면 실행 방법을 이 README에 추가합니다.
 
-## 폴더 안내
+## 폴더 구조
 
-| 경로 | 용도 | 현재 상태 |
-| --- | --- | --- |
-| `configs/` | 공식 자료 주소와 대상 모델 설정 | 있음 (`sources.yaml`) |
-| `scripts/` | 실행 스크립트 | 있음 (`fetch_sources.py`) |
-| `data/manifest/` | 자료 URL·해시·쪽수·수집 시각 | 있음, 커밋함 |
-| `data/raw/` | 각자 내려받은 원본 PDF | 실행하면 생김, Git 제외 |
-| `docs/` | 작업지시서·요구사항·데이터 규약·논문 메모 | 있음 (초안) |
-| `eval/` | 평가 질문 형식 예시, 공개·내부 평가 질문 | 형식 예시만 있음 |
-| `eval/private/` | 비공개이거나 공개 범위가 불확실한 평가 자료 | Git 제외 |
-| `src/brag/` | 파싱·검색·답변 코드 | **계획** (아직 없음) |
-| `data/processed/` | 추출 텍스트와 조각(청크) | **계획**, Git 제외 |
-| `indexes/` | Vector·BM25 검색 색인 | **계획**, Git 제외 |
-| `runs/` | 원문이 담긴 검색·답변 실험 원본 기록 | **계획**, Git 제외 |
-| `reports/` | 커밋할 실험 요약(지표, 조각 ID·페이지·점수만) | **계획** |
+| 경로 | 여기에 두는 것 |
+| --- | --- |
+| [`src/brag/`](src/brag/README.md) | 파싱·검색·답변 코드. 현재는 모듈별 배치 안내가 있습니다. |
+| [`scripts/`](scripts/) | PDF 수집과 실행 명령. 현재 `fetch_sources.py`로 PDF를 받고 검증할 수 있습니다. |
+| [`configs/`](configs/) | 공식 PDF 주소와 대상 모델 설정. |
+| [`data/manifest/`](data/manifest/) | 팀 기준 문서 URL·해시·쪽수. |
+| [`eval/`](eval/README.md) | 평가 질문 형식과 예시. |
+| [`reports/`](reports/README.md) | 팀이 공유할 실험 요약. |
+| [`docs/`](docs/) | 팀원별 작업지시서, 데이터 규약, 과제 체크리스트. |
 
-계획 폴더는 담당자가 실제 코드를 넣을 때 만듭니다. Git은 빈 폴더를 기록하지 않아서, 빈 폴더를 미리 만들어도 다른 팀원에게 전달되지 않습니다. 구조를 바꾸려면 PR 설명에 이유를 적고 이 표도 함께 고칩니다.
+`data/raw/`, `data/processed/`, `indexes/`, `runs/`, `eval/private/`는 각자 PC에서 사용하는 경로입니다. 저장소의 `.gitignore`에 등록돼 있습니다.
 
 ## 팀원별 첫 작업 (제안)
 
