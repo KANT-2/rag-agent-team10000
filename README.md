@@ -106,7 +106,7 @@ python scripts/build_chunks.py
 - 2026-11-20 기준 결과: 잉크젯 1,411개, 레이저 2,565개, 약 20초
 - 조각마다 적용 모델(`applicable_models`)과 그 판단 근거(`models_source`)가 붙습니다. 규칙은 [docs/data_contract.md](docs/data_contract.md) 2절에 있습니다.
 
-## 검색해 보기 (BM25 기본형, 생성 모델은 아직 없음)
+## 검색해 보기
 
 조각을 만든 뒤(`python scripts/build_chunks.py`) 아래 화면에서 질문하면 실제 매뉴얼의 근거 페이지가 나옵니다.
 
@@ -114,15 +114,60 @@ python scripts/build_chunks.py
 streamlit run app/streamlit_app.py
 ```
 
-- 답변 문장은 아직 없습니다. 생성 모델을 연결하면 만들어집니다.
-- 검색 설정: [`configs/retrieval.yaml`](configs/retrieval.yaml)
-  - 질문 모델의 PDF만 검색
-  - 모델 가산점은 기본으로 끔(실측에서 손해)
-- 2026-11-20 기준값: 내부 검증 질문 50개([eval/extended_questions.md](eval/extended_questions.md), Claude가 원문 대조로 검증)
-  - Hit@5 84.4% (38/45)
-  - P95 지연 약 3 ms
-  - 다른 매뉴얼 인용 0건
-  - 놓친 7개 중 6개는 사양표 행이다. Hybrid·재정렬로 개선할 목표다.
+검색 구성은 [`configs/retrieval.yaml`](configs/retrieval.yaml)의 `retriever`, 또는 환경변수 `BRAG_RETRIEVER`로 고릅니다.
+
+| 구성 | 내용 | 필요한 것 |
+| --- | --- | --- |
+| `bm25` (기본값, 기준점) | 키워드 검색 | 추가 설치 없음 |
+| `vector` (A) | 의미 검색, BGE-M3 | 검색 모델 설치 (아래) |
+| `hybrid` (B) | BM25 + Vector를 RRF(k=60)로 결합 | 검색 모델 설치 |
+| `hybrid_rerank` (C, **권장**) | B 상위 30개를 bge-reranker-v2-m3로 재정렬한 뒤 B 순위와 다시 RRF | 검색 모델 설치 |
+
+공통 동작
+- 질문 모델의 PDF만 검색해서 다른 매뉴얼을 인용하지 않습니다.
+- 모델 가산점은 기본으로 끕니다. 실측에서 "안 된다" 질문의 근거를 밀어내 손해였습니다.
+
+**2026-11-20 측정**: 내부 검증 질문 50개([eval/extended_questions.md](eval/extended_questions.md), 분모는 정답형 45문항), 조영우 PC RTX 5060
+
+| 구성 | Hit@5 | P95 지연 |
+| --- | --- | --- |
+| BM25 | 84.4% | 2 ms |
+| A Vector | 82.2% | 21 ms |
+| B Hybrid | 84.4% | 20 ms |
+| C 재정렬만 | 86.7% | 433 ms |
+| **C 재정렬 + B 순위 RRF (기본 C)** | **91.1%** | 434 ms |
+
+- BM25는 모델명·"관련 모델" 절에 강합니다. Vector는 사양표 행에 강합니다.
+- 정답 근거는 45문항 모두 재정렬 입력(상위 30개) 안에 있었습니다. 남은 개선 대상은 "무엇을 위로 올리느냐"입니다.
+- C의 결합 방식은 내부 50문항으로 고른 것이라 과적합 가능성이 있습니다. 공개 질문으로 다시 확인합니다.
+
+### 검색 모델 설치 (A·B·C용, 처음 한 번)
+
+```powershell
+python -m pip install torch --index-url https://download.pytorch.org/whl/cu128
+python -m pip install -r requirements-ml.txt
+python scripts/build_index.py
+```
+
+- 첫 줄은 NVIDIA GPU(CUDA 12.8)용입니다. GPU가 없으면 `.../whl/cpu`로 설치합니다(느림).
+- `build_index.py`는 모델 2개(각 약 2.3GB, Hugging Face)를 받고 조각 벡터를 `indexes/`에 저장합니다(Git 제외).
+- 평가 실행기는 모델 로딩(워밍업)을 질문별 지연과 따로 기록합니다.
+
+## 답변 생성
+
+[`configs/generation.yaml`](configs/generation.yaml)의 `generator`, 또는 환경변수 `BRAG_GENERATOR`로 고릅니다.
+
+| 생성기 | 내용 |
+| --- | --- |
+| `none` (기본값) | 생성 없이 검색 근거만 표시 |
+| `extractive` | 모델 없는 기준점. 1위 근거에서 질문과 가장 겹치는 문장을 그대로 답함 (오프라인, 비용 0) |
+| `claude` | Claude API(공식 SDK). 근거만으로 답하고, 근거마다 적용 모델을 보고 "해당 모델 미지원"도 판단. JSON으로 status/answer/used_evidence 출력 |
+
+- **`claude`는 `allow_external_api: true`일 때만 호출합니다.** 발제문은 "외부 모델로 자료를 전송하기 전에 수업 정책과 이용 조건을 확인"하라고 합니다.
+  - 팀이 확인하기 전에는 `false`로 두고, 이 상태로 호출하면 생성 오류로 기록됩니다.
+  - API 키는 각자 `.env` 또는 `ant auth login`으로 설정합니다(커밋 금지).
+- 생성 모델 2개 비교(발제문 필수): 먼저 검색 실행 하나를 저장합니다. 그다음 `BRAG_REPLAY_RUN=runs/<그 실행>`과 `BRAG_GEN_MODEL`을 바꿔 가며 실행합니다. 이렇게 하면 같은 근거·같은 프롬프트로 비교됩니다.
+- 단가: [`configs/eval.yaml`](configs/eval.yaml) `prices` (Claude API 가이드 가격표 기준, 공식 페이지로 재확인 필요)
 
 ## 평가 실행하기 (평가 도구는 준비됨)
 

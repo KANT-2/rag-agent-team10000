@@ -136,15 +136,97 @@ def filter_by_models(chunks: list[dict], models: list[str], keep_unscoped: bool 
     return out
 
 
-class VectorRetriever:
-    """A 구성의 임베딩 검색."""
+# ---------------------------------------------------------------- A. Vector / C. 재정렬
+# 모델 실행은 sentence-transformers(PyTorch)가 필요하다. 테스트·설치 없는 PC를 위해
+# 검색기 클래스는 "문장 → 벡터" / "(질문, 조각) → 점수" 함수를 주입받는다(load_* 함수가 실제 모델을 만든다).
 
-    def search(self, query: str, models: list[str], k: int = 50) -> list[dict]:
-        raise NotImplementedError("Vector 검색 미구현")
+
+def load_st_encoder(model_name: str, device: str | None = None, max_seq_length: int = 512, batch_size: int = 16):
+    """sentence-transformers 임베딩 모델 → encode(texts) 함수. 벡터는 길이 1로 정규화된다(내적 = 코사인 유사도)."""
+    import torch
+    from sentence_transformers import SentenceTransformer
+
+    device = device or ("cuda" if torch.cuda.is_available() else "cpu")
+    model = SentenceTransformer(model_name, device=device)
+    if device == "cuda":
+        model.half()
+    model.max_seq_length = max_seq_length
+
+    def encode(texts: list[str]):
+        return model.encode(texts, batch_size=batch_size, normalize_embeddings=True,
+                            convert_to_numpy=True, show_progress_bar=len(texts) > 200).astype("float32")
+    encode.device = device
+    return encode
+
+
+def load_st_cross_encoder(model_name: str, device: str | None = None, max_length: int = 512, batch_size: int = 16):
+    """sentence-transformers CrossEncoder 재정렬 모델 → score(pairs) 함수."""
+    import torch
+    from sentence_transformers import CrossEncoder
+
+    device = device or ("cuda" if torch.cuda.is_available() else "cpu")
+    model = CrossEncoder(model_name, device=device, max_length=max_length)
+    if device == "cuda":
+        model.model.half()
+
+    def score(pairs: list[tuple[str, str]]):
+        return [float(s) for s in model.predict(pairs, batch_size=batch_size, show_progress_bar=False)]
+    score.device = device
+    return score
+
+
+class VectorRetriever:
+    """A 구성의 임베딩 검색 (기본 모델 BAAI/bge-m3 dense, Chen et al. 2024).
+
+    조각 벡터는 한 번 계산해 indexes/ 에 저장한다(Git 제외). 조각 파일 해시가 같으면 다시 계산하지 않는다.
+    """
+
+    def __init__(self, chunks: list[dict], encode, cache_path: Path | None = None):
+        import numpy as np
+
+        self.chunks, self.encode = chunks, encode
+        ids = [c["chunk_id"] for c in chunks]
+        if cache_path and Path(cache_path).exists() and Path(str(cache_path) + ".ids.json").exists() \
+                and json.loads(Path(str(cache_path) + ".ids.json").read_text(encoding="utf-8")) == ids:
+            self.matrix = np.load(cache_path)
+            self.from_cache = True
+        else:
+            self.matrix = encode([c["text"] for c in chunks])
+            self.from_cache = False
+            if cache_path:
+                Path(cache_path).parent.mkdir(parents=True, exist_ok=True)
+                np.save(cache_path, self.matrix)
+                Path(str(cache_path) + ".ids.json").write_text(json.dumps(ids), encoding="utf-8")
+        self.doc_of = np.array([c["document_id"] for c in chunks])
+
+    def search(self, query: str, models: list[str] | None = None, k: int = 50,
+               doc_ids: list[str] | None = None) -> list[dict]:
+        import numpy as np
+
+        q = self.encode([query])[0]
+        sims = self.matrix @ q
+        if doc_ids:
+            sims = np.where(np.isin(self.doc_of, doc_ids), sims, -np.inf)
+        top = np.argsort(-sims)[:k]
+        return [{"chunk_id": self.chunks[i]["chunk_id"], "rank": r, "score": round(float(sims[i]), 4)}
+                for r, i in enumerate(top, 1) if np.isfinite(sims[i])]
 
 
 class Reranker:
-    """C 구성의 재정렬. candidates 를 받아 rank/score 를 다시 매기고 rank_before 를 남긴다."""
+    """C 구성의 재정렬 (기본 모델 BAAI/bge-reranker-v2-m3, cross-encoder — Nogueira & Cho 2019 방식).
 
-    def rerank(self, query: str, candidates: list[dict], top_n: int = 5) -> list[dict]:
-        raise NotImplementedError("재정렬 미구현")
+    질문과 조각을 함께 읽혀 관련도를 다시 매긴다. 결과에 rank_before(재정렬 전 순위)를 남긴다.
+    """
+
+    def __init__(self, score):
+        self.score = score
+
+    def rerank(self, query: str, candidates: list[dict], chunk_by_id: dict[str, dict], top_n: int | None = None) -> list[dict]:
+        if not candidates:
+            return []
+        scores = self.score([(query, chunk_by_id[c["chunk_id"]]["text"]) for c in candidates])
+        out = [{"chunk_id": c["chunk_id"], "score": round(s, 4), "rank_before": c["rank"]} for c, s in zip(candidates, scores)]
+        out.sort(key=lambda x: (-x["score"], x["rank_before"]))
+        for r, c in enumerate(out, 1):
+            c["rank"] = r
+        return out[:top_n] if top_n else out

@@ -1,0 +1,12 @@
+# 답변 생성 설정. 실험할 때는 환경변수로 바꾼다: BRAG_GENERATOR, BRAG_GEN_MODEL, BRAG_GEN_EFFORT, BRAG_REPLAY_RUN
+generator: none                 # none(근거만) | extractive(모델 없는 기준점) | claude
+# 외부 API로 매뉴얼 내용(검색된 근거)을 보내도 되는지. 발제문: "외부 모델로 자료를 전송하기 전에 수업 정책과 이용 조건을 확인".
+# 팀이 확인하기 전에는 false. false 이면 claude 생성기는 호출하지 않고 생성 오류로 기록한다.
+allow_external_api: false
+context_k: 4                    # 생성에 넣을 근거 수 (검색 최종 5개 중 앞에서부터)
+claude:
+  model: claude-opus-5-5        # 비교용 두 번째 모델 예: claude-haiku-5-5 (BRAG_GEN_MODEL 로 바꿈)
+  effort: low                   # 응답 지연(P95)·비용을 줄이려고 low 부터 시작. 정확도가 부족하면 medium 비교
+  max_tokens: 4096
+  timeout_s: 45                 # 문항 제한 60초 안에서 재시도 여유를 남김
+  fallbacks: default            # 거절 시 서버가 다른 모델로 이어서 답함 (지원 모델만, served_model 로 기록)

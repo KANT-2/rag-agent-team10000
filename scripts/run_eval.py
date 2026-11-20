@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -52,6 +53,15 @@ def main() -> int:
         print(f"verified=false 질문 {skipped}개는 제외했습니다.")
 
     fn = load_pipeline(args.pipeline)
+    # 파이프라인에 warmup() 이 있으면 먼저 부른다: 모델·색인 로딩은 서비스 시작 때 한 번이라 질문별 지연에서 뺀다.
+    warm = None
+    mod = sys.modules[fn.__module__]
+    if hasattr(mod, "warmup"):
+        print("워밍업(모델·색인 불러오기) 중…")
+        t0 = time.perf_counter()
+        warm = mod.warmup() or {}
+        warm["total_ms"] = round((time.perf_counter() - t0) * 1000)
+        print(f"워밍업 완료: {warm}")
     short = args.pipeline.split(":")[0].split(".")[-1]
     run_id = args.run_id or f"{datetime.now():%m%d_%H%M%S}_{short}"
     out_dir = ROOT / "runs" / run_id
@@ -63,7 +73,7 @@ def main() -> int:
         pipeline_config=getattr(sys.modules[fn.__module__], "CONFIG", None),
         extra_meta={"questions_path": str(args.questions).replace("\\", "/"),
                     "questions_sha256": sha256_file(args.questions),
-                    "skipped_unverified": skipped, "overrides": overrides, "git": git_state(ROOT)},
+                    "skipped_unverified": skipped, "overrides": overrides, "git": git_state(ROOT), "warmup": warm},
     )
     print(f"완료: {out_dir.relative_to(ROOT)}  (설정 해시 {meta['config_hash']})")
     print(f"다음: python scripts/score_run.py runs/{run_id}")

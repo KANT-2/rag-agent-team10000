@@ -6,7 +6,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from brag.answer import answer  # noqa: E402
-from brag.retrieval import BM25Retriever, boost_by_models, filter_by_models, rrf_fuse  # noqa: E402
+from brag.retrieval import BM25Retriever, Reranker, VectorRetriever, boost_by_models, filter_by_models, rrf_fuse  # noqa: E402
 from brag.runner import run_one  # noqa: E402
 from brag.textproc import tokenize  # noqa: E402
 from brag.tracing import Trace  # noqa: E402
@@ -82,6 +82,47 @@ class ModelFilter(unittest.TestCase):
         self.assertEqual(self.ids(models=["MFC-T930DW"]), ["1", "3"])  # unresolved 는 기본으로 남김
         self.assertEqual(self.ids(models=["MFC-T930DW"], keep_unscoped=False), ["1"])
         self.assertEqual(self.ids(models=[]), ["1", "2", "3", "4"])  # 모델명 없는 질문은 거르지 않음
+
+
+def fake_encode(texts):
+    """가짜 임베딩: 단어 '용지함'/'잉크'/'용지' 포함 여부로 3차원 벡터 (실제 모델 없이 검색 로직만 확인)."""
+    import numpy as np
+    rows = [[float("용지함" in t), float("잉크" in t), float("용지" in t) + 0.01] for t in texts]
+    m = np.array(rows, dtype="float32")
+    return m / np.linalg.norm(m, axis=1, keepdims=True)
+
+
+class VectorAndRerank(unittest.TestCase):
+    chunks = BM25.chunks
+
+    def test_vector_search_doc_filter_and_cache(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            cache = Path(d) / "vec.npy"
+            v = VectorRetriever(self.chunks, fake_encode, cache)
+            self.assertFalse(v.from_cache)
+            top = v.search("잉크 충전")
+            self.assertEqual(top[0]["chunk_id"], "inkjet_ko:p0002:001")
+            only_laser = v.search("용지함", doc_ids=["laser_ko"])
+            self.assertEqual([c["chunk_id"] for c in only_laser], ["laser_ko:p0001:001"])
+            self.assertTrue(VectorRetriever(self.chunks, fake_encode, cache).from_cache)  # 두 번째는 저장본 사용
+
+    def test_reranker_reorders_and_keeps_rank_before(self):
+        by_id = {c["chunk_id"]: c for c in self.chunks}
+        cands = [{"chunk_id": "inkjet_ko:p0001:001", "rank": 1, "score": 0.9},
+                 {"chunk_id": "inkjet_ko:p0002:001", "rank": 2, "score": 0.8}]
+        rr = Reranker(lambda pairs: [float("잉크" in p[1]) for p in pairs])
+        out = rr.rerank("잉크 충전", cands, by_id)
+        self.assertEqual([c["chunk_id"] for c in out], ["inkjet_ko:p0002:001", "inkjet_ko:p0001:001"])
+        self.assertEqual([c["rank_before"] for c in out], [2, 1])
+        self.assertEqual(rr.rerank("x", [], by_id), [])
+
+    def test_hybrid_rrf_of_bm25_and_vector(self):
+        bm = BM25Retriever(self.chunks).search("다용도 용지함")
+        vec = VectorRetriever(self.chunks, fake_encode).search("다용도 용지함")
+        fused = rrf_fuse({"bm25": bm, "vector": vec})
+        self.assertEqual(fused[0]["chunk_id"], "inkjet_ko:p0001:001")
+        self.assertEqual(set(fused[0]["ranks"]), {"bm25", "vector"})
 
 
 class AnswerEntry(unittest.TestCase):
