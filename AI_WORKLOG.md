@@ -40,23 +40,24 @@ Claude와 Codex는 작업 전에 이 파일과 저장소의 현재 상태, 기�
 - 자료: 공식 PDF 2종 수집 완료, 해시는 `data/manifest/sources_manifest.json`. PDF 원문은 각자 `python scripts/fetch_sources.py`로 받는다(저장소에 없음). 구조 조사 결과는 `docs/data_contract.md` 0절.
 - 팀 합의: 아직 없음. 임시 담당(안중섭 데이터, 양성용 검색, 장충만 생성·화면, 조영우 평가)과 담당별 작업은 `docs/TEAM_TASK_GUIDE.md`(검증본, 팀 합의 전).
 - 데이터 규약: `docs/data_contract.md` v0.2 — `관련 모델:` 줄이 없어도 전 모델 적용으로 단정하지 않고 `unresolved`(미확인)를 둔다.
-- 커밋 상태: 평가 도구·내부 질문 후보·부재 인수인계(2026-11-20 "feat: 평가 실행기·채점기…" 커밋)까지 팀 GitHub `main`에 푸시. 팀원이 적어 PR 리뷰 없이 조영우 결정으로 `main`에 바로 올렸다. 다음 작업부터는 브랜치 + PR 권장.
+- **팀원 시작점: `docs/START_HERE.md`** — 현재 상태, 공통 설치, 사람별 할 일과 복사해서 쓰는 Claude 요청문(2026-11-20 오후 작성).
+- 커밋 상태: PR #1~#4를 2026-11-20 오후 `main`에 순서대로 병합했다(병합 커밋 `73f4dcf`, `0c1de51`, `b2ad363`, `a8b34fc`). **리뷰 없이 조영우 결정으로 병합**했으므로, 협업 점수용 팀원별 PR·리뷰는 아직 0건이다. 다음 작업부터는 각자 브랜치 + PR + 다른 사람 PR 리뷰.
 - 요구사항 대조: `docs/requirements_checklist.md` (발제문 요약 포함).
 - 미확인: 공개 개발 질문 10개, 허용 생성 모델·API 키·예산, 외부 모델로 자료 전송 가능 여부, 다른 팀원 PC 환경.
 - 코드
   - `scripts/fetch_sources.py`: PDF 수집 + 팀 manifest와 비교
   - 평가 도구: `scripts/run_eval.py`, `score_run.py`, `compare_runs.py`, `src/brag/`
   - 모델명 인식 `src/brag/models.py`, RRF·모델 필터 `retrieval.py`, 진입점 `answer.py`, 화면 `app/streamlit_app.py`(데모로 동작)
-  - PR 검토 대기 중인 작업
+  - `main`에 병합된 작업
     - PR #1 `feat/ingest-v0`: PDF → 조각 v0.1
-    - PR #2 `feat/bm25-baseline`: PR #1 위에 쌓음. 조각 v0.2, BM25 기본형, 검색 연결, 내부 질문 50개
-    - PR #3 `feat/hybrid-rerank-gen`: PR #2 위에 쌓음. A Vector, B Hybrid, C 재정렬, 답변 생성(extractive·Claude)
-    - PR #4 `feat/model-aware-rewrite`: PR #3 위에 쌓음. 시험용 질문 40개, 쿼리 리라이트(기본 켬)
+    - PR #2 `feat/bm25-baseline`: 조각 v0.2, BM25 기본형, 검색 연결, 내부 질문 50개
+    - PR #3 `feat/hybrid-rerank-gen`: A Vector, B Hybrid, C 재정렬, 답변 생성(extractive·Claude)
+    - PR #4 `feat/model-aware-rewrite`: 시험용 질문 40개, 쿼리 리라이트(기본 켬)
   - Hit@5 실측: 연습용 50문항 기준 C + 리라이트 93.3%이지만 **시험용 40문항에서는 75.0%**다(B 77.8%). 연습용 점수는 과적합으로 과대평가였다. 자세한 내용은 아래 기록과 README.
   - 생성: `extractive`(오프라인 기준점)는 동작한다. `claude`는 코드 완료, **외부 전송 정책 확인 전이라 꺼 둠**(`allow_external_api: false`)
   - 파일별 담당은 `src/brag/README.md`.
 - PDF 확인 방법: `python scripts/fetch_sources.py --verify` → 두 문서 모두 `[일치]`. 이 명령은 manifest를 수정하지 않는다. manifest를 덮어쓰는 것은 `--update-manifest`뿐이다.
-- 내부 검증 질문: `eval/extended_questions.jsonl` **50개** (PR #2 브랜치). 유형 비율은 발제문과 같다.
+- 내부 검증 질문: 연습용 `eval/extended_questions.jsonl` **50개**, 시험용 `eval/heldout_questions.jsonl` **40개**(`main`). 유형 비율은 발제문과 같다.
   - Claude가 PDF 원문과 대조해 검증했다(`verified_by` 표시).
   - `python scripts/verify_questions.py` 50/50 통과
   - 읽기용 표는 `eval/extended_questions.md`
@@ -76,10 +77,12 @@ Claude와 Codex는 작업 전에 이 파일과 저장소의 현재 상태, 기�
 - 내부 검증 질문 50개: `eval/extended_questions.jsonl`(읽기용 `eval/extended_questions.md`). PR #2를 병합하면 `main`에 들어온다.
 - PDF → 조각(PR #1), BM25 검색과 `answer()` 연결(PR #2): 화면에서 질문하면 실제 근거 페이지가 나온다. 생성 모델은 아직 없다.
 
-**부재 중 팀원이 할 일**
-1. **검색 담당(양성용)**: A/B/C 검색기를 `answer(question, trace)` 모양으로 감싼다. `trace.retrieval`에 후보·순위·점수를 넣는다(`docs/data_contract.md` 3절). 생성 전이라도 `status: "answered"`와 빈 답변으로 돌려주면 Hit@5만 먼저 측정할 수 있다.
-2. **생성 담당(장충만)**: 생성 모델을 부를 때마다 `trace.add_call(모델, 입력토큰, 출력토큰)`을 기록한다. 단가가 정해지면 `configs/eval.yaml`의 `prices`를 채운다.
-3. **누구든**: 공개 개발 질문 10개를 받으면 `eval/dev_questions.jsonl`에 넣는다. 형식은 `docs/data_contract.md` 5절, `origin: "public_dev"`로 한다.
+**부재 중 팀원이 할 일** (2026-11-20 오후 갱신: A/B/C 검색 연결과 생성 코드는 이미 `main`에 있다)
+0. **모두**: `docs/START_HERE.md` 2절대로 설치·재실행하고 결과를 이 파일에 남긴다. 그다음 4절의 자기 Claude 요청문으로 작업한다.
+1. **데이터(안중섭)**: 조각 원문 대조 표본 20개, "이 기능은 X에서 사용할 수 있습니다" 문장 처리.
+2. **검색(양성용)**: 풀링 판정 규칙, 재정렬 후보 수·결합 방식 비교(연습용으로만).
+3. **생성·화면(장충만)**: 외부 API 전송 정책·예산을 강사님께 확인 → 허용되면 생성 모델 2개 비교(`BRAG_REPLAY_RUN`), 화면 다듬기.
+4. **누구든**: 공개 개발 질문 10개를 받으면 `eval/dev_questions.jsonl`에 넣는다. 형식은 `docs/data_contract.md` 5절, `origin: "public_dev"`로 한다.
 4. **실험 이름 규칙(제안)**: `--run-id 1123_A_vector`, `1123_B_rrf60`, `1123_C_rerank` 식으로 날짜_구성_설정. 같은 질문 파일로 돌린다.
 5. 실행 후 `reports/<run_id>.md`(원문 없음)를 커밋하고, 결과 요약을 이 파일에 남긴다.
 6. 결정이 필요하면 `docs/plan_and_roles.md` 3절 규칙을 따른다. 그래도 판단이 어려우면 팀 회의에서 정한 결정 담당자가 정한다.
@@ -787,3 +790,28 @@ Claude와 Codex는 작업 전에 이 파일과 저장소의 현재 상태, 기�
 1. (팀) 시험용·연습용 정답 근거의 풀링 판정 규칙을 정한다. 예: "같은 모델의 같은 사실을 담은 절이면 정답 쪽으로 인정"
 2. (양성용) 재정렬 단계 개선을 실험한다(시험용 놓침 사례 참고). 새 시험 문제는 다시 따로 만든다.
 3. (장충만) 생성 연결 후 Answer Accuracy를 측정한다. 검색 순위가 다소 밀려도, 생성 모델이 관련 모델 줄을 보고 답할 수 있는지 확인한다.
+
+### 2026-11-20 — Claude (조영우 요청: "깃에 올릴거 올리고 클로드도 좀 하라고해. 아직 사람들 아무것도 안했어")
+
+**작업 내용**
+- PR #1 → #2 → #3 → #4를 순서대로 `main`에 병합했다. 쌓여 있던 PR의 기준 브랜치를 `main`으로 바꾼 뒤 병합했다. 병합 커밋은 `73f4dcf`, `0c1de51`, `b2ad363`, `a8b34fc`이다.
+  - **리뷰 없이 병합**했다(조영우 결정, 팀원 부재). 협업 점수용 팀원별 PR·리뷰는 아직 0건이다.
+- `docs/START_HERE.md` 새로 작성. 팀원이 가장 먼저 읽을 문서다.
+  - 현재 되는 것, 공통 설치·재실행 명령, 작업 규칙
+  - 사람별 할 일과 **복사해서 Claude에 붙여 넣는 요청문**(안중섭 데이터, 양성용 검색, 장충만 생성·화면)
+- `docs/requirements_checklist.md`: 병합 후 상태로 갱신. 16번(팀원별 PR·리뷰)을 ⚠로 표시했다.
+- `README.md` 맨 위 "현재 상태"를 실제 상태로 고치고 START_HERE 링크를 넣었다. 이전 문구는 "파싱·검색 없음"으로 낡아 있었다.
+- `docs/TEAM_TASK_GUIDE.md` 맨 위에 "지금 할 일은 START_HERE를 본다"는 안내를 넣었다.
+- 이 파일의 스냅샷과 부재 중 할 일을 병합 후 상태로 고쳤다.
+
+**검증 (실측)**
+- `main`을 받은 뒤 `python -m unittest discover -s tests`: 전역 Python, `.venv` 모두 72개 통과.
+- 요청문에 적은 스크립트 옵션(`run_eval.py --questions/--pipeline`, `score_run.py`, `fetch_sources.py --verify`)이 실제 코드에 있는지 확인했다.
+- 팀원 PC에서 START_HERE 설치 명령을 돌려 본 적은 없다(미실행).
+
+**미해결 문제**
+- 팀원 재실행 0건, 팀원 PR·리뷰 0건. 협업 점수에 바로 걸린다.
+- 외부 API 전송 정책·예산이 아직 확인되지 않아 Claude 생성과 모델 2개 비교를 못 했다.
+
+**다음 담당자가 이어서 할 일**
+- 모두: START_HERE 2절 재실행 → 이 파일에 결과 기록 → 4절 요청문으로 각자 브랜치 작업 → PR → 다른 사람 PR 리뷰 1개 이상.
