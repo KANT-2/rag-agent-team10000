@@ -31,7 +31,7 @@ from pathlib import Path
 import yaml
 
 from .generate import PROMPT_VERSION, ClaudeGenerator, ExtractiveGenerator
-from .models import detect_models, documents_for
+from .models import detect_models, documents_for, strip_models
 from .retrieval import (BM25Retriever, Reranker, VectorRetriever, boost_by_models, load_chunks, load_st_cross_encoder,
                         load_st_encoder, rrf_fuse)
 from .tracing import GenerationError, RetrievalError, Trace
@@ -60,6 +60,12 @@ def _load_config() -> dict:
         cfg["final_k"] = int(env["BRAG_FINAL_K"])
     if "BRAG_RERANK_TOP_N" in env:
         cfg["rerank"]["top_n_in"] = int(env["BRAG_RERANK_TOP_N"])
+    on = lambda v: v not in ("0", "false", "False", "")  # noqa: E731
+    cfg.setdefault("query_rewrite", {"strip_models": False})
+    if "BRAG_STRIP_MODELS" in env:
+        cfg["query_rewrite"]["strip_models"] = on(env["BRAG_STRIP_MODELS"])
+    if "BRAG_RERANK_PASSAGE_MODELS" in env:
+        cfg["rerank"]["passage_models"] = on(env["BRAG_RERANK_PASSAGE_MODELS"])
     # 실제로 쓰지 않는 단계 설정은 해시에서 빼서, 같은 검색 구성이면 같은 해시가 나오게 한다
     if cfg["retriever"] == "bm25":
         cfg.pop("vector"); cfg.pop("hybrid"); cfg.pop("rerank")
@@ -199,24 +205,39 @@ def retrieve(text: str, found: dict, trace: Trace) -> list[dict]:
     lap("load")
 
     docs = documents_for(found["targets"]) if CONFIG["route_by_document"] else []
+    # 쿼리 리라이트: 모델명을 뺀 질문으로도 검색한다 ("X 모델에서 ○○ 되나요?"의 근거는 X가 빠진 절일 수 있음)
+    rewritten = strip_models(text) if CONFIG["query_rewrite"].get("strip_models") and found["targets"] else None
+    if rewritten == text or not rewritten:
+        rewritten = None
+    queries = {"": text} | ({"_rw": rewritten} if rewritten else {})
+    rrf_k = CONFIG.get("hybrid", {}).get("rrf_k", 60)
     cands: dict[str, list[dict]] = {}
-    if mode == "bm25":
-        cands["bm25"] = bm25.search(text, k=CONFIG["candidates_k"], doc_ids=docs); lap("bm25")
-        ranked = cands["bm25"]
-    elif mode == "vector":
-        cands["vector"] = vec.search(text, k=CONFIG["candidates_k"], doc_ids=docs); lap("vector")
-        ranked = cands["vector"]
+    if mode in ("bm25", "vector"):
+        engine = bm25 if mode == "bm25" else vec
+        for suffix, q in queries.items():
+            cands[mode + suffix] = engine.search(q, k=CONFIG["candidates_k"], doc_ids=docs)
+        lap(mode)
+        if rewritten:
+            cands["fused"] = rrf_fuse({k_: v for k_, v in cands.items()}, k=rrf_k)
+            ranked = cands["fused"]
+        else:
+            ranked = cands[mode]
     else:
         k = CONFIG["hybrid"]["per_retriever_k"]
-        cands["bm25"] = bm25.search(text, k=k, doc_ids=docs); lap("bm25")
-        cands["vector"] = vec.search(text, k=k, doc_ids=docs); lap("vector")
-        cands["fused"] = rrf_fuse({"bm25": cands["bm25"], "vector": cands["vector"]}, k=CONFIG["hybrid"]["rrf_k"]); lap("fusion")
+        for suffix, q in queries.items():
+            cands["bm25" + suffix] = bm25.search(q, k=k, doc_ids=docs)
+        lap("bm25")
+        for suffix, q in queries.items():
+            cands["vector" + suffix] = vec.search(q, k=k, doc_ids=docs)
+        lap("vector")
+        cands["fused"] = rrf_fuse({k_: v for k_, v in cands.items()}, k=rrf_k); lap("fusion")
         ranked = cands["fused"]
         if rr:
-            cands["reranked"] = rr.rerank(text, ranked[: CONFIG["rerank"]["top_n_in"]], by_id); lap("rerank")
+            cands["reranked"] = rr.rerank(text, ranked[: CONFIG["rerank"]["top_n_in"]], by_id,
+                                          passage_models=CONFIG["rerank"].get("passage_models", False)); lap("rerank")
             ranked = cands["reranked"]
             if CONFIG["rerank"].get("final", "rerank") == "rrf_with_hybrid":
-                ranked = rrf_fuse({"rerank": cands["reranked"], "hybrid": cands["fused"]}, k=CONFIG["hybrid"]["rrf_k"])
+                ranked = rrf_fuse({"rerank": cands["reranked"], "hybrid": cands["fused"]}, k=rrf_k)
 
     final = boost_by_models(ranked, by_id, found["targets"], CONFIG["model_boost"])[: CONFIG["final_k"]]
     for c in final:  # 여러 쪽에 걸친 조각도 Hit@k 에서 정확히 판정되도록 쪽 범위를 남긴다
@@ -225,10 +246,14 @@ def retrieve(text: str, found: dict, trace: Trace) -> list[dict]:
     lap("final")
 
     trace.retrieval = {
-        "retriever": LABEL[mode] + ("+route" if docs else "")
+        "retriever": LABEL[mode] + ("+route" if docs else "") + ("+rewrite" if rewritten else "")
+                     + ("+passage_models" if rr and CONFIG["rerank"].get("passage_models") else "")
                      + (f"+boost{CONFIG['model_boost']}" if CONFIG["model_boost"] and found["targets"] else ""),
         "detected_models": found,
         "documents": docs,
+        # 발제문 리라이트 기록: 원 질문·변환 질의, 제품 코드 보존(문서 제한·생성용 모델은 그대로), 추가 시간은 latency_ms
+        "query_rewrite": {"original": text, "rewritten": rewritten,
+                          "models_kept_for_routing_and_generation": found["targets"]} if rewritten else None,
         "candidates": cands,
         "final_ranking": final,
         "final_context_ids": [c["chunk_id"] for c in final],

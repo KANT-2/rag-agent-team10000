@@ -23,9 +23,16 @@ rerank:
   # 2026-11-20 내부 50문항 실측: rerank 86.7% → rrf_with_hybrid 91.1%. 재정렬기는 "안 된다" 질문의 근거(그 모델이
   # 빠진 절)를 낮게 보는데, BM25·Vector 결합 순위가 이를 보완한다. 내부 질문으로 고른 값이라 과적합 가능성은 있음.
   final: rrf_with_hybrid
+  passage_models: false      # true: 재정렬 입력 조각 앞에 "[적용 모델: …]"을 붙임 (모델 적용 여부를 읽게 함)
+                             # 2026-11-20 연습용 50문항 실측: 켜면 91.1% → 88.9%, P95 +30 ms → 끔
   max_length: 512
   batch_size: 16
   device: null
+# 쿼리 리라이트 (발제문 최적화 항목): 모델명을 뺀 질문으로도 검색해서 원 질문 결과와 RRF로 합친다.
+# 모델명은 검색어에서만 빼고, PDF 제한(route_by_document)과 생성에는 그대로 쓴다.
+# 2026-11-20 연습용 50문항 실측: C 91.1% → 93.3%(NFC 질문 회복, 9문항 순위 상승), BM25 84.4% → 86.7%, 추가 지연 약 30 ms
+query_rewrite:
+  strip_models: true
 candidates_k: 50             # bm25/vector 단독일 때 후보 수
 final_k: 5                   # 최종 근거 수 (Hit@5 기준)
 route_by_document: true      # 질문 모델의 PDF만 검색 (두 PDF는 대상 모델이 겹치지 않음)
@@ -33,4 +40,5 @@ model_boost: 0.0             # 질문 모델이 applicable_models 에 있으면 
                              # 2026-11-20 실측: 0.3 이면 "안 된다" 질문의 근거(그 모델이 빠진 조각)가 밀림. 기본은 끔
 citations_k: 3               # 생성 모델이 없을 때 화면·로그에 보여 줄 근거 수
 # 환경변수로 덮어쓰기: BRAG_RETRIEVER=bm25|vector|hybrid|hybrid_rerank, BRAG_ROUTE=0|1, BRAG_MODEL_BOOST=0.3,
-#                    BRAG_CANDIDATES_K=50, BRAG_FINAL_K=5, BRAG_RERANK_TOP_N=30
+#                    BRAG_CANDIDATES_K=50, BRAG_FINAL_K=5, BRAG_RERANK_TOP_N=30,
+#                    BRAG_STRIP_MODELS=0|1 (쿼리 리라이트), BRAG_RERANK_PASSAGE_MODELS=0|1

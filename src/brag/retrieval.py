@@ -212,6 +212,14 @@ class VectorRetriever:
                 for r, i in enumerate(top, 1) if np.isfinite(sims[i])]
 
 
+def passage_text(chunk: dict, with_models: bool = False) -> str:
+    """재정렬기에 넣을 조각 글. with_models 이면 적용 모델을 맨 앞에 적는다."""
+    if not with_models:
+        return chunk["text"]
+    models = ", ".join(chunk.get("applicable_models") or []) or "대상 모델 없음"
+    return f"[적용 모델: {models}]\n{chunk['text']}"
+
+
 class Reranker:
     """C 구성의 재정렬 (기본 모델 BAAI/bge-reranker-v2-m3, cross-encoder — Nogueira & Cho 2019 방식).
 
@@ -221,10 +229,12 @@ class Reranker:
     def __init__(self, score):
         self.score = score
 
-    def rerank(self, query: str, candidates: list[dict], chunk_by_id: dict[str, dict], top_n: int | None = None) -> list[dict]:
+    def rerank(self, query: str, candidates: list[dict], chunk_by_id: dict[str, dict], top_n: int | None = None,
+               passage_models: bool = False) -> list[dict]:
+        """passage_models=True 이면 조각 앞에 "[적용 모델: …]" 줄을 붙여 재정렬기가 모델 적용 여부도 읽게 한다."""
         if not candidates:
             return []
-        scores = self.score([(query, chunk_by_id[c["chunk_id"]]["text"]) for c in candidates])
+        scores = self.score([(query, passage_text(chunk_by_id[c["chunk_id"]], passage_models)) for c in candidates])
         out = [{"chunk_id": c["chunk_id"], "score": round(s, 4), "rank_before": c["rank"]} for c, s in zip(candidates, scores)]
         out.sort(key=lambda x: (-x["score"], x["rank_before"]))
         for r, c in enumerate(out, 1):
