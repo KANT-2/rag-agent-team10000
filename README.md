@@ -43,6 +43,7 @@ indexes/        벡터·BM25 색인 (무시됨) runs/            원문이 담�
 
 ## 문서
 
+- [`docs/TEAM_TASK_GUIDE.md`](docs/TEAM_TASK_GUIDE.md) — **팀원별 작업지시서** (시작 명령, 용어 풀이, 담당별 할 일, 일정)
 - [`docs/requirements_checklist.md`](docs/requirements_checklist.md) — 발제문 필수 요구사항과 현재 상태 대조
 - [`docs/plan_and_roles.md`](docs/plan_and_roles.md) — 역할 분담 제안, 11/27까지 일정, 부재 중 결정 규칙
 - [`docs/data_contract.md`](docs/data_contract.md) — 청크 메타데이터, ID 규칙, 검색·생성 로그 형식

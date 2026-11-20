@@ -1,4 +1,6 @@
-# 데이터 규약 (초안 v0.1)
+# 데이터 규약 (초안 v0.2)
+
+v0.2 (2026-11-20, Claude): `관련 모델:` 줄이 없는 절을 전 모델 적용으로 단정하지 않는다. `unresolved`(미확인) 값을 추가했다(근거: 0절 실측, `docs/TEAM_TASK_GUIDE.md` 검증 기록).
 
 데이터·검색·생성·평가 담당이 서로 기다리지 않고 동시에 작업할 수 있도록 형식을 먼저 정한다.
 PDF를 실제로 열어본 뒤 데이터 담당이 수정한다. 바꿀 때는 버전을 올리고 PR에 이유를 적는다.
@@ -17,7 +19,9 @@ PDF를 실제로 열어본 뒤 데이터 담당이 수정한다. 바꿀 때는 �
 
 관찰한 형식과 처리 방향(제안):
 - 각 절 첫머리에 `Home > 장 > 절 > …` 경로(브레드크럼)와 제목이 있다 → `section_path`로 사용.
-- 제목 바로 아래 `관련 모델: A/B/C` 줄이 있으면 그 절은 해당 모델에만 적용된다. **목록이 다음 줄로 넘어가는 경우가 있다.** 이 줄이 없는 절은 문서의 모든 모델에 적용된다고 보고 `models_source: document_default`.
+- 제목 바로 아래 `관련 모델: A/B/C` 줄이 있으면 그 절은 해당 모델에만 적용된다. **목록이 다음 줄로 넘어가는 경우가 있다**(레이저: 이 줄이 있는 226쪽 중 165쪽, 잉크젯: 126쪽 중 3쪽).
+- 이 줄이 **없는** 쪽이라도 전 모델 적용으로 단정하지 않는다. 실측 결과 이 줄이 없는 쪽 중 잉크젯 58쪽·레이저 53쪽의 본문에 특정 모델명이 있었고, 기능 한정 표현은 잉크젯 13쪽·레이저 24쪽에 있었다. 본문에 모델명·기능 한정 표현이 없으면 `document_default`, 있는데 모델 단위로 나누지 못했으면 `unresolved`(미확인)로 표시하고 원문 대조 목록에 올린다.
+- 앞부분 "중요 참고"에는 "별도로 지정되지 않은 경우 특정 모델의 LCD 메시지가 사용된다"는 안내가 있다. 화면 메시지 예시는 대표 모델 기준일 수 있다는 점을 답변 시 고려한다.
 - 범위 밖 모델은 `applicable_models`에서 뺀다. 그 결과 목록이 비면 그 절은 대상 모델에 해당하지 않는다는 뜻이다. 이런 절도 "이 모델에는 없는 기능" 질문의 근거가 되므로 버리지 말고 `applicable_models: []`, `excluded_reason: out_of_scope_models_only`로 따로 표시한다.
 - 절 안에서 `• DCP-T730DW/DCP-T735DW 210 - 355.6mm`처럼 **모델별 값이 나열**되는 경우가 있다 → 이런 블록은 모델 줄 단위로 나눠야 교차 모델 오답을 막을 수 있다.
 - `(ADF 모델만 해당)`, `(특정 모델만 해당)`, `(무선 모델의 경우)`처럼 **모델명 대신 기능으로 한정**하는 표현이 있다 → "ADF 탑재 모델" 같은 기능→모델 표를 데이터 담당이 PDF 사양 절에서 만들어야 한다(미작성).
@@ -50,7 +54,7 @@ PDF를 실제로 열어본 뒤 데이터 담당이 수정한다. 바꿀 때는 �
   "section_path": ["장 제목", "절 제목", "소절 제목"],
   "chunk_type": "text | table_row | table | footnote | procedure",
   "applicable_models": ["MFC-L2805DW", "MFC-L2885DW"],
-  "models_source": "section_related_models | table_column | footnote | document_default",
+  "models_source": "section_related_models | inline_model_list | table_column | footnote | capability_map | document_default | unresolved",
   "text": "검색·생성에 쓰는 본문 (절 제목을 앞에 붙임)",
   "footnotes": ["표·본문에 연결된 각주 원문"],
   "chunker_version": "0.1"
@@ -58,7 +62,8 @@ PDF를 실제로 열어본 뒤 데이터 담당이 수정한다. 바꿀 때는 �
 ```
 
 - `applicable_models`는 **대상 10개 모델만** 담는다. 표지에 있는 범위 밖 모델은 버린다.
-- 적용 모델을 판단할 수 없으면 문서의 `target_models` 전체를 넣고 `models_source: document_default`로 표시한다(나중에 오류 분석에 사용).
+- 모델 표시가 전혀 없는 일반 내용이면 문서의 `target_models` 전체를 넣고 `models_source: document_default`로 표시한다.
+- 모델 표시가 있는데 판단하지 못했으면 `target_models` 전체를 넣되 `models_source: unresolved`로 표시한다. 검색에서 빼지 않고, 답변에서 "모델 적용 여부 확인 필요"를 알리는 방안을 실험으로 결정한다(팀 회의 안건).
 - 표는 헤더를 각 행 청크에 반복해서 넣는다. 각주 기호(¹, *, 1 등)가 붙은 셀은 해당 각주 원문을 `footnotes`에 붙인다.
 - 페이지 경계에서 잘린 표·절차는 이어 붙인 뒤 시작 쪽을 `page_pdf`로, 끝 쪽은 `page_pdf_end`(선택)로 둔다.
 

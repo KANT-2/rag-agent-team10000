@@ -38,7 +38,9 @@ Claude와 Codex는 작업 전에 이 파일과 저장소의 현재 상태, 기�
 
 - 저장소: 팀 GitHub `main`에 초기 설정 커밋을 올림(2026-11-20). 팀원은 `git clone` 후 README의 빠른 시작을 따른다.
 - 자료: 공식 PDF 2종 수집 완료, 해시는 `data/manifest/sources_manifest.json`. PDF 원문은 각자 `python scripts/fetch_sources.py`로 받는다(저장소에 없음). 구조 조사 결과는 `docs/data_contract.md` 0절.
-- 팀 합의: 기존 기술 결정·역할 분담 기록 없음. 제안만 있음 → `docs/plan_and_roles.md`.
+- 팀 합의: 아직 없음. 임시 담당(안중섭 데이터, 양성용 검색, 장충만 생성·화면, 조영우 평가)과 담당별 작업은 `docs/TEAM_TASK_GUIDE.md`(검증본, 팀 합의 전).
+- 데이터 규약: `docs/data_contract.md` v0.2 — `관련 모델:` 줄이 없어도 전 모델 적용으로 단정하지 않고 `unresolved`(미확인)를 둔다.
+- 커밋 상태: 작업지시서 검증본과 관련 문서 수정은 로컬 `main`에 커밋됨. **아직 푸시 전**(2026-11-20 기준).
 - 요구사항 대조: `docs/requirements_checklist.md` (발제문 요약 포함).
 - 미확인: 공개 개발 질문 10개, 허용 생성 모델·API 키·예산, 외부 모델로 자료 전송 가능 여부, 다른 팀원 PC 환경.
 - 코드: `scripts/fetch_sources.py`(PDF 수집·해시 기록)만 있음. 파싱·검색·생성 코드는 아직 없음.
@@ -117,3 +119,58 @@ Claude와 Codex는 작업 전에 이 파일과 저장소의 현재 상태, 기�
 1. (팀원 전원) `git clone` → README 빠른 시작대로 PDF를 받아 **해시가 위 값과 같은지** 확인.
 2. (데이터 담당 / Codex) 파서 v0.1: 브레드크럼·제목·`관련 모델:` 추출 → 청크 생성 → 표본 20개를 원문과 대조.
 3. (데이터 담당) 기능→모델 표(ADF·팩스·무선·터치스크린 등)를 사양 절에서 작성.
+
+### 2026-11-20 — Claude (조영우 요청: 작업지시서 검증)
+
+**작업 내용**
+- Codex가 작성한 `TEAM_TASK_GUIDE.md`를 다음 자료와 대조했다.
+  - 공식 발제문(조영우 공유), 저장소 상태
+  - `README.md`, `AI_WORKLOG.md`, `docs/data_contract.md`, `docs/plan_and_roles.md`, `docs/requirements_checklist.md`
+  - 로컬 PDF 실측
+- 검증·수정본을 `docs/TEAM_TASK_GUIDE.md`에 저장했다. 원본 2개(Codex 폴더, Downloads)는 sha256 `08A0D0EC…24AF`로 동일하며 수정하지 않았다.
+- 자세한 발견 사항과 수정 내용은 `docs/TEAM_TASK_GUIDE.md` 맨 아래 "검증 기록" 표에 있다. 요약은 다음과 같다.
+  - **필수 누락 보완**
+    - 메타데이터 document_type·version·collected_at
+    - 범위 밖 모델 제외
+    - Abstention, P50/P95, 성공률·시간 초과율, 비용 기준
+    - 시간 초과 상태
+    - 모든 팀원 PR·리뷰 참여
+  - **잘못된 설명 수정**: Hit@5 분모는 정답형 문항이다.
+  - **역할 중복 정리**: 생성 모델 비교는 장충만이 실행하고, 조영우가 같은 채점 기준으로 검증한다.
+  - **일정 의존 관계 보완**
+    - 조영우의 부재 전 산출물(채점 스크립트·내부 질문)을 명시했다.
+    - 담당별 일정표와 넘김 시점을 추가했다.
+  - **기록 충돌 정리**: 공식 기록은 `AI_WORKLOG.md`와 PR로 통일하고, 개인 일지는 선택으로 했다.
+  - **초보자 보조**: 시작 명령과 용어 풀이를 추가했다.
+- **Claude 이전 문서의 오류 수정**: `docs/requirements_checklist.md`, `docs/research_notes.md`에 "45%/45문항"으로 잘못 적혀 있었다. 유사 제품 20 + 복합 조건 20 = **40**이 맞다.
+- **데이터 규약 v0.2** (`docs/data_contract.md`)
+  - "`관련 모델:` 줄이 없으면 전 모델 적용" 규칙을 철회했다.
+  - `unresolved`, `inline_model_list`, `capability_map` 값을 추가했다.
+- `docs/plan_and_roles.md`: 역할 표에 작업지시서의 임시 담당을 반영하고 작업지시서 링크를 추가했다.
+- `README.md`: 문서 목록에 작업지시서를 추가했다.
+
+**변경 파일**
+- 새 파일: `docs/TEAM_TASK_GUIDE.md`
+- 수정: `docs/data_contract.md`, `docs/requirements_checklist.md`, `docs/research_notes.md`, `docs/plan_and_roles.md`, `README.md`, `AI_WORKLOG.md`
+
+**실행한 검증과 결과 (실측)**
+- `git fetch`, `gh pr list`, `gh issue list`: 원격은 `main`의 `2afd3ba` 하나뿐이고 다른 팀원의 브랜치·PR·이슈는 없었다. 로컬 작업 트리도 깨끗했다.
+- PDF 쪽 단위 분석(PyMuPDF + 정규식, 임시 스크립트는 저장소 밖)
+  - `Home >`으로 시작하는 쪽: 잉크젯 311쪽, 레이저 437쪽
+  - 그중 `관련 모델:` 줄이 있는 쪽: 126 / 226쪽
+  - 그 목록이 다음 줄로 이어지는 쪽: 3 / 165쪽
+  - 이 줄이 없는데 본문에 모델명이 있는 쪽: 58 / 53쪽
+  - 이 줄이 없는데 기능 한정 표현이 있는 쪽: 13 / 24쪽
+- 쪽 단위 집계라서 절 단위로는 원문 대조가 필요하다(미실행).
+
+**미해결 문제**
+- 작업지시서의 역할·일정은 팀 합의 전이다.
+- 주말 작업 여부에 따라 5절 일정이 달라진다.
+- `unresolved` 조각을 검색에서 어떻게 다룰지는 팀 회의 안건이다.
+- 공개 질문, 생성 모델·예산, 외부 전송 허용은 여전히 미확인이다.
+- 이번 변경은 로컬 커밋까지 했다. 푸시는 아직 하지 않았다.
+
+**다음 담당자가 이어서 할 일**
+1. (조영우) 이번 커밋을 검토한 뒤 푸시를 결정한다. 이후 팀 회의에서 `docs/TEAM_TASK_GUIDE.md` 7절 안건을 정한다.
+2. (안중섭) 작업지시서 4.1을 시작한다. 예시 조각 20개를 가능하면 11/20에 양성용에게 넘긴다.
+3. (조영우) 부재 전에 채점 스크립트 뼈대와 내부 검증 질문을 준비한다(작업지시서 4.4).
