@@ -3,34 +3,40 @@
 | 파일 | 내용 | 커밋 |
 | --- | --- | --- |
 | `questions.example.jsonl` | 형식 예시 (가짜 질문) | O |
-| `dev_questions.jsonl` | 공개 개발 질문 10개 (배포 조건 확인 후) | 조건 확인 후 |
-| `extended_questions.candidates.jsonl` | 팀 내부 검증 질문 **후보** (AI 초안, `verified: false`) | O |
-| `extended_questions.candidates.md` | 후보 검증 체크리스트 (PDF 쪽 확인용) | O |
+| `dev_questions.jsonl` | 공개 개발 질문 10개 (받으면 추가, `origin: public_dev`) | 배포 조건 확인 후 |
+| `extended_questions.jsonl` | **팀 내부 검증 질문 50개** (`origin: extended`) | O |
+| `extended_questions.md` | 위 50개를 사람이 읽기 쉽게 정리한 표 (질문·정답 요점·정답 쪽) | O |
+| `extended_questions.checks.json` | 원문 대조 기준: 정답 쪽에 있어야 할 핵심 사실 문자열, 근거 없음 질문의 검색어 | O |
 | `private/` | 비공개 자료, 공개 범위가 불확실한 자료 | **X (무시됨)** |
 
-형식은 [`docs/data_contract.md`](../docs/data_contract.md) 5절을 따른다.
+형식은 [`docs/data_contract.md`](../docs/data_contract.md) 5절을 따른다. 최종 비공개 평가 문항에 맞춘 수동 보정은 금지다.
 
-- 확장 질문의 정답 근거(쪽 번호)는 PDF 원문을 직접 보고 적는다. 원문 문장을 길게 옮기지 말고 핵심 사실만 짧게 적는다.
-- 최종 비공개 평가 문항에 맞춘 수동 보정은 금지다.
+## 내부 검증 질문 50개 (2026-11-20)
 
-## 내부 질문 검증 방법
-
-1. `extended_questions.candidates.md`의 표를 보면서 질문마다 PDF의 해당 쪽을 연다.
-2. 정답 요약과 적용 모델이 원문과 맞는지 확인한다.
-3. `.jsonl`에서 맞으면 `"verified": true`로 바꾸고, 틀리면 고치거나 그 줄을 지운다.
-   - 검증한 사람과 날짜는 `verify_note`에 덧붙인다.
-4. **`verified: false`인 질문은 평가 실행기가 자동으로 뺀다.** 확인하지 않은 정답으로 점수를 내지 않기 위해서다.
+- 유형 비율은 발제문 비공개 100문항과 같다: 기본 기능·사양 13, 사용 방법·설정·오류 12, 유사 제품 구분 10, 복합 조건·예외 10, 근거 없음 5
+- 10개 대상 모델이 모두 들어 있다. 잉크젯 18문항, 레이저 27문항, 근거 없음 5문항이다.
+- 만든 방법
+  - 25개: 보조 AI 초안을 Claude가 원문과 대조해 고쳤다.
+  - 25개: Claude가 PDF 원문에서 직접 사실을 찾아 만들었다.
+- **검증**: `verified_by`에 "claude (PDF 원문 텍스트 대조)"로 적었다. 사람이 다시 볼 때는 `extended_questions.md`의 "확인 메모"가 있는 문항부터 본다. `python scripts/verify_questions.py`는 다음을 확인한다(2026-11-20 50/50 통과).
+  - 정답 쪽에 핵심 사실 문자열이 있는지
+  - "안 된다" 질문의 쪽에 해당 모델명이 없는지
+  - 근거 없음 질문의 단어가 두 PDF에 없는지
+  - 인쇄 쪽 번호가 맞는지
+  - 질문 문장에서 모델명을 제대로 인식하는지
+- 질문을 고치거나 추가하면 `extended_questions.checks.json`에 기준을 함께 적고, 위 스크립트를 다시 돌린다.
+- `verified: false` 질문은 평가 실행기가 자동으로 뺀다(`--include-unverified`로 포함).
 
 ## 평가 실행 방법
 
 ```powershell
-python scripts/run_eval.py --questions eval/extended_questions.candidates.jsonl --pipeline brag.demo_pipeline:answer
-python scripts/score_run.py runs/<run_id>
+python scripts/run_eval.py --questions eval/extended_questions.jsonl --pipeline brag.answer:answer --run-id 1123_B_rrf60
+python scripts/score_run.py runs/1123_B_rrf60
 python scripts/compare_runs.py runs/<A> runs/<B> runs/<C>
 ```
 
-- `brag.demo_pipeline:answer`는 실행기를 시험하는 **가짜 파이프라인**이다. 실제 검색·생성 함수를 만들면 `--pipeline 모듈:함수`로 바꾼다.
 - 결과는 `runs/<run_id>/`(Git 제외)에 쌓인다.
 - 원문 없는 요약 보고서는 `reports/<run_id>.md`(커밋 가능)에 쌓인다.
 - 사람 채점: `runs/<run_id>/grading_sheet.csv`의 `answer_score`·`evidence_score` 칸에 0~1을 적고 저장한 뒤, `score_run.py`를 다시 실행한다.
 - 공식 질문(`public_dev`)과 내부 질문(`extended`)은 보고서에서 그룹별로 따로 집계된다.
+- `brag.demo_pipeline:answer`는 실행기를 시험하는 **가짜 파이프라인**이다.

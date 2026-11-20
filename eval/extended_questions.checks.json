@@ -1,0 +1,343 @@
+{
+ "ext-spec-001": {
+  "terms": [
+   "주소록 40개 번호",
+   "그룹 최대 6",
+   "90(40 주소록/50 수동"
+  ]
+ },
+ "ext-spec-002": {
+  "terms": [
+   "BTD100BK",
+   "BTD100Y",
+   "BTD100C",
+   "BTD100M"
+  ]
+ },
+ "ext-spec-003": {
+  "terms": [
+   "최대 50매"
+  ]
+ },
+ "ext-spec-004": {
+  "terms": [
+   "250매",
+   "60 - 163"
+  ]
+ },
+ "ext-spec-005": {
+  "terms": [
+   "약 15,000페이지",
+   "DR2560",
+   "작업당 1페이지"
+  ]
+ },
+ "ext-howto-001": {
+  "terms": [
+   "B&W Print Only"
+  ]
+ },
+ "ext-howto-002": {
+  "terms": [
+   "드럼 교체",
+   "OK 및 a을 동시에 누릅니다",
+   "드럼 카운터를 재설정"
+  ]
+ },
+ "ext-howto-003": {
+  "terms": [
+   "Cleaning",
+   "Normal",
+   "Strong"
+  ]
+ },
+ "ext-howto-004": {
+  "terms": [
+   "신분증(ID)복사"
+  ]
+ },
+ "ext-howto-005": {
+  "terms": [
+   "양면 비활성화",
+   "양면 용지함"
+  ]
+ },
+ "ext-model_diff-001": {
+  "terms": [
+   "관련 모델: DCP-T730DW/DCP-T735DW/DCP-T830DW"
+  ],
+  "not_on": [
+   [
+    "inkjet_ko",
+    64,
+    "DCP-T530DW"
+   ]
+  ]
+ },
+ "ext-model_diff-002": {
+  "terms": [
+   "관련 모델: DCP-T830DW/DCP-T835DW/MFC-T930DW"
+  ]
+ },
+ "ext-model_diff-003": {
+  "terms": [
+   "관련 모델: MFC-T930DW/MFC-T935DW"
+  ],
+  "not_on": [
+   [
+    "inkjet_ko",
+    97,
+    "DCP-T835DW"
+   ]
+  ]
+ },
+ "ext-model_diff-004": {
+  "terms": [
+   "LAN (DCP-L2605DW/DCP-L2640DW/HL-L2480DW",
+   "무선 LAN"
+  ]
+ },
+ "ext-model_diff-005": {
+  "terms": [
+   "FTP로 스캔",
+   "DCP-L2640DW"
+  ]
+ },
+ "ext-complex-001": {
+  "terms": [
+   "(HL-L2464DW) 분당 최대 28페이지(A4 크기)",
+   "분당 최대 34페이지(A4 크기)",
+   "무선 LAN으로 연결되면 인쇄 속도가 느려질 수"
+  ]
+ },
+ "ext-complex-002": {
+  "terms": [
+   "(한국의 경우) MFC-L2805DW",
+   "TN2560 (기타 국가의 경우)",
+   "TN2560XL (기타 국가의 경우)"
+  ]
+ },
+ "ext-complex-003": {
+  "terms": [
+   "DCP-T730DW/DCP-T735DW 210 - 355.6mm",
+   "148 - 355.6mm",
+   "297mm보다 큰 문서는"
+  ]
+ },
+ "ext-complex-004": {
+  "terms": [
+   "80(A4/Letter 이하)",
+   "A4/Letter 보다 큰 용지",
+   "Legal/Mexico Legal/India Legal/Folio 크기 용지를 한 번에 한 장씩만"
+  ]
+ },
+ "ext-no_evidence-001": {
+  "absent": [
+   "보증 기간",
+   "무상 보증",
+   "보증기간"
+  ]
+ },
+ "ext-no_evidence-002": {
+  "absent": [
+   "듀티 사이클",
+   "월간 최대",
+   "월 최대 출력"
+  ]
+ },
+ "ext-no_evidence-003": {
+  "absent": [
+   "판매 가격",
+   "소비자 가격",
+   "원(VAT"
+  ]
+ },
+ "ext-mswap-001": {
+  "terms": [
+   "FTP로 스캔"
+  ],
+  "not_on": [
+   [
+    "laser_ko",
+    99,
+    "DCP-L2605DW"
+   ]
+  ]
+ },
+ "ext-mswap-002": {
+  "terms": [
+   "관련 모델: DCP-T830DW/DCP-T835DW/MFC-T930DW",
+   "DCP-T730DW"
+  ],
+  "not_on": [
+   [
+    "inkjet_ko",
+    47,
+    "DCP-T730DW"
+   ]
+  ]
+ },
+ "ext-mswap-003": {
+  "terms": [
+   "터치 스크린 메시지가 바뀔 때까지",
+   "[드럼]",
+   "[예]"
+  ]
+ },
+ "ext-spec-006": {
+  "terms": [
+   "(HL-L2464DW/MFC-L2800DW/MFC-L2820DW) 128 MB"
+  ]
+ },
+ "ext-spec-007": {
+  "terms": [
+   "2.7인치(67.5 mm) TFT 컬러 터치스크린"
+  ]
+ },
+ "ext-spec-008": {
+  "terms": [
+   "DCP-T530DW/DCP-T535DW/DCP-T536DW 7.2kg"
+  ]
+ },
+ "ext-spec-009": {
+  "terms": [
+   "자동 문서 공급장치(ADF) 최대 20매"
+  ]
+ },
+ "ext-spec-010": {
+  "terms": [
+   "(MFC-L2800DW/MFC-L2805DW/MFC-L2820DW) 최대 400페이지",
+   "ITU-T 테스트 차트 문서 No.1"
+  ]
+ },
+ "ext-spec-011": {
+  "terms": [
+   "(DCP-L2640DW) 11.4 kg"
+  ]
+ },
+ "ext-spec-012": {
+  "terms": [
+   "DCP-T730DW/DCP-T735DW - 인쇄 55.0dB(A)"
+  ]
+ },
+ "ext-spec-013": {
+  "terms": [
+   "첫 복사본 출력 시간",
+   "10초 미만",
+   "대기 모드 및 표준 용지함에서"
+  ]
+ },
+ "ext-howto-006": {
+  "terms": [
+   "외부 TAD(자동 응답기) 모드",
+   "관련 모델: MFC-L2800DW/MFC-L2805DW"
+  ]
+ },
+ "ext-howto-007": {
+  "terms": [
+   "Connection Fail (연결 실패)",
+   "모바일 장치를 Brother 제품 가까이로 이동",
+   "올바른 PIN을 입력했는지",
+   "DCP-T830DW/ DCP-T835DW 오류 메시지"
+  ]
+ },
+ "ext-howto-008": {
+  "terms": [
+   "[토너 부족] LCD에 이 메시지가 표시되면 인쇄를 계속할 수 있습니다",
+   "지금 새 토너 카트리지를 주문",
+   "HL-L2464DW/DCP-L2605DW/DCP-L2640DW/MFC-L2800DW/MFC-L2805DW"
+  ]
+ },
+ "ext-howto-009": {
+  "terms": [
+   "[토너 교체] 옵션을 표시한 다음 OK",
+   "[계속] 또는 [중지]",
+   "HL-L2464DW/DCP-L2605DW/DCP-L2640DW/MFC-L2800DW/MFC-L2805DW 1. 메뉴"
+  ]
+ },
+ "ext-howto-010": {
+  "terms": [
+   "[Check Quality (품질 확인)]",
+   "인쇄 품질 점검 시트가 인쇄됩니다",
+   "네 가지 색상 블록"
+  ]
+ },
+ "ext-howto-011": {
+  "terms": [
+   "[드럼! 드럼 유닛의 녹색 탭을 미 세요.]",
+   "코로나 와이어를 청소"
+  ]
+ },
+ "ext-model_diff-006": {
+  "terms": [
+   "NFC (MFC-L2885DW/MFC-L2920DW) 예"
+  ]
+ },
+ "ext-model_diff-007": {
+  "terms": [
+   "자동 양면 복사 (MFC-L2885DW/MFC-L2880DW/MFC-L2880DWXL/MFC-L2920DW) 가능 (ADF에서)"
+  ]
+ },
+ "ext-model_diff-008": {
+  "terms": [
+   "LAN (DCP-T830DW/DCP-T835DW/MFC-T930DW/ MFC-T935DW)",
+   "무선 LAN IEEE 802.11a/b/g/n"
+  ]
+ },
+ "ext-complex-005": {
+  "terms": [
+   "(MFC-L2800DW/MFC-L2805DW) 260 위치",
+   "(MFC-L2820DW/MFC-L2885DW/MFC-L2880DW/MFC-L2880DWXL/MFC-L2920DW) 250 위치",
+   "(MFC-L2885DW/MFC-L2880DW/MFC-L2880DWXL/MFC-L2920DW) 최대 500페이지"
+  ]
+ },
+ "ext-complex-006": {
+  "terms": [
+   "최대 1200 × 1800dpi 인쇄 (DCP-T530DW",
+   "최대 1200 × 2400dpi 인쇄 (DCP-T730DW"
+  ]
+ },
+ "ext-complex-007": {
+  "terms": [
+   "(HL-L2464DW/DCP-L2605DW) 최대 15면/분(최대 7.5매/분)",
+   "최대 16페이지/분(최대 8매/분)(A4 크기)",
+   "무선 LAN으로 연결되면 인쇄 속도가 느려질 수"
+  ]
+ },
+ "ext-complex-008": {
+  "terms": [
+   "(HL-L2464DW/DCP-L2605DW/DCP-L2640DW/ MFC-L2800DW/MFC-L2805DW) 약 0.6 W",
+   "MFC-L2885DW/MFC-L2880DW/ MFC-L2880DWXL/MFC-L2920DW) 약 0.7 W"
+  ]
+ },
+ "ext-complex-009": {
+  "terms": [
+   "다용도 용지함 3 (DCP-T830DW",
+   "광택지 2, Photo 2 20",
+   "봉투용지 10",
+   "광택지의 경우 다용도 용지함을 사용하는 것이 좋습니다"
+  ]
+ },
+ "ext-complex-010": {
+  "terms": [
+   "(한국의 경우) 10자(2바이트) x 2줄 / 20자 (1바이트) x 2줄",
+   "(한국 제외) 16자 x 2줄"
+  ]
+ },
+ "ext-no_evidence-004": {
+  "absent": [
+   "출시",
+   "발매",
+   "출고일"
+  ]
+ },
+ "ext-no_evidence-005": {
+  "absent": [
+   "1588",
+   "1544",
+   "1577",
+   "고객센터 전화",
+   "서비스센터 전화"
+  ]
+ }
+}

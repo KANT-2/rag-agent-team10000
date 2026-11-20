@@ -118,10 +118,11 @@ streamlit run app/streamlit_app.py
 - 검색 설정: [`configs/retrieval.yaml`](configs/retrieval.yaml)
   - 질문 모델의 PDF만 검색
   - 모델 가산점은 기본으로 끔(실측에서 손해)
-- 2026-11-20 내부 질문 25개 측정 결과 (사람 검증 전이라 **임시값**)
-  - Hit@5 86.4% (19/22)
+- 2026-11-20 기준값: 내부 검증 질문 50개([eval/extended_questions.md](eval/extended_questions.md), Claude가 원문 대조로 검증)
+  - Hit@5 84.4% (38/45)
   - P95 지연 약 3 ms
   - 다른 매뉴얼 인용 0건
+  - 놓친 7개 중 6개는 사양표 행이다. Hybrid·재정렬로 개선할 목표다.
 
 ## 평가 실행하기 (평가 도구는 준비됨)
 
