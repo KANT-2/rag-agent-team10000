@@ -1,7 +1,9 @@
 # 검색 설정. 실험할 때는 이 파일을 고치지 말고 환경변수로 바꾼다(아래). 바꾼 값은 run_meta.json 의 설정 해시에 남는다.
 chunks: data/processed/chunks.jsonl
 # 검색 구성: bm25 (기준점) | vector (A) | hybrid (B: BM25+Vector RRF) | hybrid_rerank (C)
-retriever: bm25
+# 2026-11-20 기본값을 C로 변경(조영우 결정, 내부 50문항 Hit@5 91.1%). 검색 모델 설치가 필요하다(README "검색 모델 설치").
+# 모델이 없는 PC에서 잠시 확인만 할 때는 환경변수 BRAG_RETRIEVER=bm25 로 바꿔 실행한다.
+retriever: hybrid_rerank
 bm25:
   k1: 1.2
   b: 0.75

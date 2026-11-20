@@ -672,7 +672,7 @@ Claude와 Codex는 작업 전에 이 파일과 저장소의 현재 상태, 기�
   - API 키 설정(각자 `.env`/`ant auth login`, 커밋 금지)
   - 실제 응답 형식·지연·비용은 미확인이다.
 - `extractive`는 근거 없음 질문도 모두 answered라서 거부 판정이 없다(기준점일 뿐이다).
-- 기본 `retriever`는 설치가 필요 없는 `bm25`로 뒀다. 최종 제출 구성은 `hybrid_rerank`를 권장한다(모델 설치 필요).
+- (해결, 아래 기록) 기본 `retriever`는 설치가 필요 없는 `bm25`로 뒀다. 최종 제출 구성은 `hybrid_rerank`를 권장한다(모델 설치 필요).
 - C의 P95 434 ms는 문항당 60초 제한에 비해 작다. 다만 생성 모델 지연이 더해지면 다시 측정해야 한다.
 - 다른 팀원 PC(GPU 없음 등)에서의 속도는 미확인이다.
 
@@ -682,3 +682,32 @@ Claude와 Codex는 작업 전에 이 파일과 저장소의 현재 상태, 기�
    - 2단계: `BRAG_REPLAY_RUN`으로 `BRAG_GEN_MODEL`만 바꿔 실행한다.
 2. (양성용) PR #3 검색 부분을 리뷰한다. 남은 놓침 4개를 분석하고, 재정렬 후보 수(30)·결합 방식을 공개 질문으로 다시 확인한다.
 3. (장충만) PR #3 생성 부분을 리뷰한다. 프롬프트, 근거 부족 기준(정답형 거부 주의), 캐싱 또는 쿼리 리라이트(필수 1개)를 맡는다.
+
+### 2026-11-20 — Claude (조영우 결정: "C를 기본 검색 구성으로", 브랜치 `feat/hybrid-rerank-gen`)
+
+**작업 내용과 변경 파일**
+- `configs/retrieval.yaml`: `retriever: hybrid_rerank`(C)를 기본값으로 바꿨다. 결정 근거와 모델 없는 PC 안내를 주석으로 남겼다.
+- `src/brag/answer.py`
+  - `MISSING_MODELS_HELP` 안내 문구: "README 검색 모델 설치, 또는 `BRAG_RETRIEVER=bm25`"
+  - 모델 미설치 시 `warmup()`이 멈추지 않고 `retrieval_warning`을 남긴다. 질문은 `retrieval_error`와 안내 문구로 기록된다.
+- `app/streamlit_app.py`
+  - 앱 시작 때 `st.cache_resource`로 모델을 한 번만 올린다. 첫 질문이 느려지지 않는다.
+  - 사이드바에 현재 검색·생성 구성과 경고를 표시한다.
+- 테스트
+  - `tests/test_pipeline_skeleton.py`·`tests/test_app.py`의 통합 테스트는 빠르게 돌도록 `BRAG_RETRIEVER=bm25`로 실행한다.
+  - 기본값(C, rrf_with_hybrid, PDF 제한, 가산점 0)과 안내 문구를 확인하는 테스트 1개를 추가했다.
+- `README.md`: 검색 구성 표에서 C를 기본값으로 표시하고, 모델 없는 PC 실행 방법을 적었다.
+
+**실행한 검증과 결과 (실측)**
+- `python -m unittest discover -s tests` → 전역 Python(모델 없음), `.venv` 모두 **71개 통과**
+- 전역 Python(모델 없음)에서 기본 C로 실행했다.
+  - `warmup()`이 멈추지 않고 `retrieval_warning`을 남겼다.
+  - 질문은 `retrieval_error` + 안내 문구로 기록됐다.
+- `.venv` + 브라우저로 Streamlit 화면을 직접 확인했다.
+  - 사이드바에 "검색: C. Hybrid + 재정렬 · 생성: none"이 표시됐다.
+  - "DCP-T530DW에서 ADF로 여러 장을 한 번에 스캔할 수 있나요?" → 495 ms, 상태 "정상 답변"
+  - 근거 표에 잉크젯 64쪽(ADF 절, T530 제외)과 459쪽(사양)이 나왔다. 둘 다 이 질문의 정답 쪽이다.
+
+**미해결 문제**
+- 모델이 없는 팀원 PC에서는 기본 설정으로 검색 오류가 난다. README대로 모델을 설치하거나 `BRAG_RETRIEVER=bm25`로 실행한다.
+- 생성 모델(Claude)은 여전히 꺼져 있다(외부 전송 정책 확인 전).

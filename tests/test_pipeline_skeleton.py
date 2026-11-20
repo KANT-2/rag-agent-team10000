@@ -1,11 +1,16 @@
 """검색 공통 함수와 answer() 진입점 테스트. 실행: python -m unittest discover -s tests -v"""
+import os
 import sys
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+import yaml
 
-from brag.answer import answer  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+# 기본 검색 구성(C)은 4.6GB 모델이 필요하다. 테스트는 빠르게 BM25로 돌리고, 기본값 자체는 아래 테스트로 확인한다.
+os.environ.setdefault("BRAG_RETRIEVER", "bm25")
+
+from brag.answer import MISSING_MODELS_HELP, answer  # noqa: E402
 from brag.retrieval import BM25Retriever, Reranker, VectorRetriever, boost_by_models, filter_by_models, rrf_fuse  # noqa: E402
 from brag.runner import run_one  # noqa: E402
 from brag.textproc import tokenize  # noqa: E402
@@ -123,6 +128,16 @@ class VectorAndRerank(unittest.TestCase):
         fused = rrf_fuse({"bm25": bm, "vector": vec})
         self.assertEqual(fused[0]["chunk_id"], "inkjet_ko:p0001:001")
         self.assertEqual(set(fused[0]["ranks"]), {"bm25", "vector"})
+
+
+class DefaultConfig(unittest.TestCase):
+    def test_default_retriever_is_c_with_rrf(self):
+        cfg = yaml.safe_load((Path(__file__).resolve().parents[1] / "configs" / "retrieval.yaml").read_text(encoding="utf-8"))
+        self.assertEqual(cfg["retriever"], "hybrid_rerank")
+        self.assertEqual(cfg["rerank"]["final"], "rrf_with_hybrid")
+        self.assertTrue(cfg["route_by_document"])
+        self.assertEqual(cfg["model_boost"], 0.0)
+        self.assertIn("BRAG_RETRIEVER=bm25", MISSING_MODELS_HELP)  # 모델 없는 PC 안내
 
 
 class AnswerEntry(unittest.TestCase):

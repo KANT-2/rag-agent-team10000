@@ -118,10 +118,10 @@ streamlit run app/streamlit_app.py
 
 | 구성 | 내용 | 필요한 것 |
 | --- | --- | --- |
-| `bm25` (기본값, 기준점) | 키워드 검색 | 추가 설치 없음 |
+| `bm25` (기준점) | 키워드 검색 | 추가 설치 없음. 모델이 없는 PC에서는 `$env:BRAG_RETRIEVER="bm25"`로 실행 |
 | `vector` (A) | 의미 검색, BGE-M3 | 검색 모델 설치 (아래) |
 | `hybrid` (B) | BM25 + Vector를 RRF(k=60)로 결합 | 검색 모델 설치 |
-| `hybrid_rerank` (C, **권장**) | B 상위 30개를 bge-reranker-v2-m3로 재정렬한 뒤 B 순위와 다시 RRF | 검색 모델 설치 |
+| `hybrid_rerank` (C, **기본값**) | B 상위 30개를 bge-reranker-v2-m3로 재정렬한 뒤 B 순위와 다시 RRF | 검색 모델 설치. 없으면 설치 안내와 함께 "검색 오류"로 표시 |
 
 공통 동작
 - 질문 모델의 PDF만 검색해서 다른 매뉴얼을 인용하지 않습니다.

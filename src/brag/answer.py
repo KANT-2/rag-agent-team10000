@@ -38,6 +38,8 @@ from .tracing import GenerationError, RetrievalError, Trace
 
 ROOT = Path(__file__).resolve().parents[2]
 RETRIEVERS = {"bm25", "vector", "hybrid", "hybrid_rerank"}
+MISSING_MODELS_HELP = ("검색 모델(PyTorch·sentence-transformers)이 설치돼 있지 않습니다. README '검색 모델 설치'를 따르거나, "
+                       "잠시 확인만 할 때는 환경변수 BRAG_RETRIEVER=bm25 로 실행하세요")
 LABEL = {"bm25": "BM25", "vector": "A_vector", "hybrid": "B_hybrid", "hybrid_rerank": "C_hybrid_rerank"}
 
 
@@ -154,13 +156,16 @@ def warmup() -> dict:
         return times  # 저장된 검색 결과를 재사용하므로 검색 모델을 올릴 필요 없음
     if CONFIG["retriever"] != "vector":
         t = time.perf_counter(); _bm25(); times["bm25_ms"] = round((time.perf_counter() - t) * 1000)
-    if CONFIG["retriever"] != "bm25":
-        t = time.perf_counter(); vec = _vector(); times["vector_ms"] = round((time.perf_counter() - t) * 1000)
-        times["vector_from_cache"] = vec.from_cache
-        vec.search("워밍업", k=1)
-    if CONFIG["retriever"] == "hybrid_rerank":
-        t = time.perf_counter(); rr = _reranker(); times["rerank_ms"] = round((time.perf_counter() - t) * 1000)
-        rr.score([("워밍업", "워밍업")])
+    try:
+        if CONFIG["retriever"] != "bm25":
+            t = time.perf_counter(); vec = _vector(); times["vector_ms"] = round((time.perf_counter() - t) * 1000)
+            times["vector_from_cache"] = vec.from_cache
+            vec.search("워밍업", k=1)
+        if CONFIG["retriever"] == "hybrid_rerank":
+            t = time.perf_counter(); rr = _reranker(); times["rerank_ms"] = round((time.perf_counter() - t) * 1000)
+            rr.score([("워밍업", "워밍업")])
+    except ImportError:  # 모델 미설치: 멈추지 않고 안내만 남긴다 (질문마다 retrieval_error 로 기록됨)
+        times["retrieval_warning"] = MISSING_MODELS_HELP
     return times
 
 
@@ -190,7 +195,7 @@ def retrieve(text: str, found: dict, trace: Trace) -> list[dict]:
     except FileNotFoundError as e:
         raise RetrievalError(str(e)) from e
     except ImportError as e:
-        raise RetrievalError(f"검색 모델 패키지가 없습니다 (pip install sentence-transformers): {e}") from e
+        raise RetrievalError(MISSING_MODELS_HELP + f" (원인: {e})") from e
     lap("load")
 
     docs = documents_for(found["targets"]) if CONFIG["route_by_document"] else []

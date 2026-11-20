@@ -36,12 +36,29 @@ STATUS_LABEL = {
     "timeout": ("시간 초과 (60초)", "error"),
 }
 
+RETRIEVER_LABEL = {"bm25": "BM25 (기준점)", "vector": "A. Vector", "hybrid": "B. Hybrid",
+                   "hybrid_rerank": "C. Hybrid + 재정렬"}
+
 st.set_page_config(page_title="Brother RAG Agent — 만팀", page_icon="🖨️", layout="wide")
 eval_cfg = yaml.safe_load((ROOT / "configs" / "eval.yaml").read_text(encoding="utf-8")) or {}
+
+
+@st.cache_resource(show_spinner="검색 모델을 불러오는 중… (앱을 켤 때 한 번, 약 20초)")
+def warm_pipeline():
+    """실제 파이프라인의 모델·색인을 앱 시작 때 한 번만 올린다 (첫 질문이 느려지지 않게)."""
+    from brag import answer
+    return answer.warmup(), answer.CONFIG["retriever"], answer.CONFIG["generation"]["generator"]
+
 
 with st.sidebar:
     st.header("설정")
     choice = st.radio("파이프라인", list(PIPELINES), index=0)
+    if "demo" not in PIPELINES[choice]:
+        warm, retriever, generator = warm_pipeline()
+        st.caption(f"검색: {RETRIEVER_LABEL.get(retriever, retriever)} · 생성: {generator}")
+        for key in ("retrieval_warning", "generator_warning"):
+            if warm.get(key):
+                st.warning(warm[key])
     st.caption(f"제한 시간 {eval_cfg.get('timeout_s', 60)}초 · 네트워크·5xx 오류만 {eval_cfg.get('max_retries', 1)}회 재시도")
     st.subheader("대상 모델")
     st.write(", ".join(catalog()["targets"]))
