@@ -7,12 +7,20 @@
 | 파일 | 역할 | 담당 | 상태 (2026-11-20) |
 | --- | --- | --- | --- |
 | `models.py` | 질문 속 모델명 인식·표기 통일("T830" → DCP-T830DW), 범위 밖 모델 구분 | 공통 | **구현됨**, 테스트 9개 |
-| `ingest.py` | PDF를 읽어 모델·페이지가 연결된 조각을 만듭니다 (`python scripts/build_chunks.py`) | 안중섭 (v0.1은 Claude 작성, 검토 요청) | **v0.1 구현됨** — 조각 3,976개, 테스트 18개, 정답 근거 35/35쪽 포함 |
+| `ingest.py` | PDF를 읽어 모델·페이지가 연결된 조각을 만듭니다 (`python scripts/build_chunks.py`) | 안중섭 (v0.2는 Claude 작성, 검토 요청) | **v0.2 구현됨** — 조각 4,066개, 정답 근거 쪽 64/64 포함 |
 | `textproc.py` | BM25용 토큰화 (한글 bigram + 모델명 통째, 설치 불필요) | 공통 | **구현됨** |
-| `retrieval.py` | Vector, BM25 기반 Hybrid 검색과 재정렬 | 양성용 | `BM25Retriever`·`boost_by_models`·`rrf_fuse` **구현됨**, Vector·재정렬은 뼈대 |
-| `answer.py` | 진입점 `answer(question, trace)`: 모델 인식 → 문서 제한 → BM25 → (생성) | 장충만 | 검색까지 **구현됨**(설정 `configs/retrieval.yaml`), 생성은 TODO → 지금은 근거만 반환 |
+| `retrieval.py` | BM25, A Vector(BGE-M3), B Hybrid(RRF), C 재정렬(bge-reranker-v2-m3) | 양성용 (기본형은 Claude 작성, 검토 요청) | **구현됨**. 모델은 `scripts/build_index.py`로 받기 |
+| `generate.py` | 답변 생성: 같은 프롬프트로 근거만 사용, 모델별 적용 여부 확인, JSON 출력(status/answer/used_evidence) | 장충만 (기본형은 Claude 작성, 검토 요청) | **구현됨**: `extractive`(모델 없는 기준점), `claude`(Claude API, `allow_external_api` 확인 후) |
+| `answer.py` | 진입점 `answer(question, trace)`: 모델 인식 → 문서 제한 → 검색(설정) → 생성(설정) | 장충만 | **구현됨**. 설정은 `configs/retrieval.yaml`, `configs/generation.yaml` |
 
-`answer.py`의 `answer()`는 평가 실행기와 화면(`app/streamlit_app.py`)이 함께 부릅니다. 검색·생성이 연결되기 전에는 `retrieval_error`로 기록됩니다.
+`answer.py`의 `answer()`는 평가 실행기와 화면(`app/streamlit_app.py`)이 함께 부릅니다. 검색·생성 구성은 환경변수로 바꿔 실험합니다.
+
+```powershell
+$env:BRAG_RETRIEVER="hybrid_rerank"; $env:BRAG_GENERATOR="extractive"
+python scripts/run_eval.py --questions eval/extended_questions.jsonl --pipeline brag.answer:answer --run-id 1121_C_extractive
+```
+
+같은 근거로 생성 모델만 비교할 때는 `BRAG_REPLAY_RUN=runs/<검색 실행 id>`를 함께 줍니다.
 
 ```powershell
 python scripts/run_eval.py --questions <질문 파일> --pipeline brag.answer:answer

@@ -50,8 +50,10 @@ Claude와 Codex는 작업 전에 이 파일과 저장소의 현재 상태, 기�
   - PR 검토 대기 중인 작업
     - PR #1 `feat/ingest-v0`: PDF → 조각 v0.1
     - PR #2 `feat/bm25-baseline`: PR #1 위에 쌓음. 조각 v0.2, BM25 기본형, 검색 연결, 내부 질문 50개
-  - 기준값(내부 질문 50개, BM25 + PDF 제한): **Hit@5 84.4% (38/45)**, 다른 매뉴얼 인용 0, P95 약 3 ms
-  - Vector·재정렬·생성은 아직 없다. 파일별 담당은 `src/brag/README.md`.
+    - PR #3 `feat/hybrid-rerank-gen`: PR #2 위에 쌓음. A Vector, B Hybrid, C 재정렬, 답변 생성(extractive·Claude)
+  - Hit@5 실측(내부 질문 50개): BM25 84.4%, A 82.2%, B 84.4%, **C(재정렬 + B 순위 RRF) 91.1%**(P95 434 ms)
+  - 생성: `extractive`(오프라인 기준점)는 동작한다. `claude`는 코드 완료, **외부 전송 정책 확인 전이라 꺼 둠**(`allow_external_api: false`)
+  - 파일별 담당은 `src/brag/README.md`.
 - PDF 확인 방법: `python scripts/fetch_sources.py --verify` → 두 문서 모두 `[일치]`. 이 명령은 manifest를 수정하지 않는다. manifest를 덮어쓰는 것은 `--update-manifest`뿐이다.
 - 내부 검증 질문: `eval/extended_questions.jsonl` **50개** (PR #2 브랜치). 유형 비율은 발제문과 같다.
   - Claude가 PDF 원문과 대조해 검증했다(`verified_by` 표시).
@@ -595,5 +597,117 @@ Claude와 Codex는 작업 전에 이 파일과 저장소의 현재 상태, 기�
 
 **다음 담당자가 이어서 할 일**
 1. (안중섭 → 양성용) PR #1, PR #2를 리뷰하고 병합한다. #2는 #1 병합 후 대상 브랜치를 `main`으로 바꾼다.
-2. (양성용) 같은 50문항으로 Hybrid(B)·재정렬(C)을 만들고 `compare_runs.py`로 위 표와 비교한다. 목표는 사양표 놓침 6개다.
+2. (완료, 아래 기록) 같은 50문항으로 Hybrid(B)·재정렬(C)을 만들고 `compare_runs.py`로 위 표와 비교한다. 목표는 사양표 놓침 6개다.
 3. (누구든) 공개 개발 질문 10개를 받으면 `eval/dev_questions.jsonl`(`origin: public_dev`)에 넣고 같은 방식으로 실행한다.
+
+### 2026-11-20 — Claude (조영우 요청: "하이브리드 검색이랑 재정렬도 해봐", "기다리는 동안 생성 모델 연결도 해봐", 브랜치 `feat/hybrid-rerank-gen`)
+
+**설치·다운로드 (조영우 승인, 실측)**
+- `.venv`를 새로 만들었다(Python 3.12). 설치한 것: `torch 2.11.0+cu128`(download.pytorch.org), `sentence-transformers 6.3.0`, `anthropic 2.11.0`
+- `torch.cuda.is_available()`이 True다(RTX 5060 Laptop, CUDA 12.8). Windows 정책 차단은 없었다(Kiwi와 달리).
+- Hugging Face에서 모델 2개를 받았다(사용자 캐시, 저장소 밖).
+  - `BAAI/bge-m3`
+  - `BAAI/bge-reranker-v2-m3`
+  - 속도는 초당 약 4.5MB, 총 약 15분 걸렸다.
+  - 심볼릭 링크 미지원 경고가 나왔지만 동작에는 문제가 없다.
+- 조각 벡터 4,066×1024를 `indexes/vec_BAAI_bge-m3_<조각해시>.npy`(16.6MB, Git 제외)에 저장했다.
+
+**작업 내용과 변경 파일**
+- `src/brag/retrieval.py`
+  - `VectorRetriever`: BGE-M3 dense, fp16 GPU, 정규화 내적, PDF 제한, 조각 해시별 캐시
+  - `Reranker`: cross-encoder, rank_before 기록
+  - `load_st_encoder` / `load_st_cross_encoder`: 모델 함수를 주입하는 구조라 테스트는 가짜 모델로 돈다.
+- `src/brag/answer.py`
+  - 검색 구성 4가지(`bm25`/`vector`/`hybrid`/`hybrid_rerank`). 단계별 후보·순위·점수·지연을 검색 로그에 남긴다.
+  - `warmup()`: 모델 로딩을 질문별 지연에서 뺀다.
+  - 생성 연결과 `BRAG_REPLAY_RUN`(같은 근거로 생성 모델 비교)을 추가했다.
+  - 실제로 쓰지 않는 단계의 설정은 설정 해시에서 뺀다.
+- `src/brag/generate.py`(새 파일)
+  - 공통 프롬프트 `build_prompt`: 근거마다 적용 모델을 표시하고, 모델이 빠진 근거는 "미지원"의 근거로 쓰게 한다. 정답형 거부를 막는 지시도 넣었다.
+  - JSON 스키마 구조화 출력(status/answer/used_evidence)
+  - `ExtractiveGenerator`: 모델 없는 기준점
+  - `ClaudeGenerator`: 공식 SDK, effort low, 지원 모델만 서버 측 fallbacks, SDK 자동 재시도 끔. 네트워크·시간 초과·5xx는 RetryableError, 그 밖·거절·잘림·형식 오류는 GenerationError. usage로 토큰을 기록한다.
+- `configs/generation.yaml`(새 파일): generator 기본 none, **allow_external_api 기본 false**, context_k 4, claude 기본 `claude-opus-5-5` effort low
+- `configs/retrieval.yaml`: vector·hybrid·rerank 설정, `rerank.final: rrf_with_hybrid`
+- `configs/eval.yaml`: Claude 3개 모델·extractive 단가. Claude API 가이드 가격표(2026-11-03 캐시) 기준이라 공식 페이지로 재확인이 필요하다.
+- `scripts/run_eval.py`: 파이프라인의 `warmup()`을 먼저 부르고 run_meta에 기록한다.
+- `scripts/build_index.py`(새 파일), `requirements-ml.txt`(새 파일)
+- 테스트: `tests/test_generate.py` 7개(가짜 SDK), `tests/test_pipeline_skeleton.py`에 Vector·재정렬·Hybrid 3개(가짜 모델)를 추가했다.
+- 문서: `README.md`(검색 구성 표·측정 결과·설치, 답변 생성), `src/brag/README.md`
+
+**실행한 검증과 결과 (실측, 내부 질문 50개, 정답형 45 분모)**
+
+| 실행 | 구성 | Hit@5 | P95 | 워밍업 |
+| --- | --- | --- | --- | --- |
+| 1120_q50_bm25_route | BM25 | 84.4% (38) | 2.4 ms | 0.2 s |
+| 1120_q50_A_vector | A Vector | 82.2% (37) | 21.2 ms | 13.5 s |
+| 1120_q50_B_hybrid | B Hybrid RRF | 84.4% (38) | 20.4 ms | 10.3 s |
+| 1120_q50_C_rerank30 | C 재정렬만(상위 30) | 86.7% (39) | 433.2 ms | 18.8 s |
+| 1120_q50_C_rerank30_rrf | **C 재정렬 + B 순위 RRF** | **91.1% (41)** | 434.4 ms | 19.7 s |
+
+- **BM25와 Vector는 서로 다른 질문에 강하다.**
+  - BM25: 모델명·관련 모델 절(유사 제품 구분)
+  - Vector: 사양표 행. BM25가 놓친 7개 중 6개를 찾았다.
+  - 둘 중 하나라도 맞힌 문항은 44/45다.
+- **재정렬기**: 사양표 질문은 올렸지만, "안 된다" 질문의 근거(그 모델이 빠진 절)는 낮췄다(`ext-model_diff-003`·`005`, `ext-mswap-001`이 5위 밖). 앞선 모델 가산점과 같은 약점이다.
+- 저장된 후보로 결합 방식 5가지를 모델 재실행 없이 다시 계산했다.
+  - 재정렬 순위와 B 순위를 RRF로 다시 합친 방식이 91.1%로 가장 좋았다.
+  - 실제 재실행에서도 91.1%가 재현됐다.
+  - 내부 50문항으로 고른 값이라 과적합 가능성이 있어 설정 파일에 그대로 적었다.
+- 정답 근거는 45문항 모두 재정렬 입력(B 상위 30) 안에 있었다.
+- **남은 놓침 4개**
+  - spec-001 팩스 주소록
+  - spec-005 HL-L2464DW 드럼 수명
+  - model_diff-004 HL-L2464DW 유선 LAN
+  - model_diff-006 MFC-L2805DW NFC
+- 생성 실측
+  - `extractive`로 50문항 전부 answered, Hit@5 84.4%(BM25)
+  - `BRAG_REPLAY_RUN` 재사용 실행은 검색 모델을 올리지 않고 같은 근거로 돌았다.
+  - `claude`는 `allow_external_api=false`라서 외부 호출 없이 generation_error로 기록됐다(의도대로).
+- `python -m unittest discover -s tests` → 전역 Python(모델 없음)과 `.venv` 모두 **70개 통과**
+
+**미해결 문제**
+- **Claude 생성은 실제로 한 번도 호출하지 않았다.** 다음이 먼저 필요하다.
+  - 수업 정책(외부 전송)·예산 확인 → `allow_external_api: true`
+  - API 키 설정(각자 `.env`/`ant auth login`, 커밋 금지)
+  - 실제 응답 형식·지연·비용은 미확인이다.
+- `extractive`는 근거 없음 질문도 모두 answered라서 거부 판정이 없다(기준점일 뿐이다).
+- (해결, 아래 기록) 기본 `retriever`는 설치가 필요 없는 `bm25`로 뒀다. 최종 제출 구성은 `hybrid_rerank`를 권장한다(모델 설치 필요).
+- C의 P95 434 ms는 문항당 60초 제한에 비해 작다. 다만 생성 모델 지연이 더해지면 다시 측정해야 한다.
+- 다른 팀원 PC(GPU 없음 등)에서의 속도는 미확인이다.
+
+**다음 담당자가 이어서 할 일**
+1. (팀) 외부 API 전송 허용 여부·예산·쓸 생성 모델을 확인한다. 허용되면 `allow_external_api: true`로 바꾸고 생성 모델 2개를 비교한다.
+   - 1단계: C 구성 검색 실행을 저장한다.
+   - 2단계: `BRAG_REPLAY_RUN`으로 `BRAG_GEN_MODEL`만 바꿔 실행한다.
+2. (양성용) PR #3 검색 부분을 리뷰한다. 남은 놓침 4개를 분석하고, 재정렬 후보 수(30)·결합 방식을 공개 질문으로 다시 확인한다.
+3. (장충만) PR #3 생성 부분을 리뷰한다. 프롬프트, 근거 부족 기준(정답형 거부 주의), 캐싱 또는 쿼리 리라이트(필수 1개)를 맡는다.
+
+### 2026-11-20 — Claude (조영우 결정: "C를 기본 검색 구성으로", 브랜치 `feat/hybrid-rerank-gen`)
+
+**작업 내용과 변경 파일**
+- `configs/retrieval.yaml`: `retriever: hybrid_rerank`(C)를 기본값으로 바꿨다. 결정 근거와 모델 없는 PC 안내를 주석으로 남겼다.
+- `src/brag/answer.py`
+  - `MISSING_MODELS_HELP` 안내 문구: "README 검색 모델 설치, 또는 `BRAG_RETRIEVER=bm25`"
+  - 모델 미설치 시 `warmup()`이 멈추지 않고 `retrieval_warning`을 남긴다. 질문은 `retrieval_error`와 안내 문구로 기록된다.
+- `app/streamlit_app.py`
+  - 앱 시작 때 `st.cache_resource`로 모델을 한 번만 올린다. 첫 질문이 느려지지 않는다.
+  - 사이드바에 현재 검색·생성 구성과 경고를 표시한다.
+- 테스트
+  - `tests/test_pipeline_skeleton.py`·`tests/test_app.py`의 통합 테스트는 빠르게 돌도록 `BRAG_RETRIEVER=bm25`로 실행한다.
+  - 기본값(C, rrf_with_hybrid, PDF 제한, 가산점 0)과 안내 문구를 확인하는 테스트 1개를 추가했다.
+- `README.md`: 검색 구성 표에서 C를 기본값으로 표시하고, 모델 없는 PC 실행 방법을 적었다.
+
+**실행한 검증과 결과 (실측)**
+- `python -m unittest discover -s tests` → 전역 Python(모델 없음), `.venv` 모두 **71개 통과**
+- 전역 Python(모델 없음)에서 기본 C로 실행했다.
+  - `warmup()`이 멈추지 않고 `retrieval_warning`을 남겼다.
+  - 질문은 `retrieval_error` + 안내 문구로 기록됐다.
+- `.venv` + 브라우저로 Streamlit 화면을 직접 확인했다.
+  - 사이드바에 "검색: C. Hybrid + 재정렬 · 생성: none"이 표시됐다.
+  - "DCP-T530DW에서 ADF로 여러 장을 한 번에 스캔할 수 있나요?" → 495 ms, 상태 "정상 답변"
+  - 근거 표에 잉크젯 64쪽(ADF 절, T530 제외)과 459쪽(사양)이 나왔다. 둘 다 이 질문의 정답 쪽이다.
+
+**미해결 문제**
+- 모델이 없는 팀원 PC에서는 기본 설정으로 검색 오류가 난다. README대로 모델을 설치하거나 `BRAG_RETRIEVER=bm25`로 실행한다.
+- 생성 모델(Claude)은 여전히 꺼져 있다(외부 전송 정책 확인 전).

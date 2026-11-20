@@ -1,0 +1,11 @@
+# 검색 모델(A Vector, C 재정렬)과 생성 모델(Claude API)용 추가 의존성. 기본 requirements.txt 를 먼저 설치한 뒤 설치한다.
+#
+# 1) PyTorch 는 GPU에 따라 설치 명령이 다르다 (이 파일에 넣지 않음):
+#    - NVIDIA RTX 50 시리즈 등 CUDA 12.8:  python -m pip install torch --index-url https://download.pytorch.org/whl/cu128
+#    - GPU 없음(CPU, 느림):                 python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+# 2) 그 다음:  python -m pip install -r requirements-ml.txt
+# 3) 모델 받기 + 색인 만들기:  python scripts/build_index.py
+#
+# 2026-11-20 조영우 PC(.venv)에서 확인한 버전: torch 2.11.0+cu128, sentence-transformers 6.3.0, anthropic 2.11.0
+sentence-transformers>=3.0
+anthropic>=1.0        # Claude API 공식 SDK (configs/generation.yaml 의 generator: claude)

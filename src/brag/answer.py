@@ -7,14 +7,17 @@
 지금 구현된 것
 - 질문에서 모델명 인식 (brag.models). 평가 정답의 target_models 는 쓰지 않는다(실제 사용자는 질문 문장만 준다).
 - 범위 밖 모델만 물으면 근거 없음으로 안내
-- BM25 검색 (configs/retrieval.yaml): 질문 모델의 PDF로 제한(route_by_document) + 모델 가산점(model_boost)
-- 생성 모델이 아직 없어서, 답변 대신 "검색 결과만" 돌려준다 (meta.generator = "none").
-  → 평가에서는 Hit@5·지연만 의미가 있다. Answer Accuracy 는 생성 연결 후에 잰다.
+- 검색 구성 4가지 (configs/retrieval.yaml 의 retriever, 또는 환경변수 BRAG_RETRIEVER)
+  bm25(기준점) / vector(A, BGE-M3) / hybrid(B, BM25+Vector RRF) / hybrid_rerank(C, + bge-reranker-v2-m3)
+  공통: 질문 모델의 PDF로 제한(route_by_document) + 모델 가산점(model_boost, 기본 끔)
+- warmup(): 평가 전에 모델·색인을 미리 올린다 (모델 로딩 시간이 질문별 지연에 섞이지 않게)
+- 답변 생성 (configs/generation.yaml, src/brag/generate.py): none(근거만) / extractive(모델 없는 기준점) / claude
+  근거 context_k 개를 관련 높은 순서로 넣고, 모델이 실제로 쓴 근거(used_evidence)만 인용한다.
+  claude 는 allow_external_api: true 일 때만 호출한다(수업 정책 확인 전 기본 false).
+- BRAG_REPLAY_RUN=runs/<id>: 그 실행의 검색 결과를 그대로 써서 생성 모델만 바꿔 비교 (같은 근거·같은 프롬프트)
 
 구현할 것 (장충만)
-- 생성 연결: 근거 3~5개, 관련 높은 것을 맨 앞에(Lost in the Middle), 실제 받은 근거만 인용,
-  조각의 applicable_models 를 프롬프트에 함께 넣어 "이 모델에는 해당 없음"을 판단하게 하기
-- 근거 부족 판단(정답형 거부는 오답이므로 너무 엄격하지 않게), 캐싱 또는 쿼리 리라이트
+- 근거 부족 판단 기준 조정(정답형 거부는 오답이므로 너무 엄격하지 않게), 캐싱 또는 쿼리 리라이트
 """
 from __future__ import annotations
 
@@ -27,16 +30,26 @@ from pathlib import Path
 
 import yaml
 
+from .generate import PROMPT_VERSION, ClaudeGenerator, ExtractiveGenerator
 from .models import detect_models, documents_for
-from .retrieval import BM25Retriever, boost_by_models, load_chunks
-from .tracing import RetrievalError, Trace
+from .retrieval import (BM25Retriever, Reranker, VectorRetriever, boost_by_models, load_chunks, load_st_cross_encoder,
+                        load_st_encoder, rrf_fuse)
+from .tracing import GenerationError, RetrievalError, Trace
 
 ROOT = Path(__file__).resolve().parents[2]
+RETRIEVERS = {"bm25", "vector", "hybrid", "hybrid_rerank"}
+MISSING_MODELS_HELP = ("검색 모델(PyTorch·sentence-transformers)이 설치돼 있지 않습니다. README '검색 모델 설치'를 따르거나, "
+                       "잠시 확인만 할 때는 환경변수 BRAG_RETRIEVER=bm25 로 실행하세요")
+LABEL = {"bm25": "BM25", "vector": "A_vector", "hybrid": "B_hybrid", "hybrid_rerank": "C_hybrid_rerank"}
 
 
 def _load_config() -> dict:
     cfg = yaml.safe_load((ROOT / "configs" / "retrieval.yaml").read_text(encoding="utf-8"))
     env = os.environ
+    if "BRAG_RETRIEVER" in env:
+        cfg["retriever"] = env["BRAG_RETRIEVER"]
+    if cfg["retriever"] not in RETRIEVERS:
+        raise ValueError(f"retriever 는 {sorted(RETRIEVERS)} 중 하나여야 합니다: {cfg['retriever']}")
     if "BRAG_ROUTE" in env:
         cfg["route_by_document"] = env["BRAG_ROUTE"] not in ("0", "false", "False")
     if "BRAG_MODEL_BOOST" in env:
@@ -45,8 +58,27 @@ def _load_config() -> dict:
         cfg["candidates_k"] = int(env["BRAG_CANDIDATES_K"])
     if "BRAG_FINAL_K" in env:
         cfg["final_k"] = int(env["BRAG_FINAL_K"])
-    cfg["generator"] = "none"
-    cfg["prompt_version"] = "none"
+    if "BRAG_RERANK_TOP_N" in env:
+        cfg["rerank"]["top_n_in"] = int(env["BRAG_RERANK_TOP_N"])
+    # 실제로 쓰지 않는 단계 설정은 해시에서 빼서, 같은 검색 구성이면 같은 해시가 나오게 한다
+    if cfg["retriever"] == "bm25":
+        cfg.pop("vector"); cfg.pop("hybrid"); cfg.pop("rerank")
+    elif cfg["retriever"] == "vector":
+        cfg.pop("bm25"); cfg.pop("hybrid"); cfg.pop("rerank")
+    elif cfg["retriever"] == "hybrid":
+        cfg.pop("rerank")
+    gen = yaml.safe_load((ROOT / "configs" / "generation.yaml").read_text(encoding="utf-8"))
+    if "BRAG_GENERATOR" in env:
+        gen["generator"] = env["BRAG_GENERATOR"]
+    if "BRAG_GEN_MODEL" in env:
+        gen["claude"]["model"] = env["BRAG_GEN_MODEL"]
+    if "BRAG_GEN_EFFORT" in env:
+        gen["claude"]["effort"] = env["BRAG_GEN_EFFORT"]
+    if gen["generator"] != "claude":
+        gen.pop("claude")
+    gen["prompt_version"] = PROMPT_VERSION if gen["generator"] != "none" else "none"
+    gen["replay_run"] = env.get("BRAG_REPLAY_RUN")  # 같은 근거로 생성 모델을 비교할 때: 그 실행의 검색 결과를 그대로 씀
+    cfg["generation"] = gen
     # 재현성: 어떤 조각 파일로 검색했는지 설정 해시에 들어가게 한다 (조각 규칙이 바뀌면 해시도 바뀜)
     chunks_path = ROOT / cfg["chunks"]
     if chunks_path.exists():
@@ -60,16 +92,149 @@ CONFIG = _load_config()  # 실험 설정 (run_eval 이 run_meta.json 에 해시�
 
 
 @lru_cache(maxsize=1)
-def _index():
+def _chunks():
     chunks = load_chunks(ROOT / CONFIG["chunks"])
-    bm25 = BM25Retriever(chunks, CONFIG["bm25"]["k1"], CONFIG["bm25"]["b"])
-    return bm25, {c["chunk_id"]: c for c in chunks}
+    return chunks, {c["chunk_id"]: c for c in chunks}
+
+
+@lru_cache(maxsize=1)
+def _bm25():
+    return BM25Retriever(_chunks()[0], CONFIG["bm25"]["k1"], CONFIG["bm25"]["b"])
+
+
+@lru_cache(maxsize=1)
+def _vector():
+    v = CONFIG["vector"]
+    enc = load_st_encoder(v["model"], v.get("device"), v["max_seq_length"], v["batch_size"])
+    cache = ROOT / v["cache_dir"] / f"vec_{v['model'].replace('/', '_')}_{CONFIG.get('chunks_sha256', 'nohash')}.npy"
+    return VectorRetriever(_chunks()[0], enc, cache)
+
+
+@lru_cache(maxsize=1)
+def _reranker():
+    r = CONFIG["rerank"]
+    return Reranker(load_st_cross_encoder(r["model"], r.get("device"), r["max_length"], r["batch_size"]))
+
+
+@lru_cache(maxsize=1)
+def _generator():
+    g = CONFIG["generation"]
+    kind = g["generator"]
+    if kind == "none":
+        return None
+    if kind == "extractive":
+        return ExtractiveGenerator()
+    if kind == "claude":
+        if not g.get("allow_external_api"):
+            raise GenerationError("allow_external_api=false: 수업 정책·이용 조건 확인 전에는 매뉴얼 내용을 외부 API로 보내지 않습니다 "
+                                  "(configs/generation.yaml)")
+        c = g["claude"]
+        return ClaudeGenerator(c["model"], c["effort"], c["max_tokens"], c["timeout_s"], c.get("fallbacks"))
+    raise ValueError(f"generator 는 none / extractive / claude 중 하나여야 합니다: {kind}")
+
+
+@lru_cache(maxsize=1)
+def _replay() -> dict[str, dict]:
+    """BRAG_REPLAY_RUN 실행의 검색 기록 {question_id: retrieval}. 같은 근거로 생성 모델을 비교할 때 쓴다."""
+    run = CONFIG["generation"].get("replay_run")
+    if not run:
+        return {}
+    path = (ROOT / run / "retrieval.jsonl") if not Path(run).is_absolute() else Path(run) / "retrieval.jsonl"
+    return {r["question_id"]: r for r in (json.loads(l) for l in path.read_text(encoding="utf-8").splitlines() if l.strip())}
+
+
+def warmup() -> dict:
+    """평가 전에 모델·색인을 미리 올린다(실제 서비스의 시작 단계). 평가 실행기가 있으면 먼저 부르고, 걸린 시간은 따로 기록한다."""
+    times = {}
+    t = time.perf_counter(); _chunks(); times["chunks_ms"] = round((time.perf_counter() - t) * 1000)
+    try:
+        _generator()
+    except GenerationError as e:  # 외부 API 미허용 등은 질문마다 generation_error 로 기록되게 두고 경고만 남긴다
+        times["generator_warning"] = str(e)
+    if _replay():
+        times["replay_questions"] = len(_replay())
+        return times  # 저장된 검색 결과를 재사용하므로 검색 모델을 올릴 필요 없음
+    if CONFIG["retriever"] != "vector":
+        t = time.perf_counter(); _bm25(); times["bm25_ms"] = round((time.perf_counter() - t) * 1000)
+    try:
+        if CONFIG["retriever"] != "bm25":
+            t = time.perf_counter(); vec = _vector(); times["vector_ms"] = round((time.perf_counter() - t) * 1000)
+            times["vector_from_cache"] = vec.from_cache
+            vec.search("워밍업", k=1)
+        if CONFIG["retriever"] == "hybrid_rerank":
+            t = time.perf_counter(); rr = _reranker(); times["rerank_ms"] = round((time.perf_counter() - t) * 1000)
+            rr.score([("워밍업", "워밍업")])
+    except ImportError:  # 모델 미설치: 멈추지 않고 안내만 남긴다 (질문마다 retrieval_error 로 기록됨)
+        times["retrieval_warning"] = MISSING_MODELS_HELP
+    return times
 
 
 def citation(chunk: dict) -> dict:
     return {k: chunk.get(k) for k in ("chunk_id", "document_id", "title", "source_url", "page_pdf", "page_label",
                                        "section_title", "applicable_models", "models_source")} | {
         "section": " > ".join(chunk.get("section_path") or [])}
+
+
+def retrieve(text: str, found: dict, trace: Trace) -> list[dict]:
+    """설정된 검색 구성으로 최종 순위를 만든다. trace.retrieval 에 단계별 후보·순위·점수·시간을 남긴다."""
+    lat: dict[str, float] = {}
+    mark = time.perf_counter()
+
+    def lap(name):
+        nonlocal mark
+        now = time.perf_counter()
+        lat[name] = round((now - mark) * 1000, 1)
+        mark = now
+
+    try:
+        chunks, by_id = _chunks()
+        mode = CONFIG["retriever"]
+        bm25 = _bm25() if mode != "vector" else None
+        vec = _vector() if mode != "bm25" else None
+        rr = _reranker() if mode == "hybrid_rerank" else None
+    except FileNotFoundError as e:
+        raise RetrievalError(str(e)) from e
+    except ImportError as e:
+        raise RetrievalError(MISSING_MODELS_HELP + f" (원인: {e})") from e
+    lap("load")
+
+    docs = documents_for(found["targets"]) if CONFIG["route_by_document"] else []
+    cands: dict[str, list[dict]] = {}
+    if mode == "bm25":
+        cands["bm25"] = bm25.search(text, k=CONFIG["candidates_k"], doc_ids=docs); lap("bm25")
+        ranked = cands["bm25"]
+    elif mode == "vector":
+        cands["vector"] = vec.search(text, k=CONFIG["candidates_k"], doc_ids=docs); lap("vector")
+        ranked = cands["vector"]
+    else:
+        k = CONFIG["hybrid"]["per_retriever_k"]
+        cands["bm25"] = bm25.search(text, k=k, doc_ids=docs); lap("bm25")
+        cands["vector"] = vec.search(text, k=k, doc_ids=docs); lap("vector")
+        cands["fused"] = rrf_fuse({"bm25": cands["bm25"], "vector": cands["vector"]}, k=CONFIG["hybrid"]["rrf_k"]); lap("fusion")
+        ranked = cands["fused"]
+        if rr:
+            cands["reranked"] = rr.rerank(text, ranked[: CONFIG["rerank"]["top_n_in"]], by_id); lap("rerank")
+            ranked = cands["reranked"]
+            if CONFIG["rerank"].get("final", "rerank") == "rrf_with_hybrid":
+                ranked = rrf_fuse({"rerank": cands["reranked"], "hybrid": cands["fused"]}, k=CONFIG["hybrid"]["rrf_k"])
+
+    final = boost_by_models(ranked, by_id, found["targets"], CONFIG["model_boost"])[: CONFIG["final_k"]]
+    for c in final:  # 여러 쪽에 걸친 조각도 Hit@k 에서 정확히 판정되도록 쪽 범위를 남긴다
+        ch = by_id[c["chunk_id"]]
+        c["page_pdf"], c["page_pdf_end"] = ch["page_pdf"], ch.get("page_pdf_end", ch["page_pdf"])
+    lap("final")
+
+    trace.retrieval = {
+        "retriever": LABEL[mode] + ("+route" if docs else "")
+                     + (f"+boost{CONFIG['model_boost']}" if CONFIG["model_boost"] and found["targets"] else ""),
+        "detected_models": found,
+        "documents": docs,
+        "candidates": cands,
+        "final_ranking": final,
+        "final_context_ids": [c["chunk_id"] for c in final],
+        "latency_ms": lat,
+    }
+    return final
 
 
 def answer(question: dict, trace: Trace) -> dict:
@@ -83,44 +248,34 @@ def answer(question: dict, trace: Trace) -> dict:
                        "대상 모델: 잉크젯 DCP-T530DW/T730DW/T830DW/T835DW, MFC-T930DW, "
                        "레이저 HL-L2464DW, DCP-L2605DW/L2640DW, MFC-L2805DW/L2885DW."),
             "citations": [],
-            "meta": {"detected_models": found, **CONFIG},
+            "meta": {"detected_models": found, "retriever": CONFIG["retriever"]},
         }
 
-    try:
-        t0 = time.perf_counter()
-        bm25, by_id = _index()
-        t_index = time.perf_counter()
-    except FileNotFoundError as e:
-        raise RetrievalError(str(e)) from e
-
-    docs = documents_for(found["targets"]) if CONFIG["route_by_document"] else []
-    cands = bm25.search(text, k=CONFIG["candidates_k"], doc_ids=docs)
-    t_search = time.perf_counter()
-    final = boost_by_models(cands, by_id, found["targets"], CONFIG["model_boost"])[: CONFIG["final_k"]]
-    for c in final:  # 여러 쪽에 걸친 조각도 Hit@k 에서 정확히 판정되도록 쪽 범위를 남긴다
-        ch = by_id[c["chunk_id"]]
-        c["page_pdf"], c["page_pdf_end"] = ch["page_pdf"], ch.get("page_pdf_end", ch["page_pdf"])
-    t_boost = time.perf_counter()
-
-    trace.retrieval = {
-        "retriever": "bm25" + ("+route" if docs else "") + (f"+boost{CONFIG['model_boost']}" if CONFIG["model_boost"] and found["targets"] else ""),
-        "detected_models": found,
-        "documents": docs,
-        "candidates": {"bm25": cands},
-        "final_ranking": final,
-        "final_context_ids": [c["chunk_id"] for c in final],
-        "latency_ms": {"index_load": round((t_index - t0) * 1000, 1), "bm25": round((t_search - t_index) * 1000, 1),
-                       "boost": round((t_boost - t_search) * 1000, 1)},
-    }
+    by_id = _chunks()[1]
+    replayed = _replay().get(question.get("question_id"))
+    if replayed:  # 생성 모델 비교: 이전 실행과 똑같은 근거를 쓴다
+        trace.retrieval = {**replayed, "replayed_from": CONFIG["generation"]["replay_run"]}
+        final = replayed.get("final_ranking") or []
+    else:
+        final = retrieve(text, found, trace)
     if not final:
         return {"status": "no_evidence", "answer": "매뉴얼에서 관련 근거를 찾지 못했습니다.", "citations": [],
-                "meta": {"detected_models": found, "generator": "none"}}
+                "meta": {"detected_models": found, "generator": CONFIG["generation"]["generator"]}}
 
-    # TODO(생성 담당): 여기서 final 조각들로 생성 모델을 불러 답변을 만든다. trace.add_call(...) 로 토큰 기록.
-    cites = [citation(by_id[c["chunk_id"]]) for c in final[: CONFIG["citations_k"]]]
-    return {
-        "status": "answered",
-        "answer": "[생성 모델 미연결] 아래는 검색된 근거입니다. 답변 문장은 생성 모델을 연결한 뒤 만들어집니다.",
-        "citations": cites,
-        "meta": {"detected_models": found, "generator": "none", "retriever": trace.retrieval["retriever"]},
-    }
+    gen = _generator()
+    meta = {"detected_models": found, "generator": CONFIG["generation"]["generator"],
+            "prompt_version": CONFIG["generation"]["prompt_version"], "retriever": trace.retrieval.get("retriever")}
+    if gen is None:  # 생성 없이 검색 근거만
+        cites = [citation(by_id[c["chunk_id"]]) for c in final[: CONFIG["citations_k"]]]
+        return {"status": "answered",
+                "answer": "[생성 모델 미연결] 아래는 검색된 근거입니다. 답변 문장은 생성 모델을 연결한 뒤 만들어집니다.",
+                "citations": cites, "meta": meta}
+
+    contexts = [by_id[c["chunk_id"]] for c in final[: CONFIG["generation"]["context_k"]]]
+    out = gen.generate(text, contexts, found["targets"], trace)
+    meta["generator_model"] = out.get("served_model", gen.name)
+    meta["used_evidence"] = out["used_evidence"]
+    cites = [citation(contexts[i - 1]) for i in out["used_evidence"]]
+    if out["status"] == "no_evidence":
+        return {"status": "no_evidence", "answer": out["answer"], "citations": cites, "meta": meta}
+    return {"status": "answered", "answer": out["answer"], "citations": cites, "meta": meta}

@@ -5,14 +5,33 @@ hit_k: 5               # Hit@k
 
 # 생성 모델 단가. 모델·예산이 확정되면 채운다. 값이 없으면 비용은 "미산정"으로 표시된다.
 # 단가는 100만 토큰당 가격. currency 와 as_of(기준일)를 반드시 적는다.
-prices: {}
-#  예시 (실제 단가 아님):
-#  some-model-name:
-#    input_per_1m: 0.0
-#    output_per_1m: 0.0
-#    currency: USD
-#    as_of: "2026-11-20"
-#    source: "공식 가격 페이지 URL"
+# 2026-11-20 기입: Claude API 가이드(claude-api 스킬)의 가격표 캐시(2026-11-03) 기준. 사용 전 Anthropic 공식 가격 페이지로 다시 확인할 것.
+# 출력 토큰에는 사고(thinking) 토큰도 포함되어 과금된다. 실제 응답한 모델(served_model) 이름으로 단가를 찾는다.
+prices:
+  claude-opus-5-5:
+    input_per_1m: 4.00
+    output_per_1m: 20.00
+    currency: USD
+    as_of: "2026-11-03"
+    source: "Claude API 가이드 가격표 (공식 가격 페이지 재확인 필요)"
+  claude-sonnet-5-5:
+    input_per_1m: 2.00
+    output_per_1m: 10.00
+    currency: USD
+    as_of: "2026-11-03"
+    source: "Claude API 가이드 가격표 (공식 가격 페이지 재확인 필요)"
+  claude-haiku-5-5:
+    input_per_1m: 0.10           # 입력 10만 토큰 이하 요청 기준 (초과 시 0.50 / 2.50)
+    output_per_1m: 0.50
+    currency: USD
+    as_of: "2026-11-03"
+    source: "Claude API 가이드 가격표 (공식 가격 페이지 재확인 필요)"
+  extractive-baseline:           # 모델 없는 기준점: 과금 호출 없음
+    input_per_1m: 0.0
+    output_per_1m: 0.0
+    currency: USD
+    as_of: "2026-11-20"
+    source: "로컬 실행"
 
 # 로컬에서 돌리는 모델(임베딩·재정렬 등)의 비용 처리 기준
 local_compute_cost: "로컬 실행 비용은 0으로 계산하고 하드웨어를 함께 표기한다 (팀 합의 전 제안)"

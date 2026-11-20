@@ -1,8 +1,12 @@
 """Streamlit 화면 뼈대 테스트 (브라우저 없이 실행). 실행: python -m unittest discover -s tests -v
 streamlit 이 설치돼 있지 않으면 건너뛴다.
 """
+import os
 import unittest
 from pathlib import Path
+
+# 화면 테스트는 빠르게 BM25 로 돈다 (기본 C 구성은 큰 모델이 필요)
+os.environ.setdefault("BRAG_RETRIEVER", "bm25")
 
 APP = str(Path(__file__).resolve().parents[1] / "app" / "streamlit_app.py")
 CHUNKS = Path(__file__).resolve().parents[1] / "data" / "processed" / "chunks.jsonl"
