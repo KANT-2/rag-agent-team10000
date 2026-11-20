@@ -1,6 +1,7 @@
-# 데이터 규약 (초안 v0.2)
+# 데이터 규약 (초안 v0.3)
 
-v0.2 (2026-11-20, Claude): `관련 모델:` 줄이 없는 절을 전 모델 적용으로 단정하지 않는다. `unresolved`(미확인) 값을 추가했다(근거: 0절 실측, `docs/TEAM_TASK_GUIDE.md` 검증 기록).
+- v0.2 (2026-11-20, Claude): `관련 모델:` 줄이 없는 절을 전 모델 적용으로 단정하지 않는다. `unresolved`(미확인) 값을 추가했다(근거: 0절 실측, `docs/TEAM_TASK_GUIDE.md` 검증 기록).
+- v0.3 (2026-11-20, Claude): 조각 v0.1(`src/brag/ingest.py`) 구현에 맞춰 2절을 실제 출력 형식으로 고쳤다. `models_source` 값에 `model_group`, `table_cell_models`를 추가했다. 필드 `page_pdf_end`, `section_title`, `mentioned_models`, `excluded_reason`, `cells`를 추가했다.
 
 데이터·검색·생성·평가 담당이 서로 기다리지 않고 동시에 작업할 수 있도록 형식을 먼저 정한다.
 PDF를 실제로 열어본 뒤 데이터 담당이 수정한다. 바꿀 때는 버전을 올리고 PR에 이유를 적는다.
@@ -40,32 +41,51 @@ PDF를 실제로 열어본 뒤 데이터 담당이 수정한다. 바꿀 때는 �
 
 ## 2. 청크 레코드 (`data/processed/chunks.jsonl`, 커밋 안 함)
 
+만드는 방법: `python scripts/build_chunks.py` (설정 `configs/ingest.yaml`, 코드 `src/brag/ingest.py`).
+2026-11-20 v0.1 결과는 잉크젯 1,411개, 레이저 2,565개다. 실행 시간은 PC에서 약 20초다.
+
 ```json
 {
-  "chunk_id": "laser_ko:p0123:002",
+  "chunk_id": "laser_ko:p0627:005",
   "document_id": "laser_ko",
   "document_type": "user_manual_pdf",
-  "title": "문서 제목",
+  "title": "Brother 온라인 사용자 설명서 (흑백 레이저 공통 PDF)",
   "source_url": "https://support.brother.com/...",
-  "version": "Last-Modified 또는 표지 버전",
-  "collected_at": "2026-11-20T15:00:00+09:00",
-  "page_pdf": 123,
-  "page_label": "118",
-  "section_path": ["장 제목", "절 제목", "소절 제목"],
-  "chunk_type": "text | table_row | table | footnote | procedure",
-  "applicable_models": ["MFC-L2805DW", "MFC-L2885DW"],
-  "models_source": "section_related_models | inline_model_list | table_column | footnote | capability_map | document_default | unresolved",
-  "text": "검색·생성에 쓰는 본문 (절 제목을 앞에 붙임)",
-  "footnotes": ["표·본문에 연결된 각주 원문"],
-  "chunker_version": "0.1"
+  "version": "Thu, 26 Oct 2023 21:28:07 GMT (서버 Last-Modified)",
+  "collected_at": "2026-11-20T09:58:56+09:00",
+  "chunker_version": "0.1",
+  "page_pdf": 627, "page_pdf_end": 627, "page_label": "620",
+  "section_path": ["부록", "사양"], "section_title": "사양",
+  "chunk_type": "text | table_row",
+  "applicable_models": ["DCP-L2605DW", "DCP-L2640DW", "MFC-L2805DW", "MFC-L2885DW"],
+  "models_source": "model_group | section_related_models | table_cell_models | unresolved | document_default",
+  "mentioned_models": ["조각 본문에 나온 대상 모델"],
+  "excluded_reason": "out_of_scope_models_only (대상 모델이 하나도 없을 때만)",
+  "text": "절 제목 [모델 그룹]\n본문 또는 '머리글: 값 | 머리글: 값' (표 행) + 각주",
+  "footnotes": ["주1) 표 행에 연결된 각주"],
+  "cells": {"머리글": "값"}
 }
 ```
 
-- `applicable_models`는 **대상 10개 모델만** 담는다. 표지에 있는 범위 밖 모델은 버린다.
-- 모델 표시가 전혀 없는 일반 내용이면 문서의 `target_models` 전체를 넣고 `models_source: document_default`로 표시한다.
-- 모델 표시가 있는데 판단하지 못했으면 `target_models` 전체를 넣되 `models_source: unresolved`로 표시한다. 검색에서 빼지 않고, 답변에서 "모델 적용 여부 확인 필요"를 알리는 방안을 실험으로 결정한다(팀 회의 안건).
-- 표는 헤더를 각 행 청크에 반복해서 넣는다. 각주 기호(¹, *, 1 등)가 붙은 셀은 해당 각주 원문을 `footnotes`에 붙인다.
-- 페이지 경계에서 잘린 표·절차는 이어 붙인 뒤 시작 쪽을 `page_pdf`로, 끝 쪽은 `page_pdf_end`(선택)로 둔다.
+**적용 모델 규칙** (위에서부터 먼저 맞는 것을 적용)
+
+| models_source | 언제 | applicable_models |
+| --- | --- | --- |
+| `table_cell_models` | 표 행에 `(A/B/C)` 모델 목록이 정확히 하나 있음 (사양표의 LAN·ADF·에뮬레이션 행 등) | 그 목록 ∩ 대상 모델 |
+| `model_group` | 절 안의 모델 목록 소제목 아래 (오류 표, 드럼 재설정 등) | 그룹 ∩ 대상 모델 |
+| `section_related_models` | 절에 `관련 모델:` 줄이 있음 (두 줄 이어짐 처리) | 관련 모델 ∩ 대상 모델 |
+| `unresolved` | 표시는 없는데 본문에 모델명·"○○ 모델만 해당"이 있음 | 문서의 대상 모델 전체 (단정 아님) |
+| `document_default` | 표시도 언급도 없음 | 문서의 대상 모델 전체 |
+
+- `applicable_models`는 **대상 10개 모델만** 담는다. 교집합이 비면 `[]` + `excluded_reason`이다. 이런 조각은 "이 모델에는 없는 기능" 질문의 근거라서 지우지 않는다.
+- **검색·답변 담당 주의**: "X 모델에서 ○○ 되나요?" 질문은 **X가 빠진 조각이 '안 된다'의 근거**다.
+  - 예: ADF 절의 관련 모델에 DCP-T530DW가 없다.
+  - 모델 필터로 엄격히 거르면 이 근거가 사라진다. 모델 일치는 가산점으로 쓰고, 생성 단계에 `applicable_models`를 함께 보여 준다.
+- 표는 행 하나가 조각 하나다. 머리글이 있으면 각 행에 반복한다. 병합된 빈 칸은 위 행 값으로 채운다. 행의 각주 번호는 **바로 아래 각주**(같은 표)에 연결한다.
+- v0.1 한계
+  - 표 칸이 쪽 경계에서 잘리면 값 일부가 다음 행으로 넘어갈 수 있다.
+  - 모델별 값 나열(`• (A) 값 • (B) 값`)은 나누지 않고 `unresolved` + `mentioned_models`로 둔다.
+  - 그림 속 글자는 추출되지 않는다.
 
 ## 3. 검색 로그 (`runs/<run_id>/retrieval.jsonl`, 커밋 안 함)
 

@@ -95,6 +95,17 @@ git restore data/manifest/sources_manifest.json
 
 PDF를 받았다고 질문·답변 프로그램이 완성된 것은 아닙니다. 파싱·검색·답변 화면이 구현되면 실행 방법을 이 README에 추가합니다.
 
+## PDF를 조각으로 나누기 (조각 v0.1)
+
+```powershell
+python scripts/build_chunks.py
+```
+
+- 결과는 `data/processed/chunks.jsonl`입니다. 원문이 들어 있어 Git에는 올라가지 않습니다.
+- 실행 전에 PDF 해시가 팀 기록과 같은지 먼저 확인합니다.
+- 2026-11-20 기준 결과: 잉크젯 1,411개, 레이저 2,565개, 약 20초
+- 조각마다 적용 모델(`applicable_models`)과 그 판단 근거(`models_source`)가 붙습니다. 규칙은 [docs/data_contract.md](docs/data_contract.md) 2절에 있습니다.
+
 ## 평가 실행하기 (평가 도구는 준비됨)
 
 검색·생성 파이프라인이 생기면 아래 순서로 평가합니다. 지금은 실행기를 시험하는 **가짜(데모) 파이프라인**으로만 돌아갑니다.
