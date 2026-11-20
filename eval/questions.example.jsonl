@@ -1,0 +1,2 @@
+{"question_id": "example-001", "question": "(예시) MFC-T930DW에서 ○○ 기능을 쓸 수 있나요?", "type": "model_diff", "target_models": ["MFC-T930DW"], "expected_answer_points": ["(예시) 지원 여부와 조건"], "gold_evidence": [{"document_id": "inkjet_ko", "page_pdf": 0}], "origin": "extended", "derived_from": null}
+{"question_id": "example-002", "question": "(예시) DCP-T530DW에서 자료에 없는 ○○를 할 수 있나요?", "type": "no_evidence", "target_models": ["DCP-T530DW"], "expected_answer_points": [], "gold_evidence": [], "origin": "extended", "derived_from": null}

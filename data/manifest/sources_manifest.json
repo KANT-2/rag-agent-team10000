@@ -1,0 +1,53 @@
+{
+  "documents": {
+    "inkjet_ko": {
+      "document_id": "inkjet_ko",
+      "source_url": "https://support.brother.com/g/s/id/htmldoc/mfc/cv_dcpt830dw/kor/PDF/PDF.pdf",
+      "sha256": "8887de50224f50958ce4652873feb1761904176854e3f70517e6710a9d401287",
+      "size_bytes": 8739442,
+      "pages": 466,
+      "expected_pages": 466,
+      "collected_at": "2026-11-20T09:58:56+09:00",
+      "server": {
+        "http_status": 200,
+        "content_type": "application/pdf",
+        "content_length": 8739442,
+        "last_modified": "Wed, 11 Dec 2024 21:20:24 GMT",
+        "etag": "\"09cb97d124cdb1:0\""
+      },
+      "target_models": [
+        "DCP-T530DW",
+        "DCP-T730DW",
+        "DCP-T830DW",
+        "DCP-T835DW",
+        "MFC-T930DW"
+      ],
+      "warnings": []
+    },
+    "laser_ko": {
+      "document_id": "laser_ko",
+      "source_url": "https://support.brother.com/g/s/id/htmldoc/mfc/cv_dcpl2508dw/kor/PDF/PDF.pdf",
+      "sha256": "b53fe97856ebb4cf5c7c1a1f0c21893452bd70337363a4e16e4f5b64e0992280",
+      "size_bytes": 6680155,
+      "pages": 633,
+      "expected_pages": 633,
+      "collected_at": "2026-11-20T09:58:57+09:00",
+      "server": {
+        "http_status": 200,
+        "content_type": "application/pdf",
+        "content_length": 6680155,
+        "last_modified": "Thu, 26 Oct 2023 21:28:07 GMT",
+        "etag": "\"80cd804f538da1:0\""
+      },
+      "target_models": [
+        "HL-L2464DW",
+        "DCP-L2605DW",
+        "DCP-L2640DW",
+        "MFC-L2805DW",
+        "MFC-L2885DW"
+      ],
+      "warnings": []
+    }
+  },
+  "updated_at": "2026-11-20T09:59:45+09:00"
+}

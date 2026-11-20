@@ -1,0 +1,22 @@
+# 공식 자료 목록. 원문 파일은 data/raw/ 에만 저장하고 커밋하지 않는다.
+# 해시·크기·수집 일시는 scripts/fetch_sources.py 가 data/manifest/sources_manifest.json 에 기록한다.
+
+documents:
+  - document_id: inkjet_ko
+    document_type: user_manual_pdf
+    title: "Brother 잉크젯 복합기 온라인 사용자 가이드 (한국어 공통 PDF)"   # 표지 제목 확인 후 수정
+    source_url: https://support.brother.com/g/s/id/htmldoc/mfc/cv_dcpt830dw/kor/PDF/PDF.pdf
+    local_path: data/raw/inkjet_ko.pdf
+    expected_pages: 466          # 발제문 기준, 수집 후 실제 값과 대조
+    target_models: [DCP-T530DW, DCP-T730DW, DCP-T830DW, DCP-T835DW, MFC-T930DW]
+
+  - document_id: laser_ko
+    document_type: user_manual_pdf
+    title: "Brother 흑백 레이저 온라인 사용자 가이드 (한국어 공통 PDF)"    # 표지 제목 확인 후 수정
+    source_url: https://support.brother.com/g/s/id/htmldoc/mfc/cv_dcpl2508dw/kor/PDF/PDF.pdf
+    local_path: data/raw/laser_ko.pdf
+    expected_pages: 633
+    target_models: [HL-L2464DW, DCP-L2605DW, DCP-L2640DW, MFC-L2805DW, MFC-L2885DW]
+
+# 표지에 있어도 위 목록에 없는 모델은 색인·응답 대상에서 제외한다 (발제문 요구).
+# 질문 속 모델명 표기 변형(예: "T830", "dcp t830dw")은 src/brag 에서 정규화 규칙으로 처리할 예정.

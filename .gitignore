@@ -1,0 +1,36 @@
+# --- 비밀 정보 ---
+.env
+.env.*
+!.env.example
+
+# --- 재배포 불가 자료: 원문·정제 결과·색인 ---
+data/raw/
+data/processed/
+indexes/
+*.pdf
+
+# --- 비공개 평가 자료, 원문이 담긴 실행 로그 ---
+eval/private/
+runs/
+cache/
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ipynb_checkpoints/
+
+# --- 모델 가중치·HF 캐시 ---
+models/
+.cache/
+*.safetensors
+*.bin
+*.pt
+
+# --- OS·에디터 ---
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
