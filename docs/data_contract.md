@@ -1,7 +1,8 @@
-# 데이터 규약 (초안 v0.3)
+# 데이터 규약 (초안 v0.4)
 
 - v0.2 (2026-11-20, Claude): `관련 모델:` 줄이 없는 절을 전 모델 적용으로 단정하지 않는다. `unresolved`(미확인) 값을 추가했다(근거: 0절 실측, `docs/TEAM_TASK_GUIDE.md` 검증 기록).
 - v0.3 (2026-11-20, Claude): 조각 v0.1(`src/brag/ingest.py`) 구현에 맞춰 2절을 실제 출력 형식으로 고쳤다. `models_source` 값에 `model_group`, `table_cell_models`를 추가했다. 필드 `page_pdf_end`, `section_title`, `mentioned_models`, `excluded_reason`, `cells`를 추가했다.
+- v0.4 (2026-11-20, Codex · 안중섭 요청): 청커 v0.3의 `subsection_scope`를 추가했다. 소제목 직후의 기능 지원 안내가 소절의 본문과 표 행에 적용된다.
 
 데이터·검색·생성·평가 담당이 서로 기다리지 않고 동시에 작업할 수 있도록 형식을 먼저 정한다.
 PDF를 실제로 열어본 뒤 데이터 담당이 수정한다. 바꿀 때는 버전을 올리고 PR에 이유를 적는다.
@@ -58,7 +59,7 @@ PDF를 실제로 열어본 뒤 데이터 담당이 수정한다. 바꿀 때는 �
   "section_path": ["부록", "사양"], "section_title": "사양", "subsection": "프린터 사양 (v0.2부터, 절 안 소제목)",
   "chunk_type": "text | table_row",
   "applicable_models": ["DCP-L2605DW", "DCP-L2640DW", "MFC-L2805DW", "MFC-L2885DW"],
-  "models_source": "model_group | section_related_models | table_cell_models | unresolved | document_default",
+  "models_source": "model_group | section_related_models | table_cell_models | subsection_scope | unresolved | document_default",
   "mentioned_models": ["조각 본문에 나온 대상 모델"],
   "excluded_reason": "out_of_scope_models_only (대상 모델이 하나도 없을 때만)",
   "text": "절 제목 [모델 그룹]\n본문 또는 '머리글: 값 | 머리글: 값' (표 행) + 각주",
@@ -71,13 +72,15 @@ PDF를 실제로 열어본 뒤 데이터 담당이 수정한다. 바꿀 때는 �
 
 | models_source | 언제 | applicable_models |
 | --- | --- | --- |
-| `table_cell_models` | 표 행에 `(A/B/C)` 모델 목록이 정확히 하나 있음 (사양표의 LAN·ADF·에뮬레이션 행 등) | 그 목록 ∩ 대상 모델 |
+| `table_cell_models` | 표 행에 `(A/B/C)` 모델 목록이 정확히 하나 있음 (사양표의 LAN·ADF·에뮬레이션 행 등) | 그 목록 ∩ 상위 적용 모델 ∩ 대상 모델 |
+| `subsection_scope` | 소제목 직후의 첫 본문에 명시적인 기능 지원 모델 목록이 있음 (잉크젯 PDF 460쪽 팩스 및 461쪽 USB 플래시 드라이브 사양) | 그 목록 ∩ 상위 적용 모델 ∩ 대상 모델 |
 | `model_group` | 절 안의 모델 목록 소제목 아래 (오류 표, 드럼 재설정 등) | 그룹 ∩ 대상 모델 |
 | `section_related_models` | 절에 `관련 모델:` 줄이 있음 (두 줄 이어짐 처리) | 관련 모델 ∩ 대상 모델 |
 | `unresolved` | 표시는 없는데 본문에 모델명·"○○ 모델만 해당"이 있음 | 문서의 대상 모델 전체 (단정 아님) |
 | `document_default` | 표시도 언급도 없음 | 문서의 대상 모델 전체 |
 
 - `applicable_models`는 **대상 10개 모델만** 담는다. 교집합이 비면 `[]` + `excluded_reason`이다. 이런 조각은 "이 모델에는 없는 기능" 질문의 근거라서 지우지 않는다.
+- `subsection_scope`는 다음 절, 소제목 또는 모델 그룹에서 초기화한다. 본문 중간의 모델 언급은 기존 규칙으로 처리한다.
 - **검색·답변 담당 주의**: "X 모델에서 ○○ 되나요?" 질문은 **X가 빠진 조각이 '안 된다'의 근거**다.
   - 예: ADF 절의 관련 모델에 DCP-T530DW가 없다.
   - 모델 필터로 엄격히 거르면 이 근거가 사라진다. 모델 일치는 가산점으로 쓰고, 생성 단계에 `applicable_models`를 함께 보여 준다.

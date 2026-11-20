@@ -12,6 +12,8 @@ Brother 매뉴얼 PDF 구조 (2026-11-20 실측, docs/data_contract.md 0절)
 - 표지·목차(첫 `Home >` 쪽 이전)는 건너뛴다.
 
 적용 모델(applicable_models) 규칙 — 대상 10개 모델만 남긴다
+0. 소제목 직후 기능 안내문에 모델이 명시되면 그 소절을 해당 모델로 제한한다.
+   표 행의 모델 목록은 이 범위를 더 좁힐 수 있다.
 1. 모델 그룹 소제목 아래        → 그룹 모델 ∩ 대상           (models_source=model_group)
 2. 절에 `관련 모델:` 이 있음     → 관련 모델 ∩ 대상            (section_related_models)
    교집합이 비면 applicable_models=[] + excluded_reason=out_of_scope_models_only (버리지 않음)
@@ -42,6 +44,10 @@ FOOTER_Y = 790
 MODEL_RE = r"(?:DCP|MFC|HL)-[A-Z]\d{3,4}[A-Z]*"
 MODEL_LIST_RE = re.compile(rf"^\(?(?:{MODEL_RE}/?)+\)?$")
 MODEL_FIND_RE = re.compile(MODEL_RE)
+SUBSECTION_SCOPE_RE = re.compile(
+    rf"^이 기능은\s+(?P<models>{MODEL_RE}(?:\s*/\s*{MODEL_RE})*)\s*"
+    r"(?:모델\s*)?(?:에서만|에서|에만|에)\s*사용할\s*수\s*있습니다(?:\.|$)"
+)
 QUALIFIER_RE = re.compile(r"모델(?:만|에만)\s*해당|모델의 경우|특정 모델")
 RELATED_INFO_RE = re.compile(r"uu\s*관련 정보:[^\n|]*")
 BULLET = "•"
@@ -342,13 +348,19 @@ def read_sections(pdf_path: Path) -> tuple[list[Section], dict]:
 # ---------------------------------------------------------------- 조각 만들기
 
 def assign_models(section: Section, group: list[str] | None, text: str, targets: list[str],
-                  cell_models: list[str] | None = None) -> dict:
+                  cell_models: list[str] | None = None, subsection_models: list[str] | None = None) -> dict:
     tset = set(targets)
     mentioned = [m for m in dict.fromkeys(parse_model_list(text)) if m in tset]
-    if cell_models:  # 표 행 값이 "(A/B/C) 값" — 그 행은 해당 모델 전용
-        base = set(group or section.related_models or targets)
-        app = [m for m in cell_models if m in tset and m in base]
-        out = {"applicable_models": app, "models_source": "table_cell_models", "mentioned_models": mentioned}
+    explicit_models = cell_models or subsection_models
+    if explicit_models:
+        base = tset.intersection(group or section.related_models or targets)
+        if subsection_models is not None:
+            base.intersection_update(subsection_models)
+            if section.related_models is not None:
+                base.intersection_update(section.related_models)
+        app = [m for m in explicit_models if m in base]
+        source = "table_cell_models" if cell_models else "subsection_scope"
+        out = {"applicable_models": app, "models_source": source, "mentioned_models": mentioned}
         if not app:
             out["excluded_reason"] = "out_of_scope_models_only"
         return out
@@ -384,7 +396,7 @@ def build_chunks(doc: dict, manifest_entry: dict | None = None, max_chars: int =
     seq: dict[int, int] = {}
 
     def emit(section: Section, kind: str, pages: list[int], text: str, group: list[str] | None, extra: dict | None = None,
-             cell_models: list[str] | None = None, sub: str = ""):
+             cell_models: list[str] | None = None, sub: str = "", subsection_models: list[str] | None = None):
         start, end = min(pages), max(pages)
         seq[start] = seq.get(start, 0) + 1
         head = (section.title + (f" > {sub}" if sub else "")
@@ -397,7 +409,7 @@ def build_chunks(doc: dict, manifest_entry: dict | None = None, max_chars: int =
             "section_title": section.title,
             "subsection": sub,
             "chunk_type": kind,
-            **assign_models(section, group, text, targets, cell_models),
+            **assign_models(section, group, text, targets, cell_models, subsection_models),
             "text": f"{head}\n{text}",
         }
         if extra:
@@ -407,24 +419,31 @@ def build_chunks(doc: dict, manifest_entry: dict | None = None, max_chars: int =
     for sec in sections:
         group: list[str] | None = None
         sub = ""
+        subsection_models: list[str] | None = None
         buf: list[str] = []
         buf_pages: list[int] = []
 
         def flush():
             nonlocal buf, buf_pages
             if buf:
-                emit(sec, "text", buf_pages, "\n".join(buf), group, sub=sub)
+                emit(sec, "text", buf_pages, "\n".join(buf), group, sub=sub, subsection_models=subsection_models)
             buf, buf_pages = [], []
 
-        for it in sec.items:
+        for index, it in enumerate(sec.items):
             if it.kind == "group":
                 flush()
                 group = it.models
+                subsection_models = None
                 continue
             if it.kind == "sub":
                 flush()
                 sub = it.text
+                subsection_models = None
                 continue
+            if it.kind == "text" and index > 0 and sec.items[index - 1].kind == "sub":
+                scope = SUBSECTION_SCOPE_RE.match(it.text)
+                if scope:
+                    subsection_models = parse_model_list(scope["models"])
             if it.kind == "table_row":
                 flush()
                 notes = []
@@ -434,7 +453,7 @@ def build_chunks(doc: dict, manifest_entry: dict | None = None, max_chars: int =
                         notes.append(f"주{m}) {note}")
                 text = it.text + ("\n" + "\n".join(notes) if notes else "")
                 emit(sec, "table_row", [it.page], text, group, {"footnotes": notes, "cells": it.cells},
-                     cell_models=it.cell_models, sub=sub)
+                     cell_models=it.cell_models, sub=sub, subsection_models=subsection_models)
                 continue
             piece = it.text
             if buf and len("\n".join(buf)) + len(piece) > max_chars:
