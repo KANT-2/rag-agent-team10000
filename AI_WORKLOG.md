@@ -241,3 +241,9 @@ Claude와 Codex는 작업 전에 이 파일과 저장소의 현재 상태, 기�
 
 **다음 담당자가 이어서 할 일**
 1. (팀원 전원) `git pull` 후 README의 "처음 시작하기"를 실행하고, `--verify` 결과(`[일치]` 여부)를 이 파일에 남긴다. 이것이 팀원 재실행 증빙의 첫 기록이 된다.
+
+
+### 2026-11-20 — Codex
+
+- GitHub `main`에서 기존 폴더와 README를 확인했습니다. `src/brag/README.md`와 `reports/README.md`를 추가하고 루트 README의 폴더 표를 갱신했습니다.
+- GitHub에서 두 디렉터리와 README 링크가 표시되는 것을 확인했습니다. Python 기능 구현과 테스트는 이후 작업입니다.
