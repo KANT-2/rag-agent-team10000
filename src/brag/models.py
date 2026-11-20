@@ -104,6 +104,29 @@ def detect_models(text: str) -> dict[str, list[str]]:
     }
 
 
+_PARTICLE = re.compile(r"^(에서는|에서도|에서|에는|에도|에|의|은|는|이|가|로|으로|와|과|을|를|도)(?=\s|$|[?!.,])")
+
+
+def strip_models(text: str) -> str:
+    """질문에서 모델명(전체·줄인 표기)과 바로 뒤 조사를 지운다 — 쿼리 리라이트용.
+
+    "HL-L2464DW에 유선 LAN 있나요?" → "유선 LAN 있나요?"
+    모델명은 검색어에서만 빼고, 문서 제한·생성에는 detect_models() 결과를 그대로 쓴다.
+    """
+    spans = [m.span() for m in _FULL.finditer(text or "")]
+    for m in _SHORT.finditer(text or ""):
+        if not any(s <= m.start() < e for s, e in spans) and canonical(None, m[1], m[2], m[3] or None):
+            spans.append(m.span())
+    out, pos = [], 0
+    for s, e in sorted(spans):
+        out.append(text[pos:s])
+        rest = text[e:]
+        p = _PARTICLE.match(rest)
+        pos = e + (p.end() if p else 0)
+    out.append(text[pos:])
+    return re.sub(r"\s+", " ", "".join(out)).strip()
+
+
 def document_for(model: str) -> str | None:
     """모델이 들어 있는 PDF의 document_id (대상·범위 밖 모두)."""
     cat = catalog()

@@ -122,6 +122,13 @@ class VectorAndRerank(unittest.TestCase):
         self.assertEqual([c["rank_before"] for c in out], [2, 1])
         self.assertEqual(rr.rerank("x", [], by_id), [])
 
+    def test_reranker_passage_models_prefix(self):
+        by_id = {c["chunk_id"]: c for c in self.chunks}
+        seen = []
+        rr = Reranker(lambda pairs: seen.extend(pairs) or [0.0] * len(pairs))
+        rr.rerank("q", [{"chunk_id": "inkjet_ko:p0001:001", "rank": 1, "score": 1}], by_id, passage_models=True)
+        self.assertTrue(seen[0][1].startswith("[적용 모델: DCP-T830DW]"))
+
     def test_hybrid_rrf_of_bm25_and_vector(self):
         bm = BM25Retriever(self.chunks).search("다용도 용지함")
         vec = VectorRetriever(self.chunks, fake_encode).search("다용도 용지함")
@@ -157,6 +164,21 @@ class AnswerEntry(unittest.TestCase):
             self.assertEqual(r["documents"], ["inkjet_ko"])
         else:
             self.assertEqual(a["status"], "retrieval_error")
+
+    @unittest.skipUnless(CHUNKS.exists(), "chunks.jsonl 없음")
+    def test_query_rewrite_logged_and_models_kept(self):
+        import brag.answer as A
+        old = dict(A.CONFIG["query_rewrite"])
+        A.CONFIG["query_rewrite"]["strip_models"] = True
+        try:
+            a, r = run_one(answer, {"question_id": "x", "question": "HL-L2464DW에 유선 LAN 있나요?"}, timeout_s=30)
+        finally:
+            A.CONFIG["query_rewrite"] = old
+        self.assertEqual(a["status"], "answered")
+        self.assertEqual(r["query_rewrite"]["rewritten"], "유선 LAN 있나요?")
+        self.assertEqual(r["query_rewrite"]["models_kept_for_routing_and_generation"], ["HL-L2464DW"])
+        self.assertEqual(r["documents"], ["laser_ko"])           # 제품 코드는 문서 제한에 그대로 쓰임
+        self.assertIn("bm25_rw", r["candidates"])
 
 
 if __name__ == "__main__":

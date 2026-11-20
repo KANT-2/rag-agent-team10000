@@ -49,6 +49,14 @@ class DetectModels(unittest.TestCase):
         self.assertEqual(self.t("모델명 없이 묻는 질문"), [])
         self.assertEqual(self.t(""), [])
 
+    def test_strip_models_for_query_rewrite(self):
+        from brag.models import strip_models
+        self.assertEqual(strip_models("HL-L2464DW에 유선 LAN 있나요?"), "유선 LAN 있나요?")
+        self.assertEqual(strip_models("T830에서 ADF 되나요"), "ADF 되나요")
+        self.assertEqual(strip_models("HL-L2464DW와 MFC-L2885DW의 인쇄 속도 비교"), "인쇄 속도 비교")
+        self.assertEqual(strip_models("BTD100BK 잉크 가격"), "BTD100BK 잉크 가격")   # 모델명이 아니면 그대로
+        self.assertEqual(strip_models("모델명 없는 질문"), "모델명 없는 질문")
+
     def test_documents(self):
         self.assertEqual(document_for("DCP-T530DW"), "inkjet_ko")
         self.assertEqual(document_for("MFC-L2920DW"), "laser_ko")  # 범위 밖도 문서는 알려줌
