@@ -14,13 +14,19 @@ git clone https://github.com/KANT-2/rag-agent-team10000.git
 cd rag-agent-team10000
 py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
 python scripts/fetch_sources.py
+python scripts/fetch_sources.py --verify
 ```
 
-마지막 명령은 공식 PDF 2개를 `data/raw/` 폴더에 받는다. 이 폴더는 GitHub에 올라가지 않는다.
-화면에 나온 sha256 값이 `data/manifest/sources_manifest.json`의 값과 같으면 모두 같은 파일을 쓰는 것이다.
+`python scripts/fetch_sources.py`는 공식 PDF 2개를 `data/raw/` 폴더에 받는다. 이 폴더는 GitHub에 올라가지 않는다.
 
+`--verify`는 내 PDF를 팀 기록(`data/manifest/sources_manifest.json`)과 비교만 하고, 기록은 고치지 않는다.
+- 두 문서 모두 `결과: [일치]`가 나오면 모두 같은 파일을 쓰는 것이다.
+- `[불일치]`가 나오면 README의 "내 PDF가 팀과 같은 파일인지 확인하기"를 따른다.
+- `--update-manifest`는 팀 기록을 덮어쓰므로 데이터 담당만, 팀과 확인한 뒤 쓴다.
+
+팀 기준값은 다음과 같다.
 - 잉크젯: `8887de50…1287`, 466쪽
 - 레이저: `b53fe978…2280`, 633쪽
 
@@ -113,7 +119,7 @@ PDF 표지에는 이 밖의 모델도 적혀 있다. 잉크젯은 4개, 레이�
 
 **목표** PDF에서 검색 가능한 조각을 만들고, 조각마다 모델·페이지·출처를 연결한다.
 
-1. 0절 명령으로 PDF를 받고 쪽수(466/633)와 sha256이 manifest와 같은지 확인한다.
+1. 0절 명령으로 PDF를 받고 `--verify`에서 두 문서 모두 `[일치]`가 나오는지 확인한다. 이 결과로 쪽수(466/633)와 sha256이 manifest와 같은지 알 수 있다.
 2. 아래 유형을 각각 표본으로 고른다. PyMuPDF로 해당 쪽 텍스트를 뽑아 PDF 화면과 나란히 비교한다.
    - 일반 문단, 설정 절차, 모델별 표, 각주, 페이지를 넘기는 표
    - `관련 모델:` 줄이 있는 절과 없는 절
