@@ -25,7 +25,7 @@
 | --- | --- | --- | --- | --- |
 | 1 | 공식 PDF 2종 수집, URL·해시·버전·수집 일시 | 데이터 10 | ✅ 2026-11-20 (쪽수 466/633 일치) | `data/manifest/sources_manifest.json` |
 | 2 | 10개 모델 적용 범위 구분, 범위 밖 모델 제외 | 데이터 10 | ✅ (사람 표본 대조 남음) | 청크별 `applicable_models`·`models_source`, 정답 쪽 64/64 포함 |
-| 3 | 파싱·청킹, 표·각주·페이지 경계 점검 | 데이터 10 | 🟨 v0.2 구현, 한계 기록 | `src/brag/ingest.py`, `tests/test_ingest.py`. **안중섭 원문 대조 표본 20개 필요** |
+| 3 | 파싱·청킹, 표·각주·페이지 경계 점검 | 데이터 10 | 🟨 데이터 브랜치에서 v0.3 및 표본 20건 검증 | [원문 대조표](ingest_sample_check.md), `src/brag/ingest.py`, `tests/test_ingest.py`. 병합 셀과 각주 연결 사례의 추가 검토가 남았다. |
 | 4 | 필수 메타데이터 (document_id, chunk_id, applicable_models, document_type, source_url, title, page/section, version, collected_at) | 데이터 10 | ✅ | `data_contract.md` 2절, 테스트로 필드 존재 확인 |
 | 5 | A. Vector Baseline: 후보 수·순위·점수·chunk_id 기록 | RAG 20 | ✅ | `BRAG_RETRIEVER=vector`, 검색 로그 |
 | 6 | B. BM25 + Vector Hybrid, 결합 방식(RRF 등)·중복 제거·설정 기록 | RAG 20 | ✅ | RRF k=60, `configs/retrieval.yaml` |

@@ -40,6 +40,7 @@ Claude와 Codex는 작업 전에 이 파일과 저장소의 현재 상태, 기�
 - 자료: 공식 PDF 2종 수집 완료, 해시는 `data/manifest/sources_manifest.json`. PDF 원문은 각자 `python scripts/fetch_sources.py`로 받는다(저장소에 없음). 구조 조사 결과는 `docs/data_contract.md` 0절.
 - 팀 합의: 아직 없음. 임시 담당(안중섭 데이터, 양성용 검색, 장충만 생성·화면, 조영우 평가)과 담당별 작업은 `docs/TEAM_TASK_GUIDE.md`(검증본, 팀 합의 전).
 - 데이터 규약: `docs/data_contract.md` v0.2 — `관련 모델:` 줄이 없어도 전 모델 적용으로 단정하지 않고 `unresolved`(미확인)를 둔다.
+- 데이터 작업 브랜치 `feat/data-model-scope`에서 청커 v0.3과 데이터 규약 v0.4를 검증했다. [원문 대조표](docs/ingest_sample_check.md)에 팀 PDF 2종의 청크 20건과 팩스·USB 소절의 모델 범위 수정을 기록했다.
 - **팀원 시작점: `docs/START_HERE.md`** — 현재 상태, 공통 설치, 사람별 할 일과 복사해서 쓰는 Claude 요청문(2026-11-20 오후 작성).
 - 커밋 상태: PR #1~#4를 2026-11-20 오후 `main`에 순서대로 병합했다(병합 커밋 `73f4dcf`, `0c1de51`, `b2ad363`, `a8b34fc`). **리뷰 없이 조영우 결정으로 병합**했으므로, 협업 점수용 팀원별 PR·리뷰는 아직 0건이다. 다음 작업부터는 각자 브랜치 + PR + 다른 사람 PR 리뷰.
 - 열린 PR: **#5 `fix/compare-runs-question-ids`** — 비교 도구가 실제 실행 문항(question_ids)까지 대조. Codex 지적 반영, 리뷰 대기(양성용).
@@ -848,6 +849,16 @@ Claude와 Codex는 작업 전에 이 파일과 저장소의 현재 상태, 기�
 1. B와 C를 같은 문항 ID·순서, 생성 모델, 프롬프트로 실행한다. 답변 정확도 → 근거 정확도 → 전체 P95 순으로 기본 구성을 판단한다. 공식 개발 문항이 확보되면 같은 절차로 검증한다.
 2. 판정 기준을 먼저 정한다. 동일 모델의 동일 사실을 뒷받침하는 페이지라면 유효 근거로 인정하고, 모든 방식의 상위 결과를 모아 같은 기준으로 판정한다. 기존 시험 점수는 별도 기록으로 보존한다.
 3. 검색 방식 비교를 마친 뒤 동일 근거·동일 프롬프트로 허용된 생성 모델 2종을 비교한다. 팀원 재실행 결과와 PR 리뷰를 이 파일에 남긴다.
+
+### 2026-11-20 — Codex (안중섭 요청) · PDF 청크 원문 대조와 모델 범위 보강
+
+- `feat/data-model-scope`에서 잉크젯·레이저 PDF 청크 각각 10건을 원문과 대조했다. 청크 ID, 쪽 번호, 판정은 [원문 대조표](docs/ingest_sample_check.md)에 기록했다.
+- `src/brag/ingest.py`와 `configs/ingest.yaml`에 청커 v0.3을 반영했다. 소제목 바로 아래에 기능 지원 모델이 명시되면 해당 소절의 본문과 표 행에 범위를 적용한다. 잉크젯 PDF 460·461쪽의 팩스·USB 사양에서 과제 대상 모델은 MFC-T930DW다. `docs/data_contract.md`에 새 판정 출처를 기록하고, `tests/test_ingest.py`에서 모델 교집합과 다음 소제목 경계를 검증했다.
+- 안중섭 PC에서 재실행했다. Windows의 가상환경 실행기가 차단돼 Python 3.12.15 인터프리터와 프로젝트 전용 의존성 경로를 사용했다. PyMuPDF 2.1로 파싱할 때 이 PC에서 시간이 오래 걸려, 전후 실험에는 동일한 PyMuPDF 1.26.7을 사용했다. PC는 Intel Core Ultra 9 275HX, RTX 5060 Laptop 8GB, RAM 31GB다.
+- `scripts/fetch_sources.py --verify`에서 공식 PDF 2종의 SHA-256·크기·쪽수가 팀 manifest와 일치했다. 기준 `4961769`와 작업 브랜치에서 `scripts/build_chunks.py`로 각각 4,068개를 생성했다. 모든 청크의 ID·본문·순서가 동일했고, 26개에서 적용 모델과 판정 출처를 바로잡았다. `python -m unittest discover -s tests` 74개 통과.
+- BM25와 쿼리 리라이트를 고정하고 `scripts/run_eval.py --questions eval/extended_questions.jsonl --pipeline brag.answer:answer`와 `score_run.py`를 두 버전에 실행했다. 연습용 50문항 중 정답형 Hit@5는 39/45(86.7%)로 동일했고, 50문항 모두 상위 5개 청크 ID와 순서가 같았다. 생성 채점과 시험용 문항은 이 비교에 사용하지 않았다.
+- 팀 기본 Hybrid + 재정렬을 RTX 5060 Laptop GPU와 PyTorch 2.11.0+cu128에서 같은 50문항으로 각각 실행했다. Hit@5는 전후 42/45(93.3%)였다. 50문항 모두 최종 상위 5개 청크 ID와 순서가 같았다. 상세 조건과 실행 ID는 원문 대조표에 적었다.
+- 다음 검토 항목은 표 안의 위 첨자 각주 연결과 병합 셀의 인접 행 값 혼입이다. 중섭님이 잉크젯 PDF 460·461쪽 대표 사례를 확인한 뒤 검색 담당에게 데이터 규약 변경을 리뷰 요청할 수 있다.
 
 ### 2026-11-20 — Claude (조영우 요청: Codex 검토 기록을 저장소에 반영)
 
