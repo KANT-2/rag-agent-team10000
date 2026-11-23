@@ -3,12 +3,19 @@
 generation:
   model: gpt-6-luna
   reasoning_effort: low
-  max_output_tokens: 1200
+  # 추론 토큰을 포함한 한도. 잘린 응답(incomplete)은 500 이 되고, 규칙상 다시 물을 수 없으므로(재시도는 네트워크·5xx 1회뿐)
+  # 1200 → 2000 으로 여유를 둔다(2026-11-23 제안). 한도는 상한일 뿐이라 평소 답변의 비용·지연은 같다.
+  max_output_tokens: 2000
   # 생성 호출 1회의 시간 제한(초). 팀 실측 응답 시간은 최대 약 4.6초(공개 DEV·확장 60문항)라서
   # 25초면 정상 응답을 끊지 않고, 멈춘 호출 뒤에도 1회 재시도할 시간이 남는다(45초면 재시도 불가).
   timeout_s: 25
   # 요청 마감까지 이보다 적게 남았으면 생성 호출을 시작하지 않는다(비용만 들고 응답은 504가 된다).
   min_start_s: 2
+  # 인용 보강(src/brag/response_guard.py, 2026-11-23 제안). 모델이 고른 인용은 그대로 두고 근거 1개만 덧붙일 수 있다.
+  #   unsupported: 인용한 근거가 답변의 수치·영문·드문 낱말을 하나도 담고 있지 않을 때만 가장 잘 뒷받침하는 근거를 덧붙인다.
+  #   stronger: 인용한 근거보다 더 잘 뒷받침하는 근거가 있으면 덧붙인다(오프라인 모의에서 정답 쪽이 아닌 쪽도 6/89 덧붙음).
+  #   off: 덧붙이지 않는다. Evidence 채점이 '오인용은 0'이므로 기본은 가장 보수적인 unsupported.
+  citation_augment: unsupported
 embedding:
   model: text-embedding-3-small
   batch_size: 128

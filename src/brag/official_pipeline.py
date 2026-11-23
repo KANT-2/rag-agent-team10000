@@ -21,6 +21,7 @@ import yaml
 from .context_builder import PageIndex, build_page_contexts, diversify_pages, page_hits, page_of
 from .models import detect_models, documents_for, strip_models
 from .openai_models import OpenAIEmbedder, OpenAIResponseGenerator
+from .response_guard import DEFAULT_NO_EVIDENCE, dedupe_citations, finalize
 from .retrieval import BM25Retriever, VectorRetriever, load_chunks, rrf_fuse
 from .textproc import hangul_words, query_tokens, tokenize
 from .tracing import GenerationError, RetrievalError, RetryableError, Trace
@@ -38,6 +39,7 @@ OFFICIAL_DOCUMENT_IDS = {
     "inkjet_ko": "MAN-INKJET-CVT830",
     "laser_ko": "MAN-LASER-CVL2508",
 }
+OUT_OF_SCOPE_MESSAGE = "요청한 제품은 이번 평가 대상 10개 모델에 포함되지 않습니다."
 
 # 처음 만드는 객체(청크·색인·API 클라이언트)는 잠금 안에서 한 번만 만든다.
 # functools.lru_cache 는 동시에 들어온 첫 호출들을 막지 않아서, 워밍업 없이 첫 요청이 몰리면
@@ -409,6 +411,14 @@ def _generate(text: str, contexts: list[dict], models: list[str], trace: Trace) 
     return _generator().generate(text, contexts, models, trace, timeout=min(float(gen_cfg["timeout_s"]), left))
 
 
+def _abstain_text(generated: dict, default: str) -> str:
+    """근거 없이 부른 생성 결과의 문장은 모델이 no_evidence 로 답했을 때만 쓴다.
+    'answered'면 모델 자체 지식으로 쓴 답일 수 있으므로 기본 안내 문구를 쓴다(abstained=true 와 문장이 어긋나지 않게)."""
+    if generated.get("status") == "no_evidence" and (generated.get("answer") or "").strip():
+        return generated["answer"].strip()
+    return default
+
+
 def answer(question: dict, trace: Trace) -> dict:
     """trace.deadline 이 있으면(공식 서버) 그 마감 안에서만 외부 호출을 한다. 없으면(평가 실행기) 예전과 같다."""
     text = question["question"]
@@ -419,7 +429,7 @@ def answer(question: dict, trace: Trace) -> dict:
         generated = _generate(text, [], [], trace)
         return {
             "status": "no_evidence",
-            "answer": generated["answer"] or "요청한 제품은 이번 평가 대상 10개 모델에 포함되지 않습니다.",
+            "answer": _abstain_text(generated, OUT_OF_SCOPE_MESSAGE),
             "citations": [],
             "meta": {"generator_model": generated["served_model"]},
         }
@@ -429,7 +439,7 @@ def answer(question: dict, trace: Trace) -> dict:
         generated = _generate(text, [], found["targets"], trace)
         return {
             "status": "no_evidence",
-            "answer": generated["answer"] or "제공된 설명서에서 해당 정보를 확인할 수 없습니다.",
+            "answer": _abstain_text(generated, DEFAULT_NO_EVIDENCE),
             "citations": [],
             "meta": {"generator_model": generated["served_model"]},
         }
@@ -440,10 +450,14 @@ def answer(question: dict, trace: Trace) -> dict:
         trace.retrieval["final_context_ids"] = [c["chunk_id"] for c in contexts]
         trace.retrieval["context_chunk_ids"] = [c.get("context_chunk_ids", [c["chunk_id"]]) for c in contexts]
     generated = _generate(text, contexts, found["targets"], trace)
-    citations = [_citation(contexts[index - 1]) for index in generated["used_evidence"]]
+    # 거부에는 인용을 붙이지 않고, 인용 없는 답에는 답변 글을 가장 잘 뒷받침하는 근거를, 인용이 답변과 전혀 겹치지
+    # 않으면 뒷받침하는 근거 1개를 덧붙인다(src/brag/response_guard.py). LLM 을 다시 부르지 않는다.
+    result = finalize(generated, contexts, text, _bm25().idf,
+                      augment=CONFIG["generation"].get("citation_augment", "unsupported"))
+    citations = dedupe_citations([_citation(contexts[index - 1]) for index in result.used])
     return {
-        "status": generated["status"],
-        "answer": generated["answer"],
+        "status": result.status,
+        "answer": result.answer,
         "citations": citations,
-        "meta": {"generator_model": generated["served_model"]},
+        "meta": {"generator_model": generated["served_model"], "guard": result.reason},
     }

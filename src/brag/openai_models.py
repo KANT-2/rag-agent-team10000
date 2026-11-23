@@ -118,8 +118,12 @@ class OpenAIResponseGenerator:
         served_model = getattr(response, "model", self.model)
         trace.add_call(served_model, input_tokens, output_tokens, purpose="generation", measured=True)
 
-        if getattr(response, "status", "completed") != "completed":
-            raise GenerationError(f"OpenAI 응답이 완료되지 않았습니다: {getattr(response, 'status', None)}")
+        # 잘린 응답(incomplete)을 다시 묻지 않는다: 규칙상 재시도는 네트워크·5xx 1회뿐이다. 대신 한도(max_output_tokens,
+        # 추론 토큰 포함)를 configs/official.yaml 에서 넉넉히 둔다. 잘린 이유는 로그용으로 오류 문장에 남긴다.
+        status = getattr(response, "status", "completed")
+        if status != "completed":
+            reason = getattr(getattr(response, "incomplete_details", None), "reason", None)
+            raise GenerationError(f"OpenAI 응답이 완료되지 않았습니다: {status} ({reason})")
         output_text = getattr(response, "output_text", "")
         if not output_text:
             raise GenerationError("OpenAI 응답에 출력 텍스트가 없습니다(거절 또는 불완전 응답 가능)")

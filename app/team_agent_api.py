@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import sys
 import time
 from contextlib import asynccontextmanager
@@ -44,6 +45,15 @@ MIN_RETRY_BUDGET_S = float(CONFIG["server"].get("min_retry_budget_s", 10))
 # 선택: BRAG_REQUIRE_OFFICIAL_INDEX=1 이면 저장된 공식 벡터 색인이 없을 때 새로 만들지 않고 서버 시작을 멈춘다.
 # 기본(설정 안 함)은 예전과 같다: 색인이 없거나 청크와 맞지 않으면 시작할 때 새로 만든다(약 42초, 유료 임베딩).
 REQUIRE_INDEX_ON_START = os.environ.get("BRAG_REQUIRE_OFFICIAL_INDEX") in {"1", "true", "True"}
+# 응답의 model 이 날짜 붙은 스냅샷 이름(gpt-6-luna-2026-11-01 등)으로 와도 같은 공식 모델로 본다.
+_SNAPSHOT_RE = re.compile(r"^-\d{4}-\d{2}-\d{2}$|^-\d{8}$")
+
+
+def _is_official_model(served: str) -> bool:
+    served = served or ""
+    return served == GENERATION_MODEL or (
+        served.startswith(GENERATION_MODEL) and bool(_SNAPSHOT_RE.match(served[len(GENERATION_MODEL):]))
+    )
 
 
 class InvokeRequest(BaseModel):
@@ -131,7 +141,7 @@ def _build_response(result: dict, trace: Trace) -> InvokeResponse:
     snapshot = trace.snapshot()
     calls = snapshot["calls"]
 
-    if any(call["model"] != GENERATION_MODEL for call in calls):
+    if any(not _is_official_model(call["model"]) for call in calls):
         raise ValueError("공식 생성 모델이 아닌 호출이 기록되었습니다")
 
     if any(not call["measured"] for call in calls):
@@ -158,16 +168,22 @@ def _build_response(result: dict, trace: Trace) -> InvokeResponse:
         for item in retrieval.get("final_ranking", [])
     ][:20]
 
+    abstained = result.get("status") == "no_evidence"
+    # 거부 응답에는 근거를 붙이지 않는다. 같은 (문서, 쪽) 근거는 한 번만, 최대 5개.
+    evidence, seen = [], set()
+    for item in [] if abstained else result.get("citations", []):
+        key = (item.get("document_id"), item.get("pdf_page"))
+        if key in seen:
+            continue
+        seen.add(key)
+        evidence.append(Evidence.model_validate(item))
     response = InvokeResponse(
         answer=(
             result.get("answer")
             or "제공된 설명서에서 해당 정보를 확인할 수 없습니다."
         ),
-        evidence=[
-            Evidence.model_validate(item)
-            for item in result.get("citations", [])[:5]
-        ],
-        abstained=result.get("status") == "no_evidence",
+        evidence=evidence[:5],
+        abstained=abstained,
         retrieved_chunk_ids=chunk_ids,
         usage=Usage(
             model=GENERATION_MODEL,
