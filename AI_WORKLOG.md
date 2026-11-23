@@ -1402,3 +1402,31 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
 6. 운영 서버에서는 `BRAG_OFFICIAL_RETRIEVAL`을 비운다. 서버 로그에 "BRAG_OFFICIAL_RETRIEVAL 로 검색 설정을 덮어썼습니다" 경고가 보이면 덮어쓴 상태다.
 7. 병합은 리뷰(양성용·장충만) 승인 뒤에 한다. Portal 등록·Preflight·공식 제출은 팀의 명시 승인 없이는 하지 않는다.
 8. 별도 제안(이 PR에 넣지 않음): 브랜치 `proposal/1123-robustness-citation`(이 브랜치 위에 쌓은 커밋들) — 공식 API 시간 제한·네트워크·5xx 1회 재시도·임베딩 실패 시 BM25로 계속, 응답 정리(거부엔 근거 없음, 인용 없는 답엔 뒷받침 근거, 스냅샷 모델명 허용), 공식 프롬프트 보완. 가짜 API·모의 실측만 있다. 설명은 그 브랜치의 `reports/1123_robustness_citation_proposal.md`와 작업 기록. 이 PR(#20)을 먼저 끝내고, 담당자(양성용·장충만) 검토로 받을지 정한다.
+
+### 2026-11-23 (밤) — Claude (안중섭 요청) · 공식 경로 견고성·응답 정리·프롬프트 제안 (브랜치 `proposal/1123-robustness-citation`, 미병합 제안)
+
+**작업 내용과 변경 파일** (자세한 표: [제안 보고서](reports/1123_robustness_citation_proposal.md)). PR #20 브랜치 위에 커밋 5개(코드 3, 문서 2).
+- 시간 제한·재시도: `app/team_agent_api.py`, `src/brag/official_pipeline.py`, `src/brag/openai_models.py`, `src/brag/retrieval.py`, `src/brag/tracing.py`, `configs/official.yaml`. 요청 마감(55초-3초) 안에서만 유료 호출, 생성 25초·질문 임베딩 10초 제한, 네트워크·5xx 1회 재시도(마감까지 10초 이상 남을 때, 사용량 합산), 질문 임베딩 실패 시 BM25로 계속(`vector_error` 기록), 질문 임베딩 LRU, 초기화 잠금, 색인 저장 안전, 선택 `BRAG_REQUIRE_OFFICIAL_INDEX=1`.
+- 응답 정리: `src/brag/response_guard.py`(새 파일). 거부엔 근거 없음, 인용 없는 답엔 뒷받침 근거, 인용이 답과 하나도 안 겹칠 때만 근거 1개 보강, 같은 쪽 근거 중복 제거, 스냅샷 모델명(`gpt-6-luna-YYYY-MM-DD`) 허용, `max_output_tokens` 1200→2000.
+- 공식 프롬프트: 질문 유형별 빠짐없는 답, 인용 빠짐없이, 규칙 번호 중복(5가 두 번) 수정. 내부 경로 프롬프트는 그대로.
+- 테스트(새 파일): `tests/test_official_latency.py`, `tests/test_official_response_robustness.py`, `tests/test_official_answer_guard.py`, `tests/test_response_guard.py`, `tests/test_official_prompt.py`. 문서: `docs/team_agent_api_v2.md`, 보고서.
+- 건드리지 않은 파일: `src/brag/ingest.py`, `configs/ingest.yaml`, `docs/data_contract.md`, `src/brag/generate.py`.
+
+**검증**
+- 실측(키 없음): 전체 테스트 **185개 통과**. `scripts/check_retrieval_offline.py` 지표는 PR #20과 같다(Hit@1 75, Hit@5 88, 근거에 정답 쪽 88). 프롬프트 글자 평균 5,731→6,055자.
+- 실측(가짜 API, FastAPI 앱 전체, 시간 1/50 축척): 정상 200 그대로, 임베딩 30초 지연 34.0→13.9초, 생성 1회 멈춤 500→200, 임베딩 5xx 500→200, 생성 5xx 1회 500→200, 모두 느릴 때 504(스레드 78.5초까지 계속)→500(52.6초, 응답 뒤 유료 호출 없음). 가짜 벡터로 정상 경로 최종 순위 100/100 동일.
+- 실측(가짜 생성기 모의): 인용 없는 답 89문항의 정답 쪽 인용 0→83, 근거 없음 11문항의 거절 문장 answered → abstained 0→11, 거부+인용 11→0.
+- 실측: PR #19와 미리 합쳐 봄. 충돌 3파일(보고서의 정리법), 합친 뒤 테스트 193개 통과·오프라인 수치 그대로.
+- **미실행**: 실제 OpenAI로 지연·오류·답변 점수·근거 점수·거부율 측정. 이 PC에 키가 없다.
+
+**미해결 문제**
+- 생성 25초 제한은 근거 4개 기준 팀 실측(질문별 최대 약 4.7초)으로 정했다. 쪽 단위 근거로 입력이 약 2.3배라 실측 뒤 다시 정한다.
+- 인용 보강이 정답 아닌 쪽을 붙이면 Evidence 오인용 0점 위험(기본은 가장 보수적인 `unsupported`). 프롬프트 변경은 답이 길어질 수 있다.
+- 공식 평가기가 5xx에 다시 묻는 방식과 서버 안 1회 재시도가 겹치는지 확인 필요.
+- BM25로 대체된 질문 수를 `score_run.py`가 아직 세지 않는다(실패를 감추지 않도록 집계 추가 제안).
+
+**다음 할 일 — GPT(Codex)·담당자**
+1. PR #20을 먼저 끝낸다(그 기록의 1~8번).
+2. 이 브랜치: `git switch proposal/1123-robustness-citation` → 테스트 185개, 오프라인 점검 75/88/88 확인 → 키로 PR #20 브랜치와 A/B(보고서 "이어서 할 일").
+3. 담당자 검토: 시간 제한·재시도는 양성용, 응답 정리·프롬프트는 장충만(PR #19와 겹침). 필요한 커밋만 받아도 된다.
+4. Portal 등록·Preflight·공식 제출은 팀의 명시 승인 없이는 하지 않는다.

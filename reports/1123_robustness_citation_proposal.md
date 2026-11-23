@@ -104,6 +104,7 @@ PR #19의 `parse_output` 정리(빈 답, 잘못된 근거 번호, 인용 없는 
   - `used_evidence`에는 답에 쓴 값·절차·모델 목록이 적힌 근거를 빠짐없이, 쓰지 않은 근거는 빼고.
 - 규칙 번호가 5가 두 번이던 것을 1~7로 고친다.
 - 근거: 팀 채점 내부 50문항 p1 실행에서 잃은 6.5점 중 3.5점이 불완전 답변(0.5점) 7건이었다.
+- 실측(글자 수만): 시스템 프롬프트가 요청마다 약 320자 늘어 평균 프롬프트 글자가 5,731→6,055자다(PR #20 기준, main은 2,444자).
 - **미실측**: 답이 길어져 출력 토큰·지연이 늘 수 있다. 실제 `gpt-6-luna`로 A/B 해서 답변 점수가 오를 때만 받아들인다.
 
 ## 점검했지만 넣지 않은 것 (담당자 판단 필요)
@@ -133,4 +134,12 @@ PR #19의 `parse_output` 정리(빈 답, 잘못된 근거 번호, 인용 없는 
 4. 받아들이기: PR #20이 병합된 뒤 이 브랜치로 PR을 연다. 일부만 원하면 커밋 단위로 `git cherry-pick`한다.
    커밋 2는 커밋 1 위에서 만들어서 커밋 1 없이 가져오면 `answer()`에서 충돌한다(순서대로 가져오기를 권한다).
    커밋 3(프롬프트)은 따로 가져와도 된다.
-5. 병합은 담당자 리뷰 뒤에. Portal 등록·Preflight·공식 제출은 팀의 명시 승인 없이는 하지 않는다.
+5. PR #19가 먼저 병합되면 `git merge origin/main`으로 받는다(올린 커밋은 rebase·force-push 하지 않는다).
+   2026-11-23에 이 브랜치와 #19를 미리 합쳐 봤다. 충돌은 세 파일이고, 아래대로 합치면 테스트 193개 통과·오프라인 수치 그대로였다.
+   - `src/brag/official_pipeline.py`: import는 이 브랜치 쪽(`json`·`logging`·`os`·`re`·`threading`, `os`는 한 번).
+     환경 변수는 `BRAG_OFFICIAL_RETRIEVAL` 블록 다음에 #19의 `BRAG_OFFICIAL_CONTEXT_K` 블록(둘 다 남김).
+     `answer()`의 meta는 합친다: `{"generator_model": …, "guard": result.reason, "answer_issues": generated.get("issues", []), "context_k": len(contexts)}`.
+   - `app/team_agent_api.py`: 이 브랜치의 `evidence=evidence[:5]`, `abstained=abstained`를 남기고, 위의
+     `abstained` 계산에 #19 규칙(답 글이 비면 거부)을 더한다: `result.get("status") == "no_evidence" or not (result.get("answer") or "").strip()`.
+   - `AI_WORKLOG.md`: 두 기록을 시간 순서로 모두 남긴다.
+6. 병합은 담당자 리뷰 뒤에. Portal 등록·Preflight·공식 제출은 팀의 명시 승인 없이는 하지 않는다.
