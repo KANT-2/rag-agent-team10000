@@ -877,3 +877,50 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
 **Codex가 이어서 볼 만한 것 (제안)**
 - B와 C 기본값 재판단은 Codex 의견대로 생성 연결 뒤 답변 정확도 → 근거 정확도 → P95 순으로 한다. 생성은 외부 API 정책 확인(장충만) 전이라 아직 못 한다.
 - 팀원 작업 순서와 요청문은 `docs/START_HERE.md`에 있다.
+
+### 2026-11-23 — Codex (양성용 요청) · RAG League API v2 제출 준비(개발 중)
+
+**작업 내용과 변경 파일**
+
+- `review-pr-6`가 PR #6의 검토 브랜치임을 확인하고 병합하지 않았다. 작업은 `origin/main`에서 새로 만든 로컬 `codex/api-v2` 브랜치에 분리했다. PR #7 파일도 덮어쓰지 않았다.
+- Brother 공식 PDF 2종을 Git에서 무시되는 `data/raw/`에 내려받아 공지 SHA-256과 대조했다. `data/processed/chunks.jsonl`과 `indexes/`도 무시 상태이며 원문·청크·임베딩은 Git 추적 파일이 아니다.
+- Windows Code Integrity가 `.venv`의 서명되지 않은 PyMuPDF DLL을 차단한 사실을 이벤트 3077에서 확인했다. 보안 정책은 바꾸지 않았고, 허용된 Python 3.12 Linux 컨테이너에서 PyMuPDF 1.26.7로 청크 4,068개를 생성했다.
+- 공식 평가 전용 경로를 기존 BGE/Claude 실험 경로와 분리해 추가했다.
+  - `app/team_agent_api.py`: `/health`, `/agent/invoke`, 55초 내부 제한, 64KB 응답 제한, 공식 usage 계약.
+  - `src/brag/openai_models.py`: `gpt-6-luna` Responses API 구조화 출력과 `text-embedding-3-small` 배치 임베딩, SDK 실측 토큰 기록.
+  - `src/brag/official_pipeline.py`, `configs/official.yaml`: 문서별 라우팅, BM25+OpenAI Vector RRF, 공식 document_id 변환.
+  - `scripts/build_official_index.py`: 비추적 공식 임베딩 색인 사전 생성.
+  - `tests/test_openai_models.py`, `tests/test_team_agent_api.py`: 모델 어댑터·API v2 계약 테스트.
+  - `docs/team_agent_api_v2.md`, `README.md`, `docs/requirements_checklist.md`, `.env.example`, `requirements.txt`: 실행·미완료 상태·제출 전 확인 사항 갱신.
+- `.env`의 `OPENAI_API_KEY` 존재만 확인했으며 값은 출력하지 않았다. `.env`는 Git 무시 상태다.
+
+**검증과 실제 결과(실측)**
+
+- PDF SHA-256:
+  - 잉크젯 `8887de50224f50958ce4652873feb1761904176854e3f70517e6710a9d401287` 일치(8,739,442 B).
+  - 레이저 `b53fe97856ebb4cf5c7c1a1f0c21893452bd70337363a4e16e4f5b64e0992280` 일치(6,680,155 B).
+- PR #6 코드는 PyMuPDF 1.26.7 컨테이너에서 테스트 74개 통과했다. 초기 Windows 실패 원인은 PyMuPDF DLL 정책 차단과 `chunks.jsonl` 누락으로 분리 확인했다.
+- OpenAI 실호출: `text-embedding-3-small`은 1,536차원 벡터(임베딩 입력 4토큰), `gpt-6-luna`는 completed와 SDK usage를 반환했다.
+- 공식 색인: 4,068개 × 1,536차원 생성, 첫 생성 약 39.0초. 파일은 `indexes/`에 있고 Git 무시됨.
+- 새 계약 테스트 6개 통과. 최종 Python 3.12 컨테이너 전체 테스트 **78개 통과**(1.607초).
+- 실제 로컬 HTTP 서버:
+  - `GET /health` → HTTP 200, `{"status":"ok"}`.
+  - DCP-T530DW ADF 질문 `POST /agent/invoke` → HTTP 200, 답변 있음, evidence 1개(`MAN-INKJET-CVT830`, PDF 64쪽), `abstained=false`.
+  - usage: `gpt-6-luna` 입력 1,235 / 출력 65 / 합계 1,300, `text-embedding-3-small`, `cache_hit=false`; 응답 819바이트.
+  - 검증용 서버는 즉시 종료했다.
+- `git diff --check` 통과. `data/raw/`, `data/processed/`, `indexes/`, `.env`가 추적되지 않음을 확인했다.
+
+**미해결 문제**
+
+- 프로젝트 전체는 미완료다. 공개 DEV 질문 전체의 Answer/Evidence/Abstention, 비용, P50/P95와 실패 사례 개선 전후를 아직 측정하지 않았다.
+- 외부에서 접근 가능한 Endpoint와 배포 방식, 예산, 최종 의존성 고정, 팀원 재실행·PR 리뷰가 남아 있다.
+- `cache_hit` 캐시는 미구현이라 현재 정확하게 항상 `false`를 반환한다.
+- Windows PyMuPDF DLL 정책 차단은 그대로다. 정책 우회 없이 Docker/허용 환경을 사용해야 한다.
+- PR #6과 PR #7은 병합하지 않았다. Portal Endpoint 저장, Preflight, 공식 제출도 수행하지 않았다.
+
+**다음 담당자가 이어서 할 일**
+
+1. 팀 리뷰 후 `codex/api-v2` 변경을 PR로 올릴 범위와 PR #6/#7과의 통합 순서를 정한다.
+2. 공개 DEV 질문으로 전체 평가를 실행해 정확도·근거·기권·P95·토큰·비용을 기록하고 실패 사례를 개선한다.
+3. 외부 Endpoint를 배포한 뒤 승인 하에 `/health`와 `/agent/invoke`를 점검하고, 11월 24일 09:00 KST 이후 Portal Preflight를 수행한다.
+4. 포털 등록과 공식 제출은 팀의 명시적 승인 뒤에만 수행한다.

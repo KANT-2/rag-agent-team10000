@@ -1,0 +1,171 @@
+"""RAG League 공식 평가용 파이프라인.
+
+기존 BGE/Claude 실험 경로를 바꾸지 않고, 공식 모델인 gpt-6-luna와
+text-embedding-3-small만 사용하는 별도 진입점을 제공한다.
+"""
+from __future__ import annotations
+
+import hashlib
+import time
+from functools import lru_cache
+from pathlib import Path
+
+import yaml
+
+from .models import detect_models, documents_for, strip_models
+from .openai_models import OpenAIEmbedder, OpenAIResponseGenerator
+from .retrieval import BM25Retriever, VectorRetriever, load_chunks, rrf_fuse
+from .tracing import RetrievalError, Trace
+
+ROOT = Path(__file__).resolve().parents[2]
+CONFIG = yaml.safe_load((ROOT / "configs" / "official.yaml").read_text(encoding="utf-8"))
+CHUNKS_PATH = ROOT / "data" / "processed" / "chunks.jsonl"
+OFFICIAL_DOCUMENT_IDS = {
+    "inkjet_ko": "MAN-INKJET-CVT830",
+    "laser_ko": "MAN-LASER-CVL2508",
+}
+
+
+@lru_cache(maxsize=1)
+def _chunks():
+    chunks = load_chunks(CHUNKS_PATH)
+    return chunks, {chunk["chunk_id"]: chunk for chunk in chunks}
+
+
+@lru_cache(maxsize=1)
+def _bm25():
+    cfg = CONFIG["retrieval"]
+    return BM25Retriever(_chunks()[0], cfg["bm25_k1"], cfg["bm25_b"])
+
+
+@lru_cache(maxsize=1)
+def _embedder():
+    cfg = CONFIG["embedding"]
+    return OpenAIEmbedder(cfg["model"], batch_size=cfg["batch_size"])
+
+
+def _vector_cache_path() -> Path:
+    cfg = CONFIG["embedding"]
+    digest = hashlib.sha256(CHUNKS_PATH.read_bytes()).hexdigest()[:16]
+    model = cfg["model"].replace("/", "_")
+    return ROOT / cfg["cache_dir"] / f"openai_{model}_{digest}.npy"
+
+
+@lru_cache(maxsize=1)
+def _vector():
+    return VectorRetriever(_chunks()[0], _embedder(), _vector_cache_path())
+
+
+@lru_cache(maxsize=1)
+def _generator():
+    cfg = CONFIG["generation"]
+    return OpenAIResponseGenerator(
+        cfg["model"],
+        reasoning_effort=cfg["reasoning_effort"],
+        max_output_tokens=cfg["max_output_tokens"],
+        timeout_s=cfg["timeout_s"],
+    )
+
+
+def warmup() -> dict:
+    """서버가 요청을 받기 전에 청크·BM25·공식 벡터 색인을 준비한다."""
+    times: dict[str, float | bool | int] = {}
+    start = time.perf_counter()
+    _chunks()
+    times["chunks_ms"] = round((time.perf_counter() - start) * 1000)
+    start = time.perf_counter()
+    _bm25()
+    times["bm25_ms"] = round((time.perf_counter() - start) * 1000)
+    start = time.perf_counter()
+    vector = _vector()
+    times["vector_ms"] = round((time.perf_counter() - start) * 1000)
+    times["vector_from_cache"] = vector.from_cache
+    times["vector_count"] = int(vector.matrix.shape[0])
+    _generator()
+    return times
+
+
+def _citation(chunk: dict) -> dict:
+    return {
+        "chunk_id": chunk["chunk_id"],
+        "document_id": OFFICIAL_DOCUMENT_IDS[chunk["document_id"]],
+        "pdf_page": int(chunk["page_pdf"]),
+        "title": chunk.get("title") or None,
+        "section": " > ".join(chunk.get("section_path") or []) or None,
+        "url": chunk.get("source_url") or None,
+    }
+
+
+def retrieve(question: str, found: dict, trace: Trace) -> list[dict]:
+    cfg = CONFIG["retrieval"]
+    try:
+        _, by_id = _chunks()
+        bm25 = _bm25()
+        vector = _vector()
+    except FileNotFoundError as exc:
+        raise RetrievalError(str(exc)) from exc
+
+    documents = documents_for(found["targets"]) if cfg["route_by_document"] else []
+    rewritten = strip_models(question) if cfg["strip_models"] and found["targets"] else None
+    if rewritten == question or not rewritten:
+        rewritten = None
+    queries = {"original": question}
+    if rewritten:
+        queries["rewrite"] = rewritten
+
+    rankings: dict[str, list[dict]] = {}
+    for suffix, query in queries.items():
+        rankings[f"bm25_{suffix}"] = bm25.search(query, k=cfg["per_retriever_k"], doc_ids=documents)
+        rankings[f"vector_{suffix}"] = vector.search(query, k=cfg["per_retriever_k"], doc_ids=documents)
+    fused = rrf_fuse(rankings, k=cfg["rrf_k"])
+    final = fused[:cfg["final_k"]]
+    for rank, item in enumerate(final, 1):
+        item["rank"] = rank
+        chunk = by_id[item["chunk_id"]]
+        item["page_pdf"] = chunk["page_pdf"]
+        item["page_pdf_end"] = chunk.get("page_pdf_end", chunk["page_pdf"])
+
+    trace.retrieval = {
+        "retriever": "official_hybrid_openai+route" if documents else "official_hybrid_openai",
+        "detected_models": found,
+        "documents": documents,
+        "query_rewrite": {"original": question, "rewritten": rewritten} if rewritten else None,
+        "candidates": rankings | {"fused": fused},
+        "final_ranking": final,
+        "final_context_ids": [item["chunk_id"] for item in final],
+    }
+    return final
+
+
+def answer(question: dict, trace: Trace) -> dict:
+    text = question["question"]
+    found = detect_models(text)
+    if found["out_of_scope"] and not found["targets"]:
+        generated = _generator().generate(text, [], [], trace)
+        return {
+            "status": "no_evidence",
+            "answer": generated["answer"] or "요청한 제품은 이번 평가 대상 10개 모델에 포함되지 않습니다.",
+            "citations": [],
+            "meta": {"generator_model": generated["served_model"]},
+        }
+
+    final = retrieve(text, found, trace)
+    if not final:
+        generated = _generator().generate(text, [], found["targets"], trace)
+        return {
+            "status": "no_evidence",
+            "answer": generated["answer"] or "제공된 설명서에서 해당 정보를 확인할 수 없습니다.",
+            "citations": [],
+            "meta": {"generator_model": generated["served_model"]},
+        }
+
+    _, by_id = _chunks()
+    contexts = [by_id[item["chunk_id"]] for item in final[:CONFIG["retrieval"]["context_k"]]]
+    generated = _generator().generate(text, contexts, found["targets"], trace)
+    citations = [_citation(contexts[index - 1]) for index in generated["used_evidence"]]
+    return {
+        "status": generated["status"],
+        "answer": generated["answer"],
+        "citations": citations,
+        "meta": {"generator_model": generated["served_model"]},
+    }

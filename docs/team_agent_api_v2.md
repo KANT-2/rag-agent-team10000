@@ -1,0 +1,65 @@
+# RAG League Team Agent API v2 실행 안내
+
+기준: Portal 공지 #621(2026-11-22 수정)과 Day-2 공지 #712(2026-11-23).
+포털 등록·사전 테스트·공식 제출은 팀의 명시적 결정 뒤에 수행한다.
+
+## 현재 구현
+
+- `GET /health` → `{"status":"ok"}`. LLM을 호출하지 않는다.
+- `POST /agent/invoke` → `answer`, `evidence`, `abstained`, `retrieved_chunk_ids`, `usage`.
+- 생성 모델: `gpt-6-luna`.
+- 임베딩 모델: `text-embedding-3-small`.
+- 검색: BM25 + OpenAI Vector를 RRF로 결합하고 질문 모델의 PDF로 제한한다.
+- 토큰: Responses API가 반환한 실제 생성 usage를 합산한다. 임의 추정하지 않는다.
+- `cache_hit`: 현재 캐시 미구현이므로 항상 `false`다.
+- Evidence 문서 ID: `MAN-INKJET-CVT830`, `MAN-LASER-CVL2508`.
+
+## 준비
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+python scripts/fetch_sources.py --verify
+python scripts/build_chunks.py
+python scripts/build_official_index.py
+```
+
+`OPENAI_API_KEY`는 Git에서 무시되는 `.env`에만 둔다. 키 값, `.env`, PDF,
+`data/processed/`, `indexes/`는 커밋하지 않는다.
+
+Windows Code Integrity가 PyMuPDF의 서명되지 않은 DLL을 막는 PC에서는 보안 정책을
+우회하지 않는다. PDF 청크 생성은 팀이 검증한 PyMuPDF 1.26.7을 사용하는 허용된
+Linux/Docker 환경에서 수행하고 결과는 계속 비추적 상태로 둔다.
+
+## 로컬 서버
+
+```powershell
+python -m uvicorn app.team_agent_api:app --host 0.0.0.0 --port 8001
+```
+
+로컬 확인:
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:8001/health
+
+$body = @{
+  question = "MFC-L2805DW의 피크 소비 전력은 얼마입니까?"
+  request_id = "local-check-1"
+} | ConvertTo-Json
+
+Invoke-RestMethod http://127.0.0.1:8001/agent/invoke `
+  -Method Post -ContentType "application/json" -Body $body
+```
+
+`127.0.0.1`, `localhost`, `0.0.0.0`은 Portal 등록 주소로 사용할 수 없다. 외부에서
+접근 가능한 주소 준비와 방화벽·터널 설정은 서버 담당자가 정한 뒤 별도로 검증한다.
+
+## 제출 전 확인
+
+1. Docker/허용 환경의 전체 단위 테스트 통과.
+2. 공개 개발 질문으로 Answer/Evidence/Abstention과 60초 제한 측정.
+3. 응답 64KB 이하, `usage.total_tokens = input_tokens + output_tokens` 확인.
+4. 실제 실행 코드와 GitHub `main`의 40자리 SHA 일치.
+5. 11월 24일 09:00 KST 이후 Portal Preflight 재실행.
+6. 승인 전에는 Endpoint 저장, Preflight, 공식 제출을 실행하지 않는다.

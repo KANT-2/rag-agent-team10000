@@ -1,0 +1,24 @@
+# RAG League Team Agent API v2 공식 평가 경로.
+# 모델 ID는 Portal 공지 #621(2026-11-22 수정)과 Day-2 공지 #712 기준이다.
+generation:
+  model: gpt-6-luna
+  reasoning_effort: low
+  max_output_tokens: 1200
+  timeout_s: 45
+embedding:
+  model: text-embedding-3-small
+  batch_size: 128
+  cache_dir: indexes
+retrieval:
+  # 별도 시험용에서 B Hybrid가 C 재정렬보다 1문항 높고 약 400ms 빨랐던 결과를 시작점으로 사용한다.
+  bm25_k1: 1.2
+  bm25_b: 0.75
+  per_retriever_k: 50
+  rrf_k: 60
+  final_k: 5
+  context_k: 4
+  route_by_document: true
+  strip_models: true
+server:
+  request_timeout_s: 55
+  max_response_bytes: 65536

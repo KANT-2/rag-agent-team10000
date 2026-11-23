@@ -5,6 +5,7 @@ Brother 프린터·복합기 10개 모델에 대한 질문에 한국어 공식 �
 > **현재 상태 (2026-11-20 오후)**
 > - 동작하는 것: PDF 수집·확인, PDF → 조각, 검색(BM25 / A / B / C, 기본값 C), 근거 페이지를 보여 주는 화면, 평가 실행·채점
 > - 아직 안 된 것: Claude 답변 생성 실행(외부 전송 정책 확인 전), 생성 모델 2개 비교, 팀원 재실행·PR 리뷰
+> - 2026-11-23 추가 개발 중: 공식 `gpt-6-luna` + `text-embedding-3-small` 경로와 Team Agent API v2는 로컬 계약·실호출까지 확인. 외부 Endpoint·Preflight·공식 제출은 아직 하지 않음
 > - **팀원은 먼저 [docs/START_HERE.md](docs/START_HERE.md)를 읽으세요.** 사람별 할 일과 Claude 요청문이 있습니다.
 > - 최신 진행 상황은 [AI_WORKLOG.md](AI_WORKLOG.md)에서 확인하세요.
 
@@ -193,6 +194,16 @@ python scripts/compare_runs.py runs/<A> runs/<B> runs/<C>
 - 파이프라인을 연결하려면 [`src/brag/tracing.py`](src/brag/tracing.py) 맨 위 설명대로 `answer(question, trace)` 함수를 만듭니다.
 - 사람 채점과 내부 질문 검증 방법은 [eval/README.md](eval/README.md)에 있습니다.
 - 평가 도구 테스트: `python -m unittest discover -s tests -v`
+
+## RAG League Team Agent API v2 (개발 중)
+
+공식 평가용 `GET /health`, `POST /agent/invoke` 서버와 공식 모델 경로를 별도로 추가했습니다.
+기존 BGE/Claude 실험 경로는 비교·연구 기록을 위해 그대로 유지합니다.
+
+- 생성: `gpt-6-luna`
+- 임베딩: `text-embedding-3-small`
+- 실행·응답 형식·주의사항: [docs/team_agent_api_v2.md](docs/team_agent_api_v2.md)
+- 포털 Endpoint 등록, 사전 테스트, 공식 제출은 팀 승인 후 진행합니다.
 
 ## 폴더 구조
 

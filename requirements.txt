@@ -1,6 +1,11 @@
-# 현재 코드에 필요한 의존성 (하한만 지정).
-# 검색·생성 단계 의존성(임베딩, BM25, 재정렬, 생성 API 등)은 구현하면서 추가하고,
-# 최종 제출 전에 설치 확인 후 `pip freeze`로 버전을 고정한다.
-pymupdf>=1.24      # PDF 읽기 (fetch_sources, ingest)
+# 현재 코드에 필요한 의존성. 호환 범위로 관리하고, 재현성이 필요한 항목은 고정한다.
+# 최종 제출 환경은 설치 확인 후 `pip freeze` 결과도 별도로 보관한다.
+pymupdf==1.26.7    # PDF 읽기 (팀 청크 4,068개 재현 확인 버전; 2.1 자동 업그레이드 방지)
 pyyaml>=6.0        # configs/*.yaml
 streamlit>=1.64    # 화면 (app/streamlit_app.py). 2026-11-20 1.64.0 에서 동작 확인
+numpy>=2.0,<3      # 벡터 색인·코사인 검색
+openai>=2.0,<3     # 공식 생성/임베딩 모델 SDK
+fastapi>=0.115,<1  # RAG League Team Agent API
+uvicorn>=0.34,<1   # Team Agent ASGI 서버
+python-dotenv>=1.0,<2  # 로컬 .env 로드 (키 값은 로그에 출력하지 않음)
+httpx2>=2.16,<3    # FastAPI 계약 테스트 클라이언트
