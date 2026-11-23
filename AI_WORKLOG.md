@@ -1389,5 +1389,15 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
 - PR #19(장충만)와 `src/brag/official_pipeline.py`(import, `answer()`의 meta)·`AI_WORKLOG.md`에서 충돌한다. 먼저 병합되는 쪽에 맞춰 다른 쪽을 갱신한다.
 - heldout 36문항은 이번 점검 중 여러 번 들여다봐서 완전한 보류 세트가 아니다.
 
-**다음 할 일**
-- (키가 있는 팀원) 보고서의 명령으로 DEV 10·extended 50을 이 브랜치와 main 같은 설정(A/B)으로 실행해 답변·근거·거부·P95를 비교한다. 결과를 보고 병합 여부를 정한다.
+**다음 할 일 — GPT(Codex) 인수인계 (안중섭 PC에서 이어서 마무리·푸시)**
+1. 받기: `git fetch origin` → `git switch perf/1123-official-retrieval-context` (PR #20). `git status`가 깨끗한지 먼저 본다.
+2. 키 없이 확인(1분 안): `python -m unittest discover -s tests` → 138개 통과, `python scripts/check_retrieval_offline.py` → 전체 줄이 Hit@1 75 / Hit@5 88 / 근거에 정답 쪽 88이면 이 기록과 같다. 다르면 청크가 다른 것이다(`data/processed/chunks.jsonl` SHA-256 앞 16자 `e67a610a5490b778`, 청커 0.4).
+3. 키로 실측(`.env`의 `OPENAI_API_KEY`, 약 120회 호출): 보고서 "재는 방법"의 명령대로 DEV 10·extended 50을 이 브랜치 설정과 main 같은 설정(A/B)으로 돌리고, `score_run.py`를 두 실행 모두에 돌린 뒤 `compare_runs.py`로 비교한다. 답변 점수, 근거 없음 거부율·부당 거부, 입력 토큰, P95를 `reports/`에 원문 없이 남긴다.
+4. 결과가 나쁘면 `BRAG_OFFICIAL_RETRIEVAL`로 기능을 하나씩 꺼서(보고서 "하나씩 끈 비교"의 값) 원인을 찾고, 코드가 아니라 `configs/official.yaml` 값만 조정한다. 문항별 보정은 하지 않는다.
+5. PR #19가 먼저 병합되면 `git merge origin/main`으로 받는다(이미 올린 커밋은 rebase·force-push 하지 않는다). 충돌은 두 파일뿐이다(2026-11-23 미리 합쳐 보고 확인, 아래대로 합치면 테스트 146개 통과·오프라인 수치 그대로).
+   - `src/brag/official_pipeline.py` import: 이 PR 쪽(`json`·`logging`·`os`·`re`)을 남긴다. `os`는 한 번만.
+   - 그 아래 환경 변수: 이 PR의 `BRAG_OFFICIAL_RETRIEVAL` 블록 다음에 #19의 `BRAG_OFFICIAL_CONTEXT_K` 블록을 둔다(둘 다 남김). `answer()`의 meta(`answer_issues`, `context_k`)는 자동으로 합쳐진다.
+   - `AI_WORKLOG.md`: 두 기록을 시간 순서로 모두 남긴다(#19 기록 → 이 기록).
+   - 합친 뒤 2번 확인을 다시 하고 푸시한다.
+6. 운영 서버에서는 `BRAG_OFFICIAL_RETRIEVAL`을 비운다. 서버 로그에 "BRAG_OFFICIAL_RETRIEVAL 로 검색 설정을 덮어썼습니다" 경고가 보이면 덮어쓴 상태다.
+7. 병합은 리뷰(양성용·장충만) 승인 뒤에 한다. Portal 등록·Preflight·공식 제출은 팀의 명시 승인 없이는 하지 않는다.

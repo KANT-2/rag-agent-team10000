@@ -86,8 +86,12 @@ $env:BRAG_OFFICIAL_RETRIEVAL='{"context_mode":"chunk","context_k":4,"max_chunks_
 python scripts/run_eval.py --questions eval/extended_questions.jsonl --pipeline brag.official_pipeline:answer --run-id 1124_official_ext_mainlike
 Remove-Item Env:BRAG_OFFICIAL_RETRIEVAL
 python scripts/score_run.py runs/1124_official_ext_branch
+python scripts/score_run.py runs/1124_official_ext_mainlike
 python scripts/compare_runs.py runs/1124_official_ext_mainlike runs/1124_official_ext_branch
 ```
+
+- DEV 10도 같은 방법으로 `--questions eval/dev_questions.jsonl`과 다른 `--run-id`로 돌린다.
+- 답변 점수는 `score_run.py`가 만드는 채점표로 사람이 확인한다(자동 점수만으로 결론 내지 않는다).
 
 - 위 A/B 값은 오프라인에서 main과 같은 Hit@1·Hit@5·놓친 문항을 재현했다(모델명 인식 변경과 프롬프트 6번 규칙은 그대로 남는다).
 - 기능 하나만 끄려면 위 표의 값 하나만 넣는다. 예: `{"bm25_query_normalize":false}`.
