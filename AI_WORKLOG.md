@@ -1174,3 +1174,7 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
 **미해결 문제와 다음 할 일**
 
 - 공식 모델을 통한 답변 생성, 공식 색인 준비 및 배포 검증은 미실행이다. PR 검토와 병합 후 새 청크를 읽는 환경에서 ADF 지원 여부를 재측정한다.
+
+**PR 등록**
+
+- `git pull --ff-only origin main`으로 로컬 `main`이 `02454ea`와 일치함을 확인했다. 작업 브랜치에서 전체 테스트 103개를 다시 통과한 뒤 [PR #13](https://github.com/KANT-2/rag-agent-team10000/pull/13)을 등록했다. GitHub에서 병합 충돌이 없음을 확인했다.
