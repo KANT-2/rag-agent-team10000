@@ -36,6 +36,7 @@ Claude와 Codex는 작업 전에 이 파일과 저장소의 현재 상태, 기�
 
 작업할 때마다 이 절을 최신 상태로 고친다. 세부 내역은 아래 "작업 기록"에 남긴다.
 
+- 2026-11-23 20:40 KST 브랜치 `perf/1123-official-retrieval-context`(Claude, 안중섭 요청): 공식 경로 검색·근거 개선. 키 없이 잰 BM25 쪽 정답형 89문항 Hit@5 73→88, 생성에 넘긴 근거에 정답 쪽 70→88. 공식 하이브리드·생성 재측정은 미실행. [오프라인 실측 보고서](reports/1123_official_retrieval_context_offline.md)
 - 2026-11-23 18:28 KST 코드 점검 기준은 PR #16까지 병합한 `af22f06`이다. 안중섭 PC에서 v0.4 청크 4,068개, 전체 테스트 113개 통과, 해당 청크의 공식 색인 미생성을 확인했다. 기존 제출·포털 기록은 각 실행 시점의 결과다. [보안·구조·공식 규격 점검](reports/1123_code_security_review.md)
 
 - 저장소: PR #1~#8과 #11이 `main`에 병합됐다. 공개 DEV 개선과 Portal Preflight 기록까지 반영된 기준 커밋은 `e5f6380`이다.
@@ -1366,3 +1367,27 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
 - Git 추적 파일 99개의 대표 키 패턴·제한 경로 검사에서 일치 0건. PyPI 릴리스와 로컬 패키지·버전 조합 92개를 대조해 CPU/GPU 실험 환경에서 영향 버전인 패키지 5종을 확인했다.
 - 다음 작업은 공식 사용량·시간 제한과 외부 호출 보호 보완, 데이터 제외 사유 수정, 복수 문서 라우팅·문서별 청킹 검증이다. 이 PC의 최신 청크에 해당하는 공식 색인은 없었다. 공식 모델 신규 호출과 배포 서버·Portal 검증은 미실행이다.
 
+### 2026-11-23 (밤) — Claude (안중섭 요청) · 공식 경로 검색·근거 개선 (브랜치 `perf/1123-official-retrieval-context`)
+
+**작업 내용과 변경 파일** (자세한 표: [오프라인 실측 보고서](reports/1123_official_retrieval_context_offline.md))
+- `src/brag/context_builder.py`(새 파일): 같은 쪽 청크는 쪽마다 하나만 상위에 두는 쪽 분산, 같은 쪽의 행·안내문·각주를 묶는 쪽 단위 근거(줄별 `[적용 모델: …]` 표시, 앞쪽 표 범위 안내 포함).
+- `src/brag/official_pipeline.py`: 쪽 분산·쪽 단위 근거 연결, 사양 행 제목 신호를 절차 질문이 아니면 켬(절차 질문 게이트), 질문 쪽 토큰 정규화, 두 질의 임베딩 한 번에 호출, 대상 모델 없이 미등록·범위 밖 모델명만 있으면 검색 없이 거부, 실험용 `BRAG_OFFICIAL_RETRIEVAL`(JSON, 없는 키는 오류, 쓰면 경고 로그).
+- `configs/official.yaml`: `context_k` 4→5, `max_chunks_per_page: 1`, `context_mode: page` 외 근거 설정, `spec_label_default_weight: 2.0`, `spec_label_procedure_weight: 0.0`, `spec_procedure_patterns`, `spec_rows_only: true`, `spec_section_markers`에 `부록 비품` 추가, `bm25_query_normalize: true`.
+- `src/brag/textproc.py`(`query_tokens`), `src/brag/retrieval.py`(BM25 `query_tokenizer`, `VectorRetriever.search_many`), `src/brag/models.py`(접미사 정확 대조, 다른 시리즈·시리즈 문자 없는 표기 unknown, 붙은 조사·구분 기호 정리 — 코드 점검 "중간 · 모델 인식"), `src/brag/openai_models.py`(공식 프롬프트 6번 규칙: 줄별 적용 모델 표시 설명).
+- `scripts/check_retrieval_offline.py`(새 파일): 키 없이 공식 경로의 검색·근거만 1초 안에 점검(벡터 끔, 생성 가짜). `--formal`은 질문 끝을 공개 DEV 말투로 바꿔 점검.
+- 테스트: `tests/test_context_builder.py`, `tests/test_lexical_bm25.py`(새 파일), `tests/test_models.py`, `tests/test_official_pipeline.py`. 문서: `docs/team_agent_api_v2.md`, `src/brag/README.md`, 보고서 `reports/1123_official_retrieval_context_offline.md`.
+- 건드리지 않은 파일: `src/brag/ingest.py`, `configs/ingest.yaml`, `docs/data_contract.md`, `src/brag/generate.py`(PR #19와 겹치지 않게), `app/team_agent_api.py`.
+
+**검증**
+- 실측(이 PC, 키 없음, 청커 0.4 청크 4,068개): 전체 테스트 **138개 통과**. `scripts/check_retrieval_offline.py` 기준 정답형 89문항 Hit@1 59→75, Hit@5 73→88, 생성에 넘긴 근거에 정답 쪽 70→88, 정답 용어 44→66, 공개 DEV 말투로 바꾼 질문 Hit@5 71→88. 기능 하나씩 끈 비교와 시험했지만 넣지 않은 것(다른 모델 전용 조각 감점, 사양 가중치 3.0, rrf_k 등)은 보고서에 있다.
+- 실측: 같은 코드에서 main과 같은 검색 설정(`BRAG_OFFICIAL_RETRIEVAL`, 보고서의 A/B 값)으로 main의 Hit@1·Hit@5·놓친 문항을 그대로 재현했다.
+- **미실행**: OpenAI 벡터를 포함한 공식 하이브리드, `gpt-6-luna` 답변·근거 정확도, 근거 없음 거부율, P95. 이 PC에 키가 없다.
+
+**미해결 문제**
+- 프롬프트 글자 수가 평균 약 2.3배(2,444→5,731자). 입력 토큰과 지연 증가를 실측해야 한다.
+- 근거 없음 질문의 근거에도 사양 표가 더 붙는다(사양 절 근거 평균 1.18→1.73개). 거부율 확인 필요.
+- PR #19(장충만)와 `src/brag/official_pipeline.py`(import, `answer()`의 meta)·`AI_WORKLOG.md`에서 충돌한다. 먼저 병합되는 쪽에 맞춰 다른 쪽을 갱신한다.
+- heldout 36문항은 이번 점검 중 여러 번 들여다봐서 완전한 보류 세트가 아니다.
+
+**다음 할 일**
+- (키가 있는 팀원) 보고서의 명령으로 DEV 10·extended 50을 이 브랜치와 main 같은 설정(A/B)으로 실행해 답변·근거·거부·P95를 비교한다. 결과를 보고 병합 여부를 정한다.

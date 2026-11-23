@@ -12,12 +12,17 @@ from .generate import ANSWER_SCHEMA, SYSTEM_PROMPT, build_prompt, parse_output
 from .tracing import GenerationError, RetrievalError, RetryableError, Trace
 
 
+# 6번(2026-11-23): context_mode=page 근거(쪽 단위 묶음, src/brag/context_builder.py)의 줄별 적용 모델 표시 설명.
 OFFICIAL_SYSTEM_PROMPT = SYSTEM_PROMPT + """
 
 5. 모델별 기능 지원 여부를 비교할 때는 다음 우선순위를 지킵니다.
    - 적용 모델이 명시된 사양표를 가장 우선합니다. 기능 행의 적용 모델 목록에 질문 모델이 빠져 있으면 그 모델은 해당 기능을 지원하지 않는 것으로 판단합니다.
    - '네트워크 기능이 있는 모델의 경우'처럼 조건이 붙은 설정 메뉴는 그 모델의 기능 지원을 확정하는 근거가 아닙니다.
    - 설정 메뉴와 모델별 사양표가 충돌하면 모델별 사양표를 따릅니다.
+
+6. 근거 하나에 같은 PDF 쪽의 여러 행·문단이 함께 들어 있을 수 있습니다.
+   - 줄 앞에 [적용 모델: …] 표시가 있으면 그 줄은 표시된 모델에만 해당합니다. 그 줄에서는 근거 머리의 '적용 모델'보다 이 표시를 따릅니다.
+   - "(PDF N쪽에서 이어지는 표의 안내)"로 시작하는 줄은 앞쪽에서 이어지는 표의 적용 범위 안내입니다.
 """
 
 
