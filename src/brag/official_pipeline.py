@@ -10,8 +10,10 @@ import json
 import logging
 import os
 import re
+import threading
 import time
-from functools import lru_cache, partial
+from collections import OrderedDict
+from functools import lru_cache, partial, wraps
 from pathlib import Path
 
 import yaml
@@ -21,7 +23,7 @@ from .models import detect_models, documents_for, strip_models
 from .openai_models import OpenAIEmbedder, OpenAIResponseGenerator
 from .retrieval import BM25Retriever, VectorRetriever, load_chunks, rrf_fuse
 from .textproc import hangul_words, query_tokens, tokenize
-from .tracing import RetrievalError, Trace
+from .tracing import GenerationError, RetrievalError, RetryableError, Trace
 
 ROOT = Path(__file__).resolve().parents[2]
 CONFIG = yaml.safe_load((ROOT / "configs" / "official.yaml").read_text(encoding="utf-8"))
@@ -37,14 +39,36 @@ OFFICIAL_DOCUMENT_IDS = {
     "laser_ko": "MAN-LASER-CVL2508",
 }
 
+# 처음 만드는 객체(청크·색인·API 클라이언트)는 잠금 안에서 한 번만 만든다.
+# functools.lru_cache 는 동시에 들어온 첫 호출들을 막지 않아서, 워밍업 없이 첫 요청이 몰리면
+# 같은 색인을 여러 번(벡터 색인이 없으면 유료 임베딩까지 여러 번) 만든다.
+_INIT_LOCK = threading.RLock()
 
-@lru_cache(maxsize=1)
+
+def _singleton(fn):
+    cached = lru_cache(maxsize=1)(fn)
+
+    @wraps(fn)
+    def get():
+        with _INIT_LOCK:
+            return cached()
+
+    get.cache_clear = cached.cache_clear
+    get.cache_info = cached.cache_info
+    return get
+
+
+class DeadlineExceeded(GenerationError):
+    """요청 마감이 가까워 새 유료 호출을 시작하지 않았다(서버는 504로 응답)."""
+
+
+@_singleton
 def _chunks():
     chunks = load_chunks(CHUNKS_PATH)
     return chunks, {chunk["chunk_id"]: chunk for chunk in chunks}
 
 
-@lru_cache(maxsize=1)
+@_singleton
 def _page_index() -> PageIndex:
     """(문서, 쪽) → 그 쪽 청크(읽는 순서). 생성 근거를 쪽 단위로 넓힐 때 쓴다."""
     return PageIndex(_chunks()[0])
@@ -58,7 +82,7 @@ def _bm25_kwargs() -> dict:
     return {"query_tokenizer": partial(query_tokens, vocab=vocab)}
 
 
-@lru_cache(maxsize=1)
+@_singleton
 def _bm25():
     cfg = CONFIG["retrieval"]
     return BM25Retriever(_chunks()[0], cfg["bm25_k1"], cfg["bm25_b"], **_bm25_kwargs())
@@ -87,7 +111,7 @@ def _clean_row_label(label: str) -> str:
     return re.sub(r"\s+", " ", label).strip()
 
 
-@lru_cache(maxsize=1)
+@_singleton
 def _spec_row_label_patterns() -> tuple[re.Pattern, ...]:
     """사양 표 행 제목(청크에서 직접 모음)을 띄어쓰기와 무관하게 찾는 정규식.
 
@@ -134,7 +158,7 @@ def _spec_label_weight(question: str) -> float:
     return float(cfg.get("spec_label_default_weight", 0.0))
 
 
-@lru_cache(maxsize=1)
+@_singleton
 def _spec_bm25():
     cfg = CONFIG["retrieval"]
     markers = cfg["spec_section_markers"]
@@ -149,10 +173,51 @@ def _spec_bm25():
     return BM25Retriever(chunks, cfg["bm25_k1"], cfg["bm25_b"], **_bm25_kwargs())
 
 
-@lru_cache(maxsize=1)
+@_singleton
 def _embedder():
     cfg = CONFIG["embedding"]
     return OpenAIEmbedder(cfg["model"], batch_size=cfg["batch_size"])
+
+
+class QueryEmbeddingCache:
+    """질문 임베딩 LRU 캐시. 캐시에 없는 질의만 모아 API 를 한 번 부른다.
+
+    같은 질문의 재시도(서버 1회 재시도, 평가 실행기 재시도)와 같은 질의 문장은 다시 임베딩하지 않는다.
+    """
+
+    def __init__(self, embed, size: int = 512):
+        self.embed, self.size = embed, int(size)
+        self.api_calls = 0
+        self._rows: OrderedDict[str, object] = OrderedDict()
+        self._lock = threading.Lock()
+
+    def __call__(self, texts: list[str], timeout: float | None = None):
+        import numpy as np
+
+        found: dict[str, object] = {}
+        with self._lock:
+            for text in texts:
+                if text in self._rows:
+                    self._rows.move_to_end(text)
+                    found[text] = self._rows[text]
+        missing = list(dict.fromkeys(t for t in texts if t not in found))
+        if missing:
+            vectors = self.embed(missing) if timeout is None else self.embed(missing, timeout=timeout)
+            with self._lock:
+                self.api_calls += 1
+                for text, vector in zip(missing, vectors):
+                    found[text] = vector
+                    if self.size > 0:
+                        self._rows[text] = vector
+                        self._rows.move_to_end(text)
+                        while len(self._rows) > self.size:
+                            self._rows.popitem(last=False)
+        return np.stack([found[t] for t in texts])
+
+
+@_singleton
+def _query_encoder() -> QueryEmbeddingCache:
+    return QueryEmbeddingCache(_embedder(), CONFIG["embedding"].get("query_cache_size", 512))
 
 
 def _vector_cache_path() -> Path:
@@ -162,12 +227,24 @@ def _vector_cache_path() -> Path:
     return ROOT / cfg["cache_dir"] / f"openai_{model}_{digest}.npy"
 
 
-@lru_cache(maxsize=1)
-def _vector():
-    return VectorRetriever(_chunks()[0], _embedder(), _vector_cache_path())
+_VECTOR: dict[str, VectorRetriever] = {}
 
 
-@lru_cache(maxsize=1)
+def _vector(require_index: bool = False) -> VectorRetriever:
+    """공식 벡터 검색기. require_index=True 이면 저장된 색인이 없을 때 만들지 않고 FileNotFoundError."""
+    with _INIT_LOCK:
+        if "retriever" not in _VECTOR:
+            _VECTOR["retriever"] = VectorRetriever(
+                _chunks()[0], _embedder(), _vector_cache_path(),
+                require_cache=require_index, query_encode=_query_encoder(),
+            )
+        return _VECTOR["retriever"]
+
+
+_vector.cache_clear = _VECTOR.clear
+
+
+@_singleton
 def _generator():
     cfg = CONFIG["generation"]
     return OpenAIResponseGenerator(
@@ -178,8 +255,12 @@ def _generator():
     )
 
 
-def warmup() -> dict:
-    """서버가 요청을 받기 전에 청크·BM25·공식 벡터 색인을 준비한다."""
+def warmup(require_index: bool = False) -> dict:
+    """서버가 요청을 받기 전에 청크·BM25·공식 벡터 색인을 준비한다.
+
+    require_index=True(공식 서버에서 BRAG_REQUIRE_OFFICIAL_INDEX=1 일 때): 현재 청크에 맞는 벡터 색인이 없으면
+    유료 임베딩으로 새로 만들지 않고 시작을 멈춘다. 기본 False 는 예전과 같다(없으면 새로 만든다).
+    """
     times: dict[str, float | bool | int | dict] = {}
     if RETRIEVAL_OVERRIDE:
         times["retrieval_override"] = RETRIEVAL_OVERRIDE  # 운영 서버에서는 비어 있어야 한다
@@ -196,7 +277,7 @@ def warmup() -> dict:
     _page_index()
     _spec_row_label_patterns()
     start = time.perf_counter()
-    vector = _vector()
+    vector = _vector(require_index=require_index)
     times["vector_ms"] = round((time.perf_counter() - start) * 1000)
     times["vector_from_cache"] = vector.from_cache
     times["vector_count"] = int(vector.matrix.shape[0])
@@ -215,7 +296,32 @@ def _citation(chunk: dict) -> dict:
     }
 
 
+def _vector_rankings(vector: VectorRetriever, queries: dict[str, str], documents: list[str],
+                     trace: Trace) -> tuple[dict[str, list[dict]], str | None]:
+    """원문·모델명 뺀 질의의 임베딩을 API 한 번으로 만들어 질의별 벡터 순위를 낸다(예전: 질의마다 1번씩 2번).
+
+    호출 시간 제한은 embedding.query_timeout_s, 요청 마감(trace.deadline)이 있으면 그 안으로 줄인다.
+    시간 초과·API 오류이면 fallback_to_bm25 일 때 ({}, 오류 문구)를 돌려준다 → 이번 질문은 BM25 신호만 쓴다.
+    """
+    emb_cfg = CONFIG["embedding"]
+    timeout = float(emb_cfg.get("query_timeout_s", 45))
+    left = trace.seconds_left()
+    if left is not None:
+        timeout = min(timeout, left - float(CONFIG["generation"].get("min_start_s", 2.0)))
+        if timeout <= 0.1:
+            return {}, "DeadlineExceeded: 임베딩을 시작할 시간이 남지 않음"
+    try:
+        hits = vector.search_many(list(queries.values()), k=CONFIG["retrieval"]["per_retriever_k"],
+                                  doc_ids=documents, timeout=timeout)
+    except (RetryableError, RetrievalError) as exc:
+        if not emb_cfg.get("fallback_to_bm25", True):
+            raise
+        return {}, f"{type(exc).__name__}: {str(exc)[:200]}"
+    return dict(zip(queries, hits)), None
+
+
 def retrieve(question: str, found: dict, trace: Trace) -> list[dict]:
+    """trace.deadline(공식 서버가 넣는 요청 마감)이 있으면 임베딩 호출 시간을 마감 안으로 줄인다."""
     cfg = CONFIG["retrieval"]
     try:
         _, by_id = _chunks()
@@ -233,11 +339,12 @@ def retrieve(question: str, found: dict, trace: Trace) -> list[dict]:
         queries["rewrite"] = rewritten
 
     rankings: dict[str, list[dict]] = {}
-    # 두 질의의 임베딩은 API 한 번에 만든다(질의마다 부르면 OpenAI 왕복이 2번이라 응답 시간이 늘어난다).
-    vector_hits = vector.search_many(list(queries.values()), k=cfg["per_retriever_k"], doc_ids=documents)
-    for (suffix, query), hits in zip(queries.items(), vector_hits):
+    # 원문·모델명 뺀 질의의 임베딩은 API 한 번으로 만든다(_vector_rankings). 순위 목록을 넣는 순서는 예전과 같다.
+    vector_hits, vector_error = _vector_rankings(vector, queries, documents, trace)
+    for suffix, query in queries.items():
         rankings[f"bm25_{suffix}"] = bm25.search(query, k=cfg["per_retriever_k"], doc_ids=documents)
-        rankings[f"vector_{suffix}"] = hits
+        if suffix in vector_hits:
+            rankings[f"vector_{suffix}"] = vector_hits[suffix]
     spec_intent = _is_spec_question(question)
     spec_weight = _spec_label_weight(question)
     if spec_weight > 0:
@@ -267,6 +374,7 @@ def retrieve(question: str, found: dict, trace: Trace) -> list[dict]:
         "query_rewrite": {"original": question, "rewritten": rewritten} if rewritten else None,
         "spec_intent": spec_intent,
         "spec_label_weight": spec_weight,
+        "vector_error": vector_error,
         "max_chunks_per_page": cfg.get("max_chunks_per_page", 0),
         "candidates": rankings | {"fused": fused},
         "final_ranking": final,
@@ -290,13 +398,25 @@ def _contexts(final: list[dict], by_id: dict) -> list[dict]:
     return [by_id[item["chunk_id"]] for item in selected]
 
 
+def _generate(text: str, contexts: list[dict], models: list[str], trace: Trace) -> dict:
+    """trace.deadline 이 있으면 남은 시간이 min_start_s 보다 적을 때 호출하지 않고, 호출 시간 제한을 남은 시간으로 줄인다."""
+    left = trace.seconds_left()
+    if left is None:
+        return _generator().generate(text, contexts, models, trace)
+    gen_cfg = CONFIG["generation"]
+    if left < float(gen_cfg.get("min_start_s", 2.0)):
+        raise DeadlineExceeded(f"요청 마감까지 {left:.1f}초 남아 생성 호출을 시작하지 않았습니다")
+    return _generator().generate(text, contexts, models, trace, timeout=min(float(gen_cfg["timeout_s"]), left))
+
+
 def answer(question: dict, trace: Trace) -> dict:
+    """trace.deadline 이 있으면(공식 서버) 그 마감 안에서만 외부 호출을 한다. 없으면(평가 실행기) 예전과 같다."""
     text = question["question"]
     found = detect_models(text)
     # 대상 10개 모델이 하나도 없고, 범위 밖 모델(표지에만 있음) 또는 두 PDF 어디에도 없는 모델명만 있으면
     # 다른 모델의 근거로 답하지 않도록 검색 없이 거부한다. 모델명이 아예 없는 질문은 두 PDF 전체를 검색한다.
     if not found["targets"] and (found["out_of_scope"] or found["unknown"]):
-        generated = _generator().generate(text, [], [], trace)
+        generated = _generate(text, [], [], trace)
         return {
             "status": "no_evidence",
             "answer": generated["answer"] or "요청한 제품은 이번 평가 대상 10개 모델에 포함되지 않습니다.",
@@ -306,7 +426,7 @@ def answer(question: dict, trace: Trace) -> dict:
 
     final = retrieve(text, found, trace)
     if not final:
-        generated = _generator().generate(text, [], found["targets"], trace)
+        generated = _generate(text, [], found["targets"], trace)
         return {
             "status": "no_evidence",
             "answer": generated["answer"] or "제공된 설명서에서 해당 정보를 확인할 수 없습니다.",
@@ -319,7 +439,7 @@ def answer(question: dict, trace: Trace) -> dict:
     if trace.retrieval is not None:
         trace.retrieval["final_context_ids"] = [c["chunk_id"] for c in contexts]
         trace.retrieval["context_chunk_ids"] = [c.get("context_chunk_ids", [c["chunk_id"]]) for c in contexts]
-    generated = _generator().generate(text, contexts, found["targets"], trace)
+    generated = _generate(text, contexts, found["targets"], trace)
     citations = [_citation(contexts[index - 1]) for index in generated["used_evidence"]]
     return {
         "status": generated["status"],

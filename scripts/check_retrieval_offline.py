@@ -44,7 +44,7 @@ FORMAL = [(r"있나요\?", "있습니까?"), (r"없나요\?", "없습니까?"), 
 
 
 class NoVector:
-    def search_many(self, queries, k=50, doc_ids=None):
+    def search_many(self, queries, k=50, doc_ids=None, timeout=None):
         return [[] for _ in queries]
 
     def search(self, query, models=None, k=50, doc_ids=None):  # 이전 커밋(질의별 호출)과 비교할 때

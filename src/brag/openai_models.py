@@ -41,11 +41,13 @@ class OpenAIEmbedder:
         for start in range(0, len(texts), self.batch_size):
             yield texts[start:start + self.batch_size]
 
-    def __call__(self, texts: list[str]):
+    def __call__(self, texts: list[str], timeout: float | None = None):
+        """timeout: 이번 호출의 시간 제한(초). 생략하면 클라이언트 기본값(timeout_s)."""
         import numpy as np
 
         if not texts:
             return np.empty((0, 0), dtype="float32")
+        per_call = {"timeout": timeout} if timeout is not None else {}
         rows: list[list[float]] = []
         for batch in self._batch(texts):
             try:
@@ -53,6 +55,7 @@ class OpenAIEmbedder:
                     model=self.model,
                     input=batch,
                     encoding_format="float",
+                    **per_call,
                 )
             except (self.sdk.APITimeoutError, self.sdk.APIConnectionError) as exc:
                 raise RetryableError(f"OpenAI 임베딩 연결 오류: {exc}", stage="retrieval") from exc
@@ -80,7 +83,10 @@ class OpenAIResponseGenerator:
         self.max_output_tokens = max_output_tokens
         self.client = client or sdk.OpenAI(timeout=timeout_s, max_retries=0)
 
-    def generate(self, question: str, contexts: list[dict], detected_models: list[str], trace: Trace) -> dict:
+    def generate(self, question: str, contexts: list[dict], detected_models: list[str], trace: Trace,
+                 timeout: float | None = None) -> dict:
+        """timeout: 이번 호출의 시간 제한(초). 공식 서버는 요청 마감까지 남은 시간으로 줄여서 넘긴다."""
+        per_call = {"timeout": timeout} if timeout is not None else {}
         try:
             response = self.client.responses.create(
                 model=self.model,
@@ -97,6 +103,7 @@ class OpenAIResponseGenerator:
                         "schema": ANSWER_SCHEMA,
                     }
                 },
+                **per_call,
             )
         except (self.sdk.APITimeoutError, self.sdk.APIConnectionError) as exc:
             raise RetryableError(f"OpenAI 생성 연결 오류: {exc}", stage="generation") from exc

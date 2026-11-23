@@ -92,7 +92,7 @@ class BatchedQueryEmbedding(unittest.TestCase):
         from brag.tracing import Trace
 
         fake = mock.Mock()
-        fake.search_many.side_effect = lambda queries, k=50, doc_ids=None: [[] for _ in queries]
+        fake.search_many.side_effect = lambda queries, k=50, doc_ids=None, timeout=None: [[] for _ in queries]
         question = "MFC-L2805DW의 피크 소비 전력은 얼마입니까?"
         with mock.patch.object(op, "_vector", return_value=fake):
             trace = Trace()

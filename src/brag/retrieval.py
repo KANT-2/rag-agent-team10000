@@ -190,31 +190,74 @@ class VectorRetriever:
     조각 벡터는 한 번 계산해 indexes/ 에 저장한다(Git 제외). 조각 파일 해시가 같으면 다시 계산하지 않는다.
     """
 
-    def __init__(self, chunks: list[dict], encode, cache_path: Path | None = None):
+    def __init__(self, chunks: list[dict], encode, cache_path: Path | None = None,
+                 require_cache: bool = False, query_encode=None):
+        """require_cache=True 이면 저장된 색인이 없거나 청크와 맞지 않을 때 새로 만들지 않고 FileNotFoundError.
+        (공식 서버: 시작할 때 몰래 전체 청크를 유료 임베딩하지 않게 한다. 색인은 scripts/build_official_index.py 로 만든다.)
+        query_encode: 질문 임베딩 함수(생략하면 encode). 공식 경로는 LRU 캐시·시간 제한이 붙은 함수를 넣는다.
+        """
         import numpy as np
 
         self.chunks, self.encode = chunks, encode
+        self.query_encode = query_encode or encode
         ids = [c["chunk_id"] for c in chunks]
-        if cache_path and Path(cache_path).exists() and Path(str(cache_path) + ".ids.json").exists() \
-                and json.loads(Path(str(cache_path) + ".ids.json").read_text(encoding="utf-8")) == ids:
-            self.matrix = np.load(cache_path)
-            self.from_cache = True
-        else:
+        self.matrix = self._load_cache(cache_path, ids) if cache_path else None
+        self.from_cache = self.matrix is not None
+        if self.matrix is None:
+            if require_cache:
+                raise FileNotFoundError(
+                    f"{cache_path} 벡터 색인이 없거나 현재 청크와 맞지 않습니다. "
+                    "먼저 python scripts/build_official_index.py 를 실행하세요.")
             self.matrix = encode([c["text"] for c in chunks])
-            self.from_cache = False
             if cache_path:
-                Path(cache_path).parent.mkdir(parents=True, exist_ok=True)
-                np.save(cache_path, self.matrix)
-                Path(str(cache_path) + ".ids.json").write_text(json.dumps(ids), encoding="utf-8")
+                self._save_cache(Path(cache_path), ids)
         self.doc_of = np.array([c["document_id"] for c in chunks])
+
+    @staticmethod
+    def _load_cache(cache_path: Path, ids: list[str]):
+        """저장본이 있고 청크 ID 목록·행 수가 모두 맞을 때만 읽는다. 아니면 None."""
+        import numpy as np
+
+        cache_path = Path(cache_path)
+        ids_path = Path(str(cache_path) + ".ids.json")
+        if not (cache_path.exists() and ids_path.exists()):
+            return None
+        if json.loads(ids_path.read_text(encoding="utf-8")) != ids:
+            return None
+        matrix = np.load(cache_path)
+        # 쓰다 만 파일이나 다른 청크의 색인을 조용히 쓰지 않는다(벡터 순서가 청크와 어긋나면 검색이 틀린다).
+        if matrix.ndim != 2 or matrix.shape[0] != len(ids):
+            return None
+        return matrix
+
+    def _save_cache(self, cache_path: Path, ids: list[str]) -> None:
+        """임시 파일에 다 쓴 뒤 os.replace 로 바꾼다. 다른 프로세스가 쓰다 만 파일을 읽지 않는다."""
+        import os
+
+        import numpy as np
+
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = cache_path.with_name(f"{cache_path.stem}.{os.getpid()}.tmp.npy")
+        np.save(tmp, self.matrix)
+        os.replace(tmp, cache_path)
+        ids_path = Path(str(cache_path) + ".ids.json")
+        tmp_ids = ids_path.with_name(f"{ids_path.name}.{os.getpid()}.tmp")
+        tmp_ids.write_text(json.dumps(ids), encoding="utf-8")
+        os.replace(tmp_ids, ids_path)
 
     def search(self, query: str, models: list[str] | None = None, k: int = 50,
                doc_ids: list[str] | None = None) -> list[dict]:
         return self.search_many([query], k=k, doc_ids=doc_ids)[0]
 
-    def search_many(self, queries: list[str], k: int = 50, doc_ids: list[str] | None = None) -> list[list[dict]]:
-        """질의 여러 개를 임베딩 호출 한 번으로 찾는다(공식 경로의 원문·모델명 뺀 질의: API 왕복 2번 → 1번)."""
-        return [self._rank(q, k, doc_ids) for q in self.encode(list(queries))] if queries else []
+    def search_many(self, queries: list[str], k: int = 50, doc_ids: list[str] | None = None,
+                    timeout: float | None = None) -> list[list[dict]]:
+        """질의 여러 개를 임베딩 호출 한 번으로 찾는다(공식 경로의 원문·모델명 뺀 질의: API 왕복 2번 → 1번).
+        timeout 은 그 임베딩 호출의 시간 제한(초). 주지 않으면 query_encode 의 기본값을 쓴다."""
+        if not queries:
+            return []
+        texts = list(queries)
+        vectors = self.query_encode(texts) if timeout is None else self.query_encode(texts, timeout=timeout)
+        return [self._rank(q, k, doc_ids) for q in vectors]
 
     def _rank(self, q, k: int, doc_ids: list[str] | None) -> list[dict]:
         import numpy as np

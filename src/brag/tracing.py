@@ -26,6 +26,7 @@ trace 에 기록한 호출·토큰은 오류나 시간 초과가 나도 그때�
 from __future__ import annotations
 
 import threading
+import time
 from dataclasses import dataclass, field
 
 
@@ -56,7 +57,13 @@ class Trace:
     retrieval: dict | None = None
     query_used: str | None = None
     cache_hit: bool = False
+    # 이 질문의 마감(time.monotonic() 기준 초). 공식 서버가 넣는다. None 이면 각 호출의 기본 시간 제한만 쓴다.
+    deadline: float | None = None
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+
+    def seconds_left(self) -> float | None:
+        """마감까지 남은 초. 마감이 없으면 None."""
+        return None if self.deadline is None else self.deadline - time.monotonic()
 
     def add_call(self, model: str, input_tokens: int, output_tokens: int,
                  cost_usd: float | None = None, measured: bool = True, purpose: str = "generation") -> None:

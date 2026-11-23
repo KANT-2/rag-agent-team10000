@@ -10,6 +10,7 @@ import asyncio
 import json
 import os
 import sys
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
@@ -25,15 +26,24 @@ load_dotenv(ROOT / ".env", override=False)
 from brag.official_pipeline import (  # noqa: E402
     CONFIG,
     OFFICIAL_DOCUMENT_IDS,
+    DeadlineExceeded,
     answer,
     warmup,
 )
-from brag.tracing import Trace  # noqa: E402
+from brag.tracing import RetryableError, Trace  # noqa: E402
 
 GENERATION_MODEL = CONFIG["generation"]["model"]
 EMBEDDING_MODEL = CONFIG["embedding"]["model"]
 REQUEST_TIMEOUT_S = float(CONFIG["server"]["request_timeout_s"])
 MAX_RESPONSE_BYTES = int(CONFIG["server"]["max_response_bytes"])
+# 파이프라인 마감 = 요청 시작 + REQUEST_TIMEOUT_S - DEADLINE_MARGIN_S. 마감 뒤에는 새 유료 호출을 시작하지 않고,
+# 이미 시작한 호출도 마감까지 남은 시간만큼만 기다린다(504 뒤에 뒤늦게 생성 호출이 나가지 않게).
+DEADLINE_MARGIN_S = float(CONFIG["server"].get("deadline_margin_s", 3))
+# 네트워크·5xx(RetryableError)는 마감까지 이만큼 이상 남았을 때만 1회 재시도한다(발제문: 최대 1회, 시간·비용 포함).
+MIN_RETRY_BUDGET_S = float(CONFIG["server"].get("min_retry_budget_s", 10))
+# 선택: BRAG_REQUIRE_OFFICIAL_INDEX=1 이면 저장된 공식 벡터 색인이 없을 때 새로 만들지 않고 서버 시작을 멈춘다.
+# 기본(설정 안 함)은 예전과 같다: 색인이 없거나 청크와 맞지 않으면 시작할 때 새로 만든다(약 42초, 유료 임베딩).
+REQUIRE_INDEX_ON_START = os.environ.get("BRAG_REQUIRE_OFFICIAL_INDEX") in {"1", "true", "True"}
 
 
 class InvokeRequest(BaseModel):
@@ -69,7 +79,7 @@ class InvokeResponse(BaseModel):
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     if os.environ.get("BRAG_SKIP_OFFICIAL_WARMUP") not in {"1", "true", "True"}:
-        await asyncio.to_thread(warmup)
+        await asyncio.to_thread(warmup, require_index=REQUIRE_INDEX_ON_START)
     yield
 
 
@@ -180,14 +190,26 @@ def _build_response(result: dict, trace: Trace) -> InvokeResponse:
     return response
 
 
+def _answer_until(question: dict, trace: Trace) -> dict:
+    """trace.deadline 안에서 answer 를 실행한다. RetryableError 는 시간이 충분히 남았을 때만 1회 재시도한다.
+    같은 trace 를 써서 두 시도의 실제 사용량이 모두 합산된다(질문 임베딩은 캐시되어 다시 부르지 않는다)."""
+    try:
+        return answer(question, trace)
+    except RetryableError:
+        left = trace.seconds_left()
+        if left is not None and left < MIN_RETRY_BUDGET_S:
+            raise
+    return answer(question, trace)
+
+
 @app.post("/agent/invoke", response_model=InvokeResponse)
 async def invoke(request: InvokeRequest) -> InvokeResponse:
-    trace = Trace()
+    trace = Trace(deadline=time.monotonic() + REQUEST_TIMEOUT_S - DEADLINE_MARGIN_S)
 
     try:
         result = await asyncio.wait_for(
             asyncio.to_thread(
-                answer,
+                _answer_until,
                 {
                     "question": request.question,
                     "question_id": request.request_id,
@@ -199,7 +221,7 @@ async def invoke(request: InvokeRequest) -> InvokeResponse:
 
         return _build_response(result, trace)
 
-    except asyncio.TimeoutError as exc:
+    except (asyncio.TimeoutError, DeadlineExceeded) as exc:
         raise HTTPException(
             status_code=504,
             detail="agent request timed out",
