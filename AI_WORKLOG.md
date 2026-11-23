@@ -976,7 +976,7 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
 - PR #7은 리뷰만 수행하고 병합하지 않았다. 병합 여부는 팀이 결정한다.
 
 
-### 2026-11-23 (오후) — 장충만 + Claude · 생성 모델 2개 비교 (PR #7 추가 커밋)
+### 2026-11-23 (오후) — 장충만 + Claude · 생성 모델 2개 비교 (PR #7 병합 뒤 커밋 → 새 PR, 브랜치 `feat/gen-prompt-cache-luna`)
 
 **결정·확인**
 - 수업에서 OpenAI API 키를 지급받았다(장충만). 수업 실습용 외부 전송 허용으로 판단해 `allow_external_api: true`로 바꿨다.
@@ -1025,7 +1025,7 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
 3. (장충만) 부당 거부를 줄이는 프롬프트 수정 → 연습용으로 비교. 캐싱 또는 리라이트 효과 측정은 이미 리라이트가 있음(검색 담당 기록 참고)
 4. (조영우 복귀 후) 채점 검증, 시험용 1회 채점
 
-### 2026-11-23 (저녁) — 장충만 + Claude · 프롬프트 p2, 답변 캐시 (PR #7 추가 커밋)
+### 2026-11-23 (저녁) — 장충만 + Claude · 프롬프트 p2, 답변 캐시 (PR #7 병합 뒤 커밋 → 새 PR, 브랜치 `feat/gen-prompt-cache-luna`)
 
 **작업 내용과 변경 파일**
 - 프롬프트 버전 선택: `src/brag/generate.py`의 `PROMPTS`(p1, p2)와 `system_prompt()`, `configs/generation.yaml`의 `prompt_version`(기본 p1), `BRAG_PROMPT_VERSION`
