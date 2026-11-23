@@ -10,3 +10,7 @@ claude:
   max_tokens: 4096
   timeout_s: 45                 # 문항 제한 60초 안에서 재시도 여유를 남김
   fallbacks: default            # 거절 시 서버가 다른 모델로 이어서 답함 (지원 모델만, served_model 로 기록)
+# 화면(app/streamlit_app.py)의 "생성 모델 비교"에서 고를 수 있는 Claude 모델. claude.model 은 자동으로 포함된다.
+# 화면 전용이라 평가 설정 해시에는 넣지 않는다(answer._load_config 에서 뺌).
+compare_models:
+  - claude-haiku-5-5

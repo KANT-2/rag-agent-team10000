@@ -877,3 +877,41 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
 **Codex가 이어서 볼 만한 것 (제안)**
 - B와 C 기본값 재판단은 Codex 의견대로 생성 연결 뒤 답변 정확도 → 근거 정확도 → P95 순으로 한다. 생성은 외부 API 정책 확인(장충만) 전이라 아직 못 한다.
 - 팀원 작업 순서와 요청문은 `docs/START_HERE.md`에 있다.
+
+### 2026-11-23 — 장충만 + Claude (생성·화면 담당, 브랜치 `feat/gen-ui-models-cost`)
+
+**외부 API 정책 확인 (미확인)**
+- 발제문 Notion 페이지는 TeamSparta 로그인이 필요해 읽지 못했다. 장충만이 알려 준 RAG League 포털도 로그인이 필요해 정책을 확인하지 못했다.
+- 그래서 `allow_external_api: false`를 그대로 두었다. Claude 생성과 생성 모델 2개 실측 비교는 **아직 못 했다**.
+
+**재실행 결과 (실측, 장충만 PC)**
+- Windows 11, RTX 5060 Laptop 8GB, Python 3.12.10(`py install 3.12`로 새로 설치), torch 2.11.0+cu128(CUDA 사용 가능), pymupdf 2.1, streamlit 1.67.0, anthropic 2.12.0
+- `fetch_sources.py --verify`: 두 PDF 모두 [일치]
+- `build_chunks.py`: 조각 **4,212개**(잉크젯 1,552, 레이저 2,660). 기록된 4,066개와 다르다.
+- `unittest`: `main` 상태에서 72개 중 **2개 실패**. 둘 다 `test_ingest.RealChunks`
+  - `test_lan_row_excludes_hl_l2464dw`: LAN 행 적용 모델에 HL-L2464DW가 들어감
+  - `test_print_speed_row_has_its_own_footnotes`: 인쇄 속도 행에 "무선 LAN" 각주가 없음
+  - 조각 수와 함께 추출 결과가 PC마다 다를 수 있다는 신호다. 원인은 미확인(데이터 담당 확인 필요).
+
+**작업 내용과 변경 파일**
+- `src/brag/answer.py`
+  - `answer(question, trace, generator=None, shared_retrieval=None)`: 생성기를 질문마다 바꿀 수 있다. 같은 `shared_retrieval` dict를 넘기면 검색을 한 번만 하고 다음 모델은 그 근거를 그대로 쓴다(`replayed_from: shared_retrieval`). 평가 실행기는 인자 2개만 쓰므로 기존 동작은 같다.
+  - `generator_options()`, `default_generator_spec()`: 생성기 목록. Claude는 `allow_external_api`가 false면 사용 불가로 표시한다.
+  - `meta.generator`를 `none` / `extractive` / `claude:<모델>` 형식으로 기록한다.
+- `configs/generation.yaml`: 화면 비교용 `compare_models`(claude-haiku-5-5). 평가 설정 해시에는 넣지 않는다.
+- `app/streamlit_app.py`
+  - 사이드바에서 생성 모델을 여러 개 고르면 **검색 1회 → 모델마다 같은 근거로 답변**을 나란히 보여 준다.
+  - 근거 표에 **적용 모델** 열 추가(`unresolved`·`document_default`면 괄호로 알림).
+  - 모델별 **생성 모델 이름(실제 응답 모델)·응답 시간·토큰·비용** 표시.
+  - 외부 API가 꺼져 있으면 Claude 모델이 잠긴 이유를 사이드바에 표시.
+- 테스트: `tests/test_answer_compare.py` 4개(검색 1회 재사용, 생성기 교체, 외부 API 꺼짐 차단, 설정 해시 불변), `tests/test_app.py` 2개 추가와 1개 보강.
+
+**검증 (실측)**
+- 전체 테스트 78개 중 76개 통과. 실패 2개는 위 `test_ingest` 2개로, 이번 변경 전에도 실패했다.
+- BM25로 화면을 실제로 띄워 "MFC-L2805DW에 NFC 기능이 있나요?"를 `none`+`extractive`로 비교했다. 같은 근거 5개, 상태·답변·근거 표·생성 모델·토큰·비용이 모델별로 나왔다(검색 2 ms).
+- C 구성(BGE-M3·재정렬)으로 화면 실행, Claude 호출: **미실행**.
+
+**다음 할 일**
+1. (장충만) 강사님께 외부 API 전송 허용과 예산을 확인한다. 허용되면 `allow_external_api: true`, `.env`에 API 키, 연습용 50문항 검색 실행을 저장한 뒤 `BRAG_REPLAY_RUN`으로 opus/haiku를 비교한다. 허용되지 않으면 로컬 생성 모델 2개를 제안한다.
+2. (안중섭) 조각 수 4,212 vs 4,066, `test_ingest` 2개 실패의 원인을 확인한다.
+3. (누구든) 이 PR을 리뷰한다.

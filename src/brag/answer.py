@@ -80,6 +80,7 @@ def _load_config() -> dict:
         gen["claude"]["model"] = env["BRAG_GEN_MODEL"]
     if "BRAG_GEN_EFFORT" in env:
         gen["claude"]["effort"] = env["BRAG_GEN_EFFORT"]
+    gen.pop("compare_models", None)  # 화면 전용 목록: 평가 설정 해시가 바뀌지 않게 뺀다
     if gen["generator"] != "claude":
         gen.pop("claude")
     gen["prompt_version"] = PROMPT_VERSION if gen["generator"] != "none" else "none"
@@ -122,21 +123,53 @@ def _reranker():
     return Reranker(load_st_cross_encoder(r["model"], r.get("device"), r["max_length"], r["batch_size"]))
 
 
-@lru_cache(maxsize=1)
-def _generator():
+EXTERNAL_API_OFF = ("allow_external_api=false: 수업 정책·이용 조건 확인 전에는 매뉴얼 내용을 외부 API로 보내지 않습니다 "
+                    "(configs/generation.yaml)")
+
+
+def default_generator_spec() -> str:
+    """설정 파일(또는 환경변수)로 정한 기본 생성기. 'none' | 'extractive' | 'claude:<모델>'"""
     g = CONFIG["generation"]
-    kind = g["generator"]
+    return f"claude:{g['claude']['model']}" if g["generator"] == "claude" else g["generator"]
+
+
+def _gen_yaml() -> dict:
+    return yaml.safe_load((ROOT / "configs" / "generation.yaml").read_text(encoding="utf-8"))
+
+
+def generator_options() -> list[dict]:
+    """화면에서 고를 수 있는 생성기 목록. [{spec, label, available, reason}]
+
+    claude 모델은 configs/generation.yaml 의 claude.model 과 compare_models 에서 가져온다.
+    allow_external_api 가 false 이면 available=False (화면에서 골라도 호출하지 않고 생성 오류로 표시).
+    """
+    raw = _gen_yaml()
+    allowed = bool(raw.get("allow_external_api"))
+    opts = [{"spec": "none", "label": "생성 안 함 (검색 근거만)", "available": True, "reason": None},
+            {"spec": "extractive", "label": "extractive (모델 없는 기준점)", "available": True, "reason": None}]
+    models = list(dict.fromkeys([raw.get("claude", {}).get("model")] + list(raw.get("compare_models") or [])))
+    for m in filter(None, models):
+        opts.append({"spec": f"claude:{m}", "label": f"Claude {m}", "available": allowed,
+                     "reason": None if allowed else EXTERNAL_API_OFF})
+    return opts
+
+
+@lru_cache(maxsize=8)
+def _generator(spec: str | None = None):
+    """spec 이 None 이면 설정 파일의 기본 생성기. 화면의 모델 비교는 spec 으로 생성기만 바꾼다."""
+    spec = spec or default_generator_spec()
+    kind, _, model = spec.partition(":")
     if kind == "none":
         return None
     if kind == "extractive":
         return ExtractiveGenerator()
     if kind == "claude":
-        if not g.get("allow_external_api"):
-            raise GenerationError("allow_external_api=false: 수업 정책·이용 조건 확인 전에는 매뉴얼 내용을 외부 API로 보내지 않습니다 "
-                                  "(configs/generation.yaml)")
-        c = g["claude"]
-        return ClaudeGenerator(c["model"], c["effort"], c["max_tokens"], c["timeout_s"], c.get("fallbacks"))
-    raise ValueError(f"generator 는 none / extractive / claude 중 하나여야 합니다: {kind}")
+        raw = _gen_yaml()
+        if not raw.get("allow_external_api"):
+            raise GenerationError(EXTERNAL_API_OFF)
+        c = {**raw["claude"], **CONFIG["generation"].get("claude", {})}  # 환경변수(BRAG_GEN_EFFORT 등) 반영
+        return ClaudeGenerator(model or c["model"], c["effort"], c["max_tokens"], c["timeout_s"], c.get("fallbacks"))
+    raise ValueError(f"generator 는 none / extractive / claude:<모델> 중 하나여야 합니다: {spec}")
 
 
 @lru_cache(maxsize=1)
@@ -262,7 +295,14 @@ def retrieve(text: str, found: dict, trace: Trace) -> list[dict]:
     return final
 
 
-def answer(question: dict, trace: Trace) -> dict:
+def answer(question: dict, trace: Trace, generator: str | None = None, shared_retrieval: dict | None = None) -> dict:
+    """질문 1개 처리. 평가 실행기는 (question, trace)만 넘긴다.
+
+    화면의 생성 모델 비교용 선택 인자
+    - generator: 'none' | 'extractive' | 'claude:<모델>' (생략하면 설정 파일 기본값)
+    - shared_retrieval: 같은 dict 를 여러 번 넘기면 첫 호출의 검색 결과를 재사용한다
+      → 모델마다 같은 근거·같은 프롬프트로 답한다 (BRAG_REPLAY_RUN 의 화면판)
+    """
     text = question["question"]
     found = detect_models(text)
 
@@ -278,18 +318,26 @@ def answer(question: dict, trace: Trace) -> dict:
 
     by_id = _chunks()[1]
     replayed = _replay().get(question.get("question_id"))
+    shared = shared_retrieval.get(text) if shared_retrieval is not None else None
     if replayed:  # 생성 모델 비교: 이전 실행과 똑같은 근거를 쓴다
         trace.retrieval = {**replayed, "replayed_from": CONFIG["generation"]["replay_run"]}
         final = replayed.get("final_ranking") or []
+    elif shared:  # 화면 비교: 앞 모델이 쓴 검색 결과를 그대로 쓴다
+        trace.retrieval = {**shared, "replayed_from": "shared_retrieval"}
+        final = shared.get("final_ranking") or []
     else:
         final = retrieve(text, found, trace)
+        if shared_retrieval is not None:
+            shared_retrieval[text] = trace.retrieval
+    spec = generator or default_generator_spec()
     if not final:
         return {"status": "no_evidence", "answer": "매뉴얼에서 관련 근거를 찾지 못했습니다.", "citations": [],
-                "meta": {"detected_models": found, "generator": CONFIG["generation"]["generator"]}}
+                "meta": {"detected_models": found, "generator": spec}}
 
-    gen = _generator()
-    meta = {"detected_models": found, "generator": CONFIG["generation"]["generator"],
-            "prompt_version": CONFIG["generation"]["prompt_version"], "retriever": trace.retrieval.get("retriever")}
+    gen = _generator(spec)
+    meta = {"detected_models": found, "generator": spec,
+            "prompt_version": PROMPT_VERSION if gen is not None else "none",
+            "retriever": trace.retrieval.get("retriever")}
     if gen is None:  # 생성 없이 검색 근거만
         cites = [citation(by_id[c["chunk_id"]]) for c in final[: CONFIG["citations_k"]]]
         return {"status": "answered",
