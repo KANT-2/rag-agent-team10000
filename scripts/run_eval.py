@@ -18,6 +18,7 @@ from datetime import datetime
 from pathlib import Path
 
 import yaml
+from dotenv import load_dotenv
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -26,6 +27,8 @@ from brag.runner import git_state, load_pipeline, load_questions, run_questions,
 
 
 def main() -> int:
+    # 공식 API와 동일하게 로컬 .env를 읽되 기존 환경변수를 우선한다.
+    load_dotenv(ROOT / ".env", override=False)
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="replace")
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
