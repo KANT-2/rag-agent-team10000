@@ -14,6 +14,15 @@ def meta(run_id, ids, sha="same"):
     return {"run_id": run_id, "questions_sha256": sha, "question_ids": ids}
 
 
+class Composite(unittest.TestCase):
+    def test_league_weights_and_pending_grading(self):
+        self.assertEqual(compare_runs.composite(0.9, 1.0), "93.00")
+        self.assertEqual(compare_runs.composite(1.0, 1.0), "100.00")
+        self.assertEqual(compare_runs.composite(0.0, 0.0), "0.00")
+        self.assertEqual(compare_runs.composite(1.0, None), "—")
+        self.assertEqual(compare_runs.composite(None, 1.0), "—")
+
+
 class QuestionWarnings(unittest.TestCase):
     def test_same_questions_no_warning(self):
         self.assertEqual(question_warnings([meta("A", ["q1", "q2", "q3"]), meta("B", ["q1", "q2", "q3"])]), [])

@@ -24,6 +24,12 @@ def pct(v):
     return "—" if v is None else f"{v * 100:.1f}%"
 
 
+def composite(answer_accuracy: float | None, evidence_accuracy: float | None) -> str:
+    if answer_accuracy is None or evidence_accuracy is None:
+        return "—"
+    return f"{100 * (0.70 * answer_accuracy + 0.30 * evidence_accuracy):.2f}"
+
+
 def question_warnings(metas: list[dict]) -> list[str]:
     """실행 기록(run_meta)들이 같은 질문으로 돌았는지 확인해 경고 문장 목록을 돌려준다. 문제없으면 []."""
     out = []
@@ -80,12 +86,15 @@ def main() -> int:
             return 1
         metas.append(meta)
         k = m["k"]
-        rows.append([meta["run_id"], meta["pipeline"], meta["config_hash"], pct(s["answer_accuracy"]),
-                     pct(s["evidence_accuracy"]), pct(s[f"hit_at_{k}"]), str(s["latency"]["p95_ms"]),
+        answer, evidence = s["answer_accuracy"], s["evidence_accuracy"]
+        rows.append([meta["run_id"], meta["pipeline"], meta["config_hash"], composite(answer, evidence),
+                     pct(answer), pct(evidence), pct(s[f"hit_at_{k}"]), pct(s.get("abstention_accuracy")),
+                     str(s["latency"]["p95_ms"]),
                      str(s["usage"]["avg_total_tokens"]), str(s["usage"]["cost_per_question"]),
                      pct(s["success_rate"]), str(s["n_questions"])])
 
-    head = ["run_id", "pipeline", "설정", "AnswerAcc", "EvidenceAcc", f"Hit@{k}", "P95 ms", "평균 토큰", "문항당 비용", "성공률", "문항"]
+    head = ["run_id", "pipeline", "설정", "Composite", "AnswerAcc", "EvidenceAcc", f"Hit@{k}", "Abstention",
+            "P95 ms", "평균 토큰", "문항당 비용", "성공률", "문항"]
     print("| " + " | ".join(head) + " |")
     print("| " + " | ".join("---" for _ in head) + " |")
     for r in rows:

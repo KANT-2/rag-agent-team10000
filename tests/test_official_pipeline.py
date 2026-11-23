@@ -125,3 +125,42 @@ class RetrievalOverride(unittest.TestCase):
         out = self._import_with('{"context_kk": 3}')
         self.assertNotEqual(out.returncode, 0)
         self.assertIn("context_kk", out.stderr)
+
+
+class ControlPanelProcedureRetrieval(unittest.TestCase):
+    def test_prioritizes_numbered_instructions_for_the_requested_model(self):
+        from unittest.mock import Mock, patch
+
+        from brag import official_pipeline as op
+        from brag.models import detect_models
+        from brag.tracing import Trace
+
+        document = {"document_id": "laser_ko", "applicable_models": ["MFC-L2805DW"]}
+        chunks = [
+            {**document, "chunk_id": "table", "page_pdf": 1, "chunk_type": "table_row",
+             "text": "[자동 절전 설정] | 이 메뉴에서 절전 시간을 변경합니다."},
+            {**document, "chunk_id": "other-model", "page_pdf": 2, "chunk_type": "text",
+             "text": "1. [자동 절전 설정]을 선택합니다.\n2. 확인을 누릅니다.",
+             "applicable_models": ["MFC-L2885DW"]},
+            {**document, "chunk_id": "steps", "page_pdf": 3, "chunk_type": "text",
+             "text": "1. [자동  절전 설정]을 선택합니다.\n2. 원하는 시간을 선택해 확인을 누릅니다."},
+        ]
+        by_id = {c["chunk_id"]: c for c in chunks}
+        bm25 = Mock()
+        bm25.search.return_value = [{"chunk_id": c["chunk_id"], "rank": rank}
+                                   for rank, c in enumerate(chunks, 1)]
+        vector = Mock()
+        vector.search_many.side_effect = lambda queries, **kwargs: [[] for _ in queries]
+        cfg = {**op.CONFIG["retrieval"], "procedure_step_boost": 0.25}
+        with patch.object(op, "_chunks", return_value=(chunks, by_id)), \
+                patch.object(op, "_bm25", return_value=bm25), \
+                patch.object(op, "_vector", return_value=vector), \
+                patch.object(op, "_spec_label_weight", return_value=0), \
+                patch.dict(op.CONFIG, retrieval=cfg):
+            question = "MFC-L2805DW에서 [자동 절전 설정]을 어떻게 변경합니까?"
+            ranking = op.retrieve(question, detect_models(question), Trace())
+            self.assertEqual([r["chunk_id"] for r in ranking], ["steps", "table", "other-model"])
+
+            question = "MFC-L2805DW는 [자동 절전 설정]을 지원합니까?"
+            ranking = op.retrieve(question, detect_models(question), Trace())
+            self.assertEqual([r["chunk_id"] for r in ranking], ["table", "other-model", "steps"])

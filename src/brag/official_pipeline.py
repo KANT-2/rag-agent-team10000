@@ -43,6 +43,8 @@ OFFICIAL_DOCUMENT_IDS = {
     "inkjet_ko": "MAN-INKJET-CVT830",
     "laser_ko": "MAN-LASER-CVL2508",
 }
+MENU_LABEL = re.compile(r"\[([^\[\]\r\n]+)\]")
+NUMBERED_STEP = re.compile(r"^[ \t]*\d{1,2}\.[ \t]+(.+)$", re.MULTILINE)
 
 
 @lru_cache(maxsize=1)
@@ -222,6 +224,30 @@ def _citation(chunk: dict) -> dict:
     }
 
 
+def _menu_labels(text: str) -> set[str]:
+    return {"".join(label.split()).casefold() for label in MENU_LABEL.findall(text)}
+
+
+def _prioritize_menu_steps(fused: list[dict], by_id: dict, question: str, targets: list[str], boost: float) -> None:
+    if boost <= 0 or len(targets) != 1:
+        return
+    labels = _menu_labels(question)
+    outside_menu = MENU_LABEL.sub(" ", question)
+    if not labels or not _is_procedure_question(outside_menu) or not re.search(r"설정|변경|선택", outside_menu):
+        return
+    model = targets[0]
+    for item in fused:
+        chunk = by_id[item["chunk_id"]]
+        if chunk.get("chunk_type") != "text" or model not in (chunk.get("applicable_models") or []):
+            continue
+        steps = NUMBERED_STEP.findall(chunk["text"])
+        if len(steps) >= 2 and labels & _menu_labels("\n".join(steps)):
+            item["score"] = round(item["score"] * (1 + boost), 6)
+    fused.sort(key=lambda item: -item["score"])
+    for rank, item in enumerate(fused, 1):
+        item["rank"] = rank
+
+
 def retrieve(question: str, found: dict, trace: Trace) -> list[dict]:
     cfg = CONFIG["retrieval"]
     try:
@@ -253,6 +279,7 @@ def retrieve(question: str, found: dict, trace: Trace) -> list[dict]:
         )
     weights = {"bm25_spec_labels": spec_weight} if spec_weight > 0 else None
     fused = rrf_fuse(rankings, k=cfg["rrf_k"], weights=weights)
+    _prioritize_menu_steps(fused, by_id, question, found["targets"], cfg.get("procedure_step_boost", 0))
     # Hit@5 는 쪽 단위다. 같은 쪽 청크가 상위 5개를 독차지하지 않게 쪽마다 max_chunks_per_page 개만
     # 앞에 두고 나머지는 순서를 지킨 채 뒤로 미룬다. 각 쪽의 첫 청크 순서는 그대로라 쪽 단위 적중은 줄지 않는다.
     ranked = diversify_pages(fused, by_id, cfg.get("max_chunks_per_page", 0))
