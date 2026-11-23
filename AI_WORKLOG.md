@@ -1312,3 +1312,23 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
 - `ext-spec-005/007/009` 검색 누락, `ext-model_diff-005` 5위 근거의 4개 컨텍스트 제한, `ext-howto-009` 모델별 조작법 선택 문제를 우선 확인한다.
 - 검색 알고리즘 개선 및 성능 향상은 **미구현·미측정**. 다른 팀원 변경과 충돌하지 않도록 별도 PR과 전후 비교가 필요하다.
 
+### 2026-11-23 — 양성용 + ChatGPT · 로컬 공식 평가 실행 시 .env 자동 로드 누락 수정
+
+**확인된 재현 사례**
+- 로컬 `python scripts/run_eval.py --questions ... --pipeline brag.official_pipeline:answer` 실행에서 공식 임베딩 워밍업 중 `openai.OpenAIError: Missing credentials`가 발생했다.
+- 같은 `.env`를 `python-dotenv`로 먼저 읽으면 1문항과 10/50문항 평가가 실행됐다. 공식 API 서버는 기존부터 `.env`를 자동 로드한다.
+
+**변경 파일**
+- `scripts/run_eval.py`: 평가 전 `load_dotenv(ROOT / ".env", override=False)` 실행. 기존 환경변수 우선, 키 값 출력·기록 금지.
+- `tests/test_run_eval_env.py`: 네트워크 없이 `.env` 로드 선행 및 `override=False` 확인용 회귀 테스트 추가.
+
+**검증**
+- 로컬 기존 오류 재현 및 수동 우회 성공: 사용자 PC에서 **실측**.
+- 수정 이후 전체/단위 테스트: **미실행**(GitHub 연결에서 파일만 수정, 로컬 런타임 없음).
+- GitHub Actions: 저장소 `.github/workflows` 경로 부재로 자동 테스트 실행을 확인할 수 없음.
+- 검색 알고리즘, 공식 API, 청크, 임베딩 및 성능 수치: **변경 없음**.
+
+**다음 작업**
+- PR 리뷰 전 `python -m unittest discover -s tests -v`를 실제 로컬 또는 CI에서 실행해 결과 기록.
+- 공식 평가 1문항을 직접 `run_eval.py`로 실행하여 인증 오류 재발 여부 확인(추가 API 비용 발생 가능).
+
