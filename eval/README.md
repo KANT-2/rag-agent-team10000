@@ -4,6 +4,7 @@
 | --- | --- | --- |
 | `questions.example.jsonl` | 형식 예시 (가짜 질문) | O |
 | `dev_questions.jsonl` | 공식 학생용 공개 DEV 10문항 (`origin: public_dev`, 답변 가능 8·정보 부족 2) | O |
+| `dev_questions.checks.json` | DEV 10문항 원문 대조용 (정답 쪽에 있어야 할 문자열 / 근거 없음 문항은 없어야 할 문자열). `python scripts/verify_questions.py --questions eval/dev_questions.jsonl --checks eval/dev_questions.checks.json` → 10/10 | O |
 | `extended_questions.jsonl` | **팀 내부 검증 질문 50개** (`origin: extended`) | O |
 | `extended_questions.md` | 위 50개를 사람이 읽기 쉽게 정리한 표 (질문·정답 요점·정답 쪽) | O |
 | `extended_questions.checks.json` | 원문 대조 기준: 정답 쪽에 있어야 할 핵심 사실 문자열, 근거 없음 질문의 검색어 | O |

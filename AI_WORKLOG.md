@@ -1157,6 +1157,39 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
 2. (장충만, PR #10) `main`의 공개 DEV 파일을 유지하고 중복 제거, checks ID 대문자 일치, 개선 전 보고서 표시 정리 후 재리뷰 요청.
 3. PR #9·#10 갱신 전에는 병합하지 않는다.
 
+### 2026-11-23 (밤) — 장충만 + Claude · 공개 DEV 10문항 첫 실행 (PR #11 개선 전 기준선)
+
+> 이 기록은 **PR #11 개선 전**, 내부 `brag.answer` 경로의 결과다. 공식 API(`official_pipeline.py`) 결과가 아니다. 공식 API 개선 결과(DEV Answer 10/10)는 위 PR #11 기록을 본다.
+> PR #10은 리뷰에 따라 축소했다. DEV 질문 파일은 main(PR #11)의 `eval/dev_questions.jsonl`(DEV-01~DEV-10)을 그대로 쓰고, 이 PR에는 원문 대조 파일과 개선 전 보고서만 남긴다.
+
+**작업 내용과 변경 파일**
+- `eval/dev_questions.jsonl`·`.checks.json`(새 파일, `origin: public_dev`)
+  - RAG League 학생 공개 문서(`GilbertMoon/ai-agent-practice` → `rag-league/student/evaluation_practice.md`)의 DEV 10문항을 옮겼다. 답변 가능 8, 거부 2다.
+  - 공개 문서의 정답·쪽수를 그대로 믿지 않고 PDF 원문과 대조했다. `verify_questions.py` 결과 10/10 통과.
+  - 거부 2문항(A/S 운영 시간, 누적 판매량)은 두 PDF 검색 0건을 확인했다.
+- `eval/README.md` 표 갱신, 실행 보고서 3개(`reports/1123_dev10_*`, 원문 없음)
+
+**실행 결과 (실측, 최신 main 청커 v0.3, PyMuPDF 2.1)**
+
+| 구성 | Hit@5 (분모 8) | Answer Accuracy | 비고 |
+| --- | ---: | ---: | --- |
+| C + 리라이트 + gpt-6-luna(p1) `1123_dev10_C_luna` | 5/8 (62.5%) | 70.0% (Claude 채점 초안) | 거부 2문항 정답, 부당 거부 2, 오답 1, P95 3.45초, 문항당 $0.0002 |
+| B Hybrid, 생성 없음 `1123_dev10_hybrid_none` | 5/8 | — | P95 24 ms |
+| BM25, 생성 없음 `1123_dev10_bm25_none` | 5/8 | — | P95 3 ms |
+
+- 세 구성 모두 같은 3문항을 놓쳤다. 셋 다 **사양표의 일반 항목** 질문이다.
+  - `dev-01` 프린터 유형(잉크젯 p456)
+  - `dev-02` 인쇄 방법(레이저 p622)
+  - `dev-06` 유선 LAN(레이저 p627)
+- 정답 쪽 순위(C 구성 로그): Vector(리라이트) 3위·RRF 결합 7~9위였는데, 재정렬 후 19~24위로 밀렸다. 결합 단계에서도 상위 5개 밖이다.
+- `dev-06`은 연습용 `ext-model_diff-004`(HL-L2464DW 유선 LAN)와 같은 유형이다. 공개 문서도 "유사 제품 간 기능 구분" 핵심 난이도로 꼽는다.
+- 공개 문서는 Hit@5 6/8 이상을 '좋음', 4~5/8을 '보통(청킹·토큰화 점검)'으로 본다. 지금은 '보통'이다.
+
+**다음 할 일**
+- (양성용·안중섭) 사양표 일반 항목이 상위 5개에 들도록 개선. 예: 사양표 행 조각에 '사양 > 일반 사양' 같은 절 이름 보강, 재정렬 입력 길이 조정(제안, 미실험). **DEV 10문항에 과적합하지 않도록** 연습용 50문항과 함께 확인한다.
+- (양성용) PR #8 공식 API 평가에도 같은 `eval/dev_questions.jsonl`을 쓰면 된다.
+- (장충만) DEV 채점표의 Claude 초안 확인
+
 ### 2026-11-23 (저녁) — 장충만 + Claude · 프롬프트 p2, 답변 캐시 (PR #7 병합 뒤 커밋 → 새 PR, 브랜치 `feat/gen-prompt-cache-luna`)
 
 **작업 내용과 변경 파일**
@@ -1215,4 +1248,3 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
 **검증 (실측, 장충만 PC, Python 3.12.10, PyMuPDF 1.26.7)**
 - `requirements.txt`(main 고정 버전)를 설치하고 조각을 다시 만들었다: **4,068개**로 팀 기준과 같다. 색인도 다시 만들었다.
 - 전체 테스트: PR #9 브랜치 **106개 통과**, PR #10 브랜치 **102개 통과**. PyMuPDF 2.1에서 실패하던 `test_ingest` 2개도 통과했다.
-
