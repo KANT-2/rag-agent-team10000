@@ -3,7 +3,7 @@
 | 파일 | 내용 | 커밋 |
 | --- | --- | --- |
 | `questions.example.jsonl` | 형식 예시 (가짜 질문) | O |
-| `dev_questions.jsonl` | 공개 개발 질문 10개 (받으면 추가, `origin: public_dev`) | 배포 조건 확인 후 |
+| `dev_questions.jsonl` | 공식 학생용 공개 DEV 10문항 (`origin: public_dev`, 답변 가능 8·정보 부족 2) | O |
 | `extended_questions.jsonl` | **팀 내부 검증 질문 50개** (`origin: extended`) | O |
 | `extended_questions.md` | 위 50개를 사람이 읽기 쉽게 정리한 표 (질문·정답 요점·정답 쪽) | O |
 | `extended_questions.checks.json` | 원문 대조 기준: 정답 쪽에 있어야 할 핵심 사실 문자열, 근거 없음 질문의 검색어 | O |

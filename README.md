@@ -2,10 +2,10 @@
 
 Brother 프린터·복합기 10개 모델에 대한 질문에 한국어 공식 매뉴얼에서 근거를 찾아 답하고, 출처(문서·페이지)를 보여주는 팀 프로젝트입니다.
 
-> **현재 상태 (2026-11-23, PR #5~#7 병합 후)**
+> **현재 상태 (2026-11-23, PR #1~#8 병합 후)**
 > - 동작하는 것: 공식 PDF 검증, 청크 v0.3(4,068개), BM25/A/B/C 검색, `gpt-6-luna`·로컬 Qwen 생성 비교, 근거·토큰·비용 화면, 평가·채점
 > - 생성 비교 초안: `gpt-6-luna` Answer 87.0% / Evidence 95.3% / P95 3.56초, Qwen2.5-3B Answer 54.0%. 사람 채점 확인 전 내부 50문항 결과
-> - 추가 개발 중: `text-embedding-3-small` 기반 Team Agent API v2는 로컬 계약·실호출까지 확인. 외부 Endpoint·Preflight·공식 제출은 미실행
+> - 공식 API v2 공개 DEV: 로컬 10/10, 정답 근거 청크 Hit@5 8/8, P95 2.63초(개선 브랜치 실측). 외부 Endpoint·Preflight·공식 제출은 미실행
 > - **팀원은 먼저 [docs/START_HERE.md](docs/START_HERE.md)를 읽으세요.** 현재 남은 일과 재현 명령이 있습니다.
 > - 최신 진행 상황은 [AI_WORKLOG.md](AI_WORKLOG.md)에서 확인하세요.
 

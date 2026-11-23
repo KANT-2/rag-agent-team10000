@@ -61,6 +61,7 @@ class OpenAIModels(unittest.TestCase):
         self.assertEqual(trace.calls[0]["output_tokens"], 30)
         self.assertEqual(seen[0]["text"]["format"]["type"], "json_schema")
         self.assertEqual(seen[0]["reasoning"]["effort"], "low")
+        self.assertIn("조건이 붙은 설정 메뉴", seen[0]["instructions"])
 
 
 if __name__ == "__main__":

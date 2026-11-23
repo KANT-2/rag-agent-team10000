@@ -1,8 +1,8 @@
 # 여기부터 읽으세요 (2026-11-23 기준)
 
-최신 `main`에는 PR #1~#7이 병합돼 있습니다. 공식 제출용 Team Agent API v2는
-PR #8(`codex/api-v2`)에서 리뷰 중입니다. 프로젝트 전체가 끝난 것은 아니며,
-공개 DEV 평가·실패 개선·외부 배포·Preflight가 남아 있습니다.
+최신 `main`에는 PR #1~#8이 병합돼 있습니다. 공식 제출용 Team Agent API v2는
+로컬 계약·실호출을 통과했습니다. `codex/preflight-readiness`에서 공개 DEV 실패를
+개선했으며, 외부 배포·Preflight·공식 제출은 아직 하지 않았습니다.
 
 ## 1. 지금 되는 것
 
@@ -14,8 +14,8 @@ PR #8(`codex/api-v2`)에서 리뷰 중입니다. 프로젝트 전체가 끝난 �
 | BM25 / A Vector / B Hybrid / C 재정렬 | ✅ | 기본 C + 쿼리 리라이트 |
 | 생성 모델 비교 | ✅ 내부 실행 | gpt-6-luna vs Qwen2.5-3B, 같은 근거·프롬프트 |
 | Streamlit | ✅ 로컬 | 답변·근거·모델·토큰·비용 비교 |
-| Team Agent API v2 | 🟨 PR #8 리뷰 | `/health`, `/agent/invoke`, 로컬 실호출 성공 |
-| 평가·채점 | ✅ 도구 / 🟨 공개 DEV | 60초·1회 재시도·공식 지표 |
+| Team Agent API v2 | ✅ `main` / 🟨 개선 PR 전 | `/health`, `/agent/invoke`, PR #8 병합 |
+| 평가·채점 | ✅ 공개 DEV 로컬 | 공식 API v2 10/10, P95 2.63초. Hidden 점수 보장 아님 |
 
 내부 50문항 생성 비교 초안:
 
@@ -70,9 +70,9 @@ python -m unittest discover -s tests -v
 
 ### 조영우 — 평가·재현·통합
 
-1. 공개 DEV 질문 10개 확보 여부와 평가 형식을 확인합니다.
-2. 최종 지표·실패 사례·팀원 재실행 기록을 검증합니다.
-3. 외부 Endpoint 배포 방식을 정하고, 팀 승인 뒤 Portal Preflight와 제출을 진행합니다.
+1. 공개 DEV 10문항 개선 결과와 최종 지표를 다른 팀원이 재실행·검증합니다.
+2. 외부 Endpoint 배포 방식을 정하고 연결 상태를 확인합니다.
+3. 팀 승인 뒤 Portal Preflight를 통과하고, 공식 제출은 별도로 승인받아 진행합니다.
 
 ## 4. 작업 규칙
 
@@ -85,7 +85,6 @@ python -m unittest discover -s tests -v
 
 ## 5. 아직 확인할 것
 
-- 공개 개발 질문 10개
 - 전체 DEV 실행 예산
 - ADF 사양 행 적용 범위
 - 외부 Endpoint와 방화벽·배포 방식

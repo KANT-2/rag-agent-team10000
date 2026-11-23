@@ -38,6 +38,32 @@ def _bm25():
     return BM25Retriever(_chunks()[0], cfg["bm25_k1"], cfg["bm25_b"])
 
 
+def _spec_label_text(chunk: dict) -> str:
+    """사양 표의 긴 값·모델 목록 대신 절과 행 제목만 검색할 텍스트로 만든다."""
+    lines = (chunk.get("text") or "").splitlines()
+    heading = lines[0] if lines else ""
+    row_label = lines[1].split("|", 1)[0] if len(lines) > 1 else heading
+    section = " ".join(chunk.get("section_path") or [])
+    return f"{section} {heading} {row_label}".strip()
+
+
+def _is_spec_question(question: str) -> bool:
+    folded = question.casefold()
+    return any(term.casefold() in folded for term in CONFIG["retrieval"]["spec_intent_terms"])
+
+
+@lru_cache(maxsize=1)
+def _spec_bm25():
+    cfg = CONFIG["retrieval"]
+    markers = cfg["spec_section_markers"]
+    chunks = []
+    for chunk in _chunks()[0]:
+        section = " ".join(chunk.get("section_path") or [])
+        if any(marker in section for marker in markers):
+            chunks.append({**chunk, "text": _spec_label_text(chunk)})
+    return BM25Retriever(chunks, cfg["bm25_k1"], cfg["bm25_b"])
+
+
 @lru_cache(maxsize=1)
 def _embedder():
     cfg = CONFIG["embedding"]
@@ -76,6 +102,9 @@ def warmup() -> dict:
     start = time.perf_counter()
     _bm25()
     times["bm25_ms"] = round((time.perf_counter() - start) * 1000)
+    start = time.perf_counter()
+    _spec_bm25()
+    times["spec_bm25_ms"] = round((time.perf_counter() - start) * 1000)
     start = time.perf_counter()
     vector = _vector()
     times["vector_ms"] = round((time.perf_counter() - start) * 1000)
@@ -117,7 +146,13 @@ def retrieve(question: str, found: dict, trace: Trace) -> list[dict]:
     for suffix, query in queries.items():
         rankings[f"bm25_{suffix}"] = bm25.search(query, k=cfg["per_retriever_k"], doc_ids=documents)
         rankings[f"vector_{suffix}"] = vector.search(query, k=cfg["per_retriever_k"], doc_ids=documents)
-    fused = rrf_fuse(rankings, k=cfg["rrf_k"])
+    spec_intent = _is_spec_question(question)
+    if spec_intent:
+        rankings["bm25_spec_labels"] = _spec_bm25().search(
+            rewritten or question, k=cfg["per_retriever_k"], doc_ids=documents
+        )
+    weights = {"bm25_spec_labels": cfg["spec_label_weight"]} if spec_intent else None
+    fused = rrf_fuse(rankings, k=cfg["rrf_k"], weights=weights)
     final = fused[:cfg["final_k"]]
     for rank, item in enumerate(final, 1):
         item["rank"] = rank
@@ -130,6 +165,7 @@ def retrieve(question: str, found: dict, trace: Trace) -> list[dict]:
         "detected_models": found,
         "documents": documents,
         "query_rewrite": {"original": question, "rewritten": rewritten} if rewritten else None,
+        "spec_intent": spec_intent,
         "candidates": rankings | {"fused": fused},
         "final_ranking": final,
         "final_context_ids": [item["chunk_id"] for item in final],
