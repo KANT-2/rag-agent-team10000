@@ -104,13 +104,46 @@ class PromptVersions(unittest.TestCase):
         from brag.generate import PROMPTS, system_prompt
         self.assertEqual(system_prompt("p1"), SYSTEM_PROMPT)                 # p1 은 그대로 (재현성)
         self.assertIn("근거 부족이 아니라", system_prompt("p2"))
-        self.assertEqual(sorted(PROMPTS), ["p1", "p2"])
+        self.assertEqual(sorted(PROMPTS), ["p1", "p2", "p3"])
         with self.assertRaises(ValueError):
             system_prompt("p9")
         g, client = make(resp(OK))
         g.prompt_version = "p2"
         g.generate("q", CTX, [], Trace())
         self.assertEqual(client.calls[0]["instructions"], system_prompt("p2"))
+
+    # PR #9 리뷰: 적용 모델 목록에 없다는 이유만으로 '미지원' 단정 금지 → 원문 명시 목록일 때만
+    EXPLICIT = {"title": "레이저", "page_pdf": 627, "page_label": "620", "section_path": ["사양"],
+                "applicable_models": ["MFC-L2805DW"], "models_source": "table_cell_models", "text": "LAN 10Base-T"}
+    DEFAULT = {"title": "레이저", "page_pdf": 286, "page_label": "279", "section_path": ["무선"],
+               "applicable_models": ["HL-L2464DW", "MFC-L2805DW"], "models_source": "document_default", "text": "무선 LAN 설정"}
+
+    def test_p3_only_asserts_unsupported_for_explicit_model_lists(self):
+        from brag.generate import system_prompt
+        p3 = system_prompt("p3")
+        self.assertIn("(원문에 명시된 모델 목록)", p3)
+        self.assertIn("추정값이면", p3)
+        self.assertNotIn("(원문에 명시된 모델 목록)", system_prompt("p2"))
+
+    def test_p3_marks_only_explicit_sources_in_user_message(self):
+        msg = build_prompt("HL-L2464DW 유선 LAN?", [self.EXPLICIT, self.DEFAULT], ["HL-L2464DW"], "p3")
+        explicit_line, default_line = [l for l in msg.splitlines() if l.startswith("적용 모델:")]
+        self.assertIn("(원문에 명시된 모델 목록)", explicit_line)
+        self.assertNotIn("(원문에 명시된 모델 목록)", default_line)
+        self.assertIn("문서 전체 모델로 둠", default_line)
+
+    def test_p1_p2_user_message_unchanged(self):
+        ctx = [self.EXPLICIT, self.DEFAULT]
+        old = build_prompt("q", ctx, [])                       # 예전 호출 방식 (버전 인자 없음)
+        for v in ("p1", "p2"):
+            self.assertEqual(build_prompt("q", ctx, [], v), old)
+        self.assertNotIn("원문에 명시된", old)
+
+    def test_generator_sends_p3_marker(self):
+        g, client = make(resp(OK))
+        g.prompt_version = "p3"
+        g.generate("HL-L2464DW 유선 LAN?", [self.EXPLICIT], ["HL-L2464DW"], Trace())
+        self.assertIn("(원문에 명시된 모델 목록)", client.calls[0]["input"])
 
 
 class LocalJson(unittest.TestCase):

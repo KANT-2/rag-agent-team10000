@@ -44,7 +44,29 @@ SYSTEM_PROMPT_P2 = SYSTEM_PROMPT.replace(
      "해당 모델은 지원하지 않는다(해당 없음)"는 답입니다. 이때 status 는 "answered" 이고, 질문 모델이 빠진 그 근거를 인용합니다.
    - "no_evidence": 근거가 질문한 기능·사양 자체를 다루지 않아 답할 수 없을 때만. 매뉴얼에서 확인할 수 없다고 짧게 안내합니다.""")
 assert SYSTEM_PROMPT_P2 != SYSTEM_PROMPT  # 치환 실패 방지
-PROMPTS = {"p1": SYSTEM_PROMPT, "p2": SYSTEM_PROMPT_P2}
+
+# p3 (2026-11-23, 장충만, PR #9 양성용 리뷰 반영): p2 는 "적용 모델에 질문 모델이 없으면 미지원"을 너무 넓게 적용해
+# 오답 위험이 있다. '미지원' 단정은 적용 모델이 원문에 명시된 목록일 때만 하도록 좁힌다.
+# - 명시 목록: '관련 모델:' 줄, 표 행의 모델 괄호, 모델 그룹 소제목, 소절 안내문 → build_prompt 가 "(원문에 명시된 모델 목록)" 표시
+# - 추정값: 절에 모델 표시가 없어 문서 전체 모델로 둔 경우·미확인 → 단정하지 않는다
+# 공식 공개 DEV-06 안내("LAN 적용 모델 목록에 없는 모델은 지원하지 않는다는 뜻")와 같은 기준이다.
+# p2 는 기록된 실험(1123_C_gen_gpt-6-luna_p2)의 재현을 위해 그대로 둔다(사용 권장 안 함).
+SYSTEM_PROMPT_P3 = SYSTEM_PROMPT.replace(
+    """3. 근거로 질문에 답할 수 없을 때만 status 를 "no_evidence" 로 하고, 매뉴얼에서 확인할 수 없다고 짧게 안내합니다.
+   근거가 질문의 일부에라도 답하면 status 는 "answered" 입니다. 답이 있는 질문을 거부하지 마세요.""",
+    """3. status 는 다음 기준으로 정합니다.
+   - "answered": 근거가 질문의 일부에라도 답할 때. 답이 있는 질문을 거부하지 마세요.
+   - '지원하지 않음(해당 없음)'은 아래 두 조건을 모두 만족할 때만 단정합니다. 이때도 status 는 "answered" 이고 그 근거를 인용합니다.
+     ① 근거가 질문한 바로 그 기능·사양을 다룬다.
+     ② 그 근거의 적용 모델이 "(원문에 명시된 모델 목록)"으로 표시되어 있고, 질문 모델이 그 목록에 없다.
+   - 적용 모델이 "문서 전체 모델로 둠"처럼 추정값이면, 목록에 질문 모델이 있든 없든 그것만으로 지원·미지원을 단정하지 않습니다.
+     본문에 모델별 언급이 있으면 그것을 따르고, 없으면 확인할 수 없다고 안내합니다.
+   - "no_evidence": 근거가 질문한 기능·사양 자체를 다루지 않아 답할 수 없을 때만. 매뉴얼에서 확인할 수 없다고 짧게 안내합니다.""")
+assert SYSTEM_PROMPT_P3 != SYSTEM_PROMPT
+PROMPTS = {"p1": SYSTEM_PROMPT, "p2": SYSTEM_PROMPT_P2, "p3": SYSTEM_PROMPT_P3}
+# build_prompt 에서 원문 명시 목록 표시를 붙이는 프롬프트 버전 (p1·p2 의 사용자 메시지는 예전과 똑같이 유지)
+MARK_EXPLICIT_MODELS = {"p3"}
+EXPLICIT_MODEL_SOURCES = {"section_related_models", "table_cell_models", "model_group", "subsection_scope"}
 
 
 def system_prompt(version: str | None = None) -> str:
@@ -66,13 +88,20 @@ ANSWER_SCHEMA = {
 }
 
 
-def build_prompt(question: str, contexts: list[dict], detected_models: list[str]) -> str:
-    """사용자 메시지(질문 + 번호 붙은 근거). contexts 는 관련 높은 순서."""
+def build_prompt(question: str, contexts: list[dict], detected_models: list[str], prompt_version: str | None = None) -> str:
+    """사용자 메시지(질문 + 번호 붙은 근거). contexts 는 관련 높은 순서.
+
+    prompt_version 이 MARK_EXPLICIT_MODELS(p3)이면, 적용 모델이 원문에 명시된 근거에 "(원문에 명시된 모델 목록)"을 붙인다.
+    p1·p2 에서는 예전과 똑같은 메시지를 만든다(기록된 실험 재현).
+    """
+    mark = (prompt_version or PROMPT_VERSION) in MARK_EXPLICIT_MODELS
     lines = [f"질문: {question}", f"질문에서 인식한 모델: {', '.join(detected_models) if detected_models else '없음'}", ""]
     for i, c in enumerate(contexts, 1):
         models = ", ".join(c.get("applicable_models") or []) or "대상 모델 없음(범위 밖 모델 전용)"
         if c.get("models_source") in ("document_default", "unresolved"):
             models += " (절에 모델 표시가 없어 문서 전체 모델로 둠 — 본문의 모델 언급을 확인할 것)"
+        elif mark and c.get("models_source") in EXPLICIT_MODEL_SOURCES:
+            models += " (원문에 명시된 모델 목록)"
         lines += [
             f"[근거 {i}] {c.get('title', '')} / PDF {c.get('page_pdf')}쪽(인쇄 {c.get('page_label')}) / "
             f"{' > '.join(c.get('section_path') or [])}",
@@ -145,7 +174,7 @@ class ClaudeGenerator:
             model=self.model,
             max_tokens=self.max_tokens,
             system=system_prompt(self.prompt_version),
-            messages=[{"role": "user", "content": build_prompt(question, contexts, detected_models)}],
+            messages=[{"role": "user", "content": build_prompt(question, contexts, detected_models, self.prompt_version)}],
             output_config={"effort": self.effort, "format": {"type": "json_schema", "schema": ANSWER_SCHEMA}},
         )
         try:
@@ -217,7 +246,7 @@ class LocalHFGenerator:
         try:
             self.load()
             messages = [{"role": "system", "content": system_prompt(self.prompt_version) + LOCAL_JSON_RULE},
-                        {"role": "user", "content": build_prompt(question, contexts, detected_models)}]
+                        {"role": "user", "content": build_prompt(question, contexts, detected_models, self.prompt_version)}]
             ids = self._tok.apply_chat_template(messages, add_generation_prompt=True, return_tensors="pt",
                                                 return_dict=True).to(self._model.device)
             with torch.inference_mode():
@@ -259,7 +288,7 @@ class OpenAIGenerator:
         kwargs = dict(
             model=self.model,
             instructions=system_prompt(self.prompt_version),
-            input=build_prompt(question, contexts, detected_models),
+            input=build_prompt(question, contexts, detected_models, self.prompt_version),
             max_output_tokens=self.max_output_tokens,
             text={"format": {"type": "json_schema", "name": "answer", "schema": ANSWER_SCHEMA, "strict": True}},
         )
