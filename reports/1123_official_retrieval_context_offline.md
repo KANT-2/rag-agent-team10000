@@ -95,3 +95,7 @@ python scripts/compare_runs.py runs/1124_official_ext_mainlike runs/1124_officia
 
 - 위 A/B 값은 오프라인에서 main과 같은 Hit@1·Hit@5·놓친 문항을 재현했다(모델명 인식 변경과 프롬프트 6번 규칙은 그대로 남는다).
 - 기능 하나만 끄려면 위 표의 값 하나만 넣는다. 예: `{"bm25_query_normalize":false}`.
+
+### 별도 제안 (이 PR과 별개)
+
+생성 호출 45초 제한(55초 안에 재시도 불가), 질문 임베딩 실패 시 질문 전체 500, 인용·거부 정리, 공식 프롬프트 보완은 브랜치 `proposal/1123-robustness-citation`에 따로 두었다. 가짜 API·모의 실측과 주의점은 그 브랜치의 `reports/1123_robustness_citation_proposal.md`에 있다.

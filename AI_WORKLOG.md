@@ -1401,3 +1401,4 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
    - 합친 뒤 2번 확인을 다시 하고 푸시한다.
 6. 운영 서버에서는 `BRAG_OFFICIAL_RETRIEVAL`을 비운다. 서버 로그에 "BRAG_OFFICIAL_RETRIEVAL 로 검색 설정을 덮어썼습니다" 경고가 보이면 덮어쓴 상태다.
 7. 병합은 리뷰(양성용·장충만) 승인 뒤에 한다. Portal 등록·Preflight·공식 제출은 팀의 명시 승인 없이는 하지 않는다.
+8. 별도 제안(이 PR에 넣지 않음): 브랜치 `proposal/1123-robustness-citation`(이 브랜치 위에 쌓은 커밋들) — 공식 API 시간 제한·네트워크·5xx 1회 재시도·임베딩 실패 시 BM25로 계속, 응답 정리(거부엔 근거 없음, 인용 없는 답엔 뒷받침 근거, 스냅샷 모델명 허용), 공식 프롬프트 보완. 가짜 API·모의 실측만 있다. 설명은 그 브랜치의 `reports/1123_robustness_citation_proposal.md`와 작업 기록. 이 PR(#20)을 먼저 끝내고, 담당자(양성용·장충만) 검토로 받을지 정한다.
