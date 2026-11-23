@@ -6,6 +6,7 @@ text-embedding-3-small만 사용하는 별도 진입점을 제공한다.
 from __future__ import annotations
 
 import hashlib
+import os
 import time
 from functools import lru_cache
 from pathlib import Path
@@ -19,6 +20,13 @@ from .tracing import RetrievalError, Trace
 
 ROOT = Path(__file__).resolve().parents[2]
 CONFIG = yaml.safe_load((ROOT / "configs" / "official.yaml").read_text(encoding="utf-8"))
+# 실험용: 생성 모델에 넘길 근거 수(context_k)만 바꿔 비교한다. 값은 run_meta 의 설정과 해시에 그대로 남는다.
+# (2026-11-23 코드·보안 점검: 검색 상위 5개 중 4개만 전달해 5위 정답 근거가 빠지는 문제의 4개/5개 비교)
+if os.environ.get("BRAG_OFFICIAL_CONTEXT_K"):
+    _k = int(os.environ["BRAG_OFFICIAL_CONTEXT_K"])
+    if not 1 <= _k <= CONFIG["retrieval"]["final_k"]:
+        raise ValueError(f"BRAG_OFFICIAL_CONTEXT_K 는 1~final_k({CONFIG['retrieval']['final_k']}) 이어야 합니다: {_k}")
+    CONFIG["retrieval"]["context_k"] = _k
 CHUNKS_PATH = ROOT / "data" / "processed" / "chunks.jsonl"
 OFFICIAL_DOCUMENT_IDS = {
     "inkjet_ko": "MAN-INKJET-CVT830",
