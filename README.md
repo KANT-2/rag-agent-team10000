@@ -165,9 +165,9 @@ python scripts/build_index.py
 
 | 생성기 | 내용 |
 | --- | --- |
-| `none` (기본값) | 생성 없이 검색 근거만 표시 |
+| `none` | 생성 없이 검색 근거만 표시. 검색만 실험할 때(Hit@5 비교 등) `BRAG_GENERATOR=none` |
 | `extractive` | 모델 없는 기준점. 1위 근거에서 질문과 가장 겹치는 문장을 그대로 답함 (오프라인, 비용 0) |
-| `openai` | OpenAI API(공식 SDK, Responses API 구조화 출력). 수업 지급 키로 쓸 수 있는 `gpt-6-luna` |
+| `openai` (**기본값**) | OpenAI API(공식 SDK, Responses API 구조화 출력). 수업 지급 키로 쓸 수 있는 `gpt-6-luna`. 키가 없으면 질문마다 생성 오류로 기록 |
 | `local` | 내 PC GPU의 Hugging Face 모델(`Qwen/Qwen2.5-3B-Instruct`, 약 6GB). 외부 전송 없음, 비용 0 |
 | `claude` | Claude API(공식 SDK). 코드는 있지만 팀에 Claude 키가 아직 없음 |
 
