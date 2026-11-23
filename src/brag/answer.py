@@ -30,7 +30,12 @@ from pathlib import Path
 
 import yaml
 
-from .generate import PROMPT_VERSION, ClaudeGenerator, ExtractiveGenerator, LocalHFGenerator, OpenAIGenerator
+from .generate import (PROMPT_VERSION, ClaudeGenerator, ExtractiveGenerator, LocalHFGenerator, OpenAIGenerator,
+                       system_prompt)
+
+from .cache import AnswerCache, cache_key
+
+PROMPT_IN_USE = PROMPT_VERSION  # _load_config 가 설정 값으로 바꾼다 (생성기가 실제로 쓰는 프롬프트 버전)
 from .models import detect_models, documents_for, strip_models
 from .retrieval import (BM25Retriever, Reranker, VectorRetriever, boost_by_models, load_chunks, load_st_cross_encoder,
                         load_st_encoder, rrf_fuse)
@@ -102,7 +107,18 @@ def _load_config() -> dict:
     gen.pop("compare_models", None)  # 화면 전용 목록: 평가 설정 해시가 바뀌지 않게 뺀다
     for other in MODEL_GENERATORS - {api}:  # 쓰지 않는 생성기 설정은 해시에서 뺀다
         gen.pop(other, None)
-    gen["prompt_version"] = PROMPT_VERSION if gen["generator"] != "none" else "none"
+    # 프롬프트 버전: configs/generation.yaml 의 prompt_version(기본 p1) 또는 BRAG_PROMPT_VERSION. 생성 없음이면 "none"
+    gen["prompt_version"] = env.get("BRAG_PROMPT_VERSION") or gen.get("prompt_version") or PROMPT_VERSION
+    system_prompt(gen["prompt_version"])  # 없는 버전이면 여기서 바로 오류
+    global PROMPT_IN_USE
+    PROMPT_IN_USE = gen["prompt_version"]
+    if gen["generator"] == "none":
+        gen["prompt_version"] = "none"
+    # 답변 캐시: 켰을 때만 설정에 넣는다(끈 상태의 설정 해시는 예전 실행과 같게 유지)
+    cache_cfg = gen.pop("cache", None) or {}
+    cache_on = env["BRAG_CACHE"] not in ("0", "false", "False", "") if "BRAG_CACHE" in env else cache_cfg.get("enabled")
+    if cache_on:
+        cfg["answer_cache"] = {"path": env.get("BRAG_CACHE_PATH") or cache_cfg.get("path", ".cache/answer_cache.jsonl")}
     gen["replay_run"] = env.get("BRAG_REPLAY_RUN")  # 같은 근거로 생성 모델을 비교할 때: 그 실행의 검색 결과를 그대로 씀
     cfg["generation"] = gen
     # 재현성: 어떤 조각 파일로 검색했는지 설정 해시에 들어가게 한다 (조각 규칙이 바뀌면 해시도 바뀜)
@@ -193,6 +209,13 @@ _generator.cache_clear = lambda: _build_generator.cache_clear()  # 테스트에�
 
 @lru_cache(maxsize=8)
 def _build_generator(spec: str):
+    g = _new_generator(spec)
+    if g is not None and hasattr(g, "prompt_version"):
+        g.prompt_version = PROMPT_IN_USE
+    return g
+
+
+def _new_generator(spec: str):
     kind, _, model = spec.partition(":")
     if kind == "none":
         return None
@@ -338,7 +361,35 @@ def retrieve(text: str, found: dict, trace: Trace) -> list[dict]:
     return final
 
 
+@lru_cache(maxsize=1)
+def _answer_cache() -> AnswerCache | None:
+    c = CONFIG.get("answer_cache")
+    return AnswerCache(ROOT / c["path"]) if c else None
+
+
 def answer(question: dict, trace: Trace, generator: str | None = None, shared_retrieval: dict | None = None) -> dict:
+    """캐시를 거쳐 질문 1개를 처리한다 (캐시가 꺼져 있으면 바로 _answer).
+
+    적중하면 검색·생성을 건너뛰고 저장한 답을 돌려준다. 토큰·비용 0, trace.cache_hit=True 로 기록된다.
+    """
+    cache = _answer_cache()
+    if cache is None:
+        return _answer(question, trace, generator, shared_retrieval)
+    spec = generator or default_generator_spec()
+    key = cache_key(question["question"], {k: v for k, v in CONFIG.items() if k != "answer_cache"}, spec, PROMPT_IN_USE)
+    hit = cache.get(key)
+    if hit:
+        trace.cache_hit = True
+        trace.retrieval = {**(hit.get("retrieval") or {}), "cache_hit": True}
+        if shared_retrieval is not None and hit.get("retrieval"):  # 화면 비교: 다음 모델도 같은 근거를 쓰게
+            shared_retrieval.setdefault(question["question"], hit["retrieval"])
+        return json.loads(json.dumps(hit["result"]))  # 저장본이 바뀌지 않게 복사
+    result = _answer(question, trace, generator, shared_retrieval)
+    cache.put(key, result, trace.retrieval)
+    return result
+
+
+def _answer(question: dict, trace: Trace, generator: str | None = None, shared_retrieval: dict | None = None) -> dict:
     """질문 1개 처리. 평가 실행기는 (question, trace)만 넘긴다.
 
     화면의 생성 모델 비교용 선택 인자
@@ -379,7 +430,7 @@ def answer(question: dict, trace: Trace, generator: str | None = None, shared_re
 
     gen = _generator(spec)
     meta = {"detected_models": found, "generator": spec,
-            "prompt_version": PROMPT_VERSION if gen is not None else "none",
+            "prompt_version": PROMPT_IN_USE if gen is not None else "none",
             "retriever": trace.retrieval.get("retriever")}
     if gen is None:  # 생성 없이 검색 근거만
         cites = [citation(by_id[c["chunk_id"]]) for c in final[: CONFIG["citations_k"]]]

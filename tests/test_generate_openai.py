@@ -99,6 +99,20 @@ class OpenAIGen(unittest.TestCase):
             self.assertEqual(len(trace.calls), 1)          # 실패해도 과금된 토큰은 기록
 
 
+class PromptVersions(unittest.TestCase):
+    def test_p2_only_changes_status_rule_and_is_selectable(self):
+        from brag.generate import PROMPTS, system_prompt
+        self.assertEqual(system_prompt("p1"), SYSTEM_PROMPT)                 # p1 은 그대로 (재현성)
+        self.assertIn("근거 부족이 아니라", system_prompt("p2"))
+        self.assertEqual(sorted(PROMPTS), ["p1", "p2"])
+        with self.assertRaises(ValueError):
+            system_prompt("p9")
+        g, client = make(resp(OK))
+        g.prompt_version = "p2"
+        g.generate("q", CTX, [], Trace())
+        self.assertEqual(client.calls[0]["instructions"], system_prompt("p2"))
+
+
 class LocalJson(unittest.TestCase):
     def test_extract_json_from_code_block_and_chatter(self):
         from brag.generate import extract_json, parse_output
