@@ -83,6 +83,21 @@ class TeamAgentContract(unittest.TestCase):
         self.assertEqual(body["evidence"], [])
         self.assertEqual(body["usage"]["total_tokens"], 52)
 
+    def test_empty_answer_is_sent_as_abstained(self):
+        # 코드·보안 점검: '확인할 수 없다' 기본 문구 + 근거 0개 + abstained=false 가 함께 나가면 안 된다
+        def empty_answered(question, trace):
+            trace.retrieval = {"final_ranking": [{"chunk_id": "laser_ko:p0622:001", "rank": 1}]}
+            trace.add_call("gpt-6-luna", 30, 5)
+            return {"status": "answered", "answer": "", "citations": []}
+
+        with patch("app.team_agent_api.answer", side_effect=empty_answered):
+            with TestClient(app) as client:
+                response = client.post("/agent/invoke", json={"question": "빈 답", "request_id": "r-3"})
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertTrue(body["abstained"])
+        self.assertTrue(body["answer"])
+
 
 if __name__ == "__main__":
     unittest.main()

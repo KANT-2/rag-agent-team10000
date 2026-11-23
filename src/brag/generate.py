@@ -116,16 +116,46 @@ def build_prompt(question: str, contexts: list[dict], detected_models: list[str]
     return "\n".join(lines)
 
 
+DEFAULT_NO_EVIDENCE_ANSWER = "제공된 설명서에서 해당 정보를 확인할 수 없습니다."
+# 근거 인용 없이 'answered' 로 온 답변이 사실상 거부 문장인지 판단하는 표현 (2026-11-23 코드·보안 점검 반영)
+REFUSAL_RE = re.compile(r"확인할 수 없|찾을 수 없|나와 있지 않|포함되어 있지 않|기재되어 있지 않|정보가 없|알 수 없")
+
+
 def parse_output(text: str, n_contexts: int) -> dict:
-    """모델 출력 JSON 을 검사해 정리한다. 형식이 틀리면 GenerationError."""
+    """모델 출력 JSON 을 검사해 정리한다. 형식이 틀리면 GenerationError.
+
+    상태와 인용이 서로 맞도록 정리하고, 바꾼 이유를 issues 에 남긴다 (reports/1123_code_security_review.md 반영).
+    - empty_answer: 답변 문장이 비어 있음 → 근거 부족(no_evidence)과 기본 안내 문구로 바꾼다.
+    - invalid_evidence_dropped: 범위 밖·정수가 아닌 근거 번호를 버렸다.
+    - refusal_marked_answered: 'answered' 인데 유효한 인용이 하나도 없고 답이 '확인할 수 없다' 류 문장 → no_evidence.
+      (그대로 두면 API 에서 abstained=false + 근거 0개로 나가 부당한 '근거 없는 답'이 된다)
+    - uncited_answer: 'answered' 인데 유효한 인용이 없다. 답 내용은 맞을 수 있어 오류로 바꾸지 않고 표시만 한다
+      (생성 오류로 바꾸면 답변 점수가 확정 0점이 되기 때문). 근거 정확도에서는 0점이다.
+    """
     try:
         data = json.loads(text)
     except (json.JSONDecodeError, TypeError) as e:
         raise GenerationError(f"생성 결과가 JSON 이 아닙니다: {str(text)[:200]}") from e
-    if data.get("status") not in ("answered", "no_evidence") or not isinstance(data.get("answer"), str):
+    if not isinstance(data, dict) or data.get("status") not in ("answered", "no_evidence") \
+            or not isinstance(data.get("answer"), str):
         raise GenerationError(f"생성 결과 형식 오류: {str(data)[:200]}")
-    used = [i for i in data.get("used_evidence") or [] if isinstance(i, int) and 1 <= i <= n_contexts]
-    return {"status": data["status"], "answer": data["answer"].strip(), "used_evidence": list(dict.fromkeys(used))}
+    raw = data.get("used_evidence") or []
+    if not isinstance(raw, list):
+        raw = []
+    used = list(dict.fromkeys(i for i in raw if isinstance(i, int) and not isinstance(i, bool) and 1 <= i <= n_contexts))
+    status, answer, issues = data["status"], data["answer"].strip(), []
+    if len(used) < len(list(dict.fromkeys(raw))):
+        issues.append("invalid_evidence_dropped")
+    if not answer:
+        issues.append("empty_answer")
+        status, answer = "no_evidence", DEFAULT_NO_EVIDENCE_ANSWER
+    elif status == "answered" and not used:
+        if REFUSAL_RE.search(answer):
+            issues.append("refusal_marked_answered")
+            status = "no_evidence"
+        else:
+            issues.append("uncited_answer")
+    return {"status": status, "answer": answer, "used_evidence": used, "issues": issues}
 
 
 # ---------------------------------------------------------------- 생성기

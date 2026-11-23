@@ -203,5 +203,7 @@ def answer(question: dict, trace: Trace) -> dict:
         "status": generated["status"],
         "answer": generated["answer"],
         "citations": citations,
-        "meta": {"generator_model": generated["served_model"]},
+        # answer_issues: generate.parse_output 이 상태·인용을 정리한 이유 (빈 답, 잘못된 근거 번호, 인용 없는 답 등)
+        "meta": {"generator_model": generated["served_model"], "answer_issues": generated.get("issues", []),
+                 "context_k": len(contexts)},
     }

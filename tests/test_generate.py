@@ -79,7 +79,8 @@ class Prompt(unittest.TestCase):
 
     def test_parse_output(self):
         out = parse_output('{"status": "answered", "answer": " 됩니다 ", "used_evidence": [1, 9, 1]}', 2)
-        self.assertEqual(out, {"status": "answered", "answer": "됩니다", "used_evidence": [1]})
+        self.assertEqual(out, {"status": "answered", "answer": "됩니다", "used_evidence": [1],
+                               "issues": ["invalid_evidence_dropped"]})  # 범위 밖 번호 9를 버렸다는 기록
         with self.assertRaises(GenerationError):
             parse_output("not json", 2)
         with self.assertRaises(GenerationError):

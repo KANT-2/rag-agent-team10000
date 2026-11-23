@@ -157,7 +157,8 @@ def _build_response(result: dict, trace: Trace) -> InvokeResponse:
             Evidence.model_validate(item)
             for item in result.get("citations", [])[:5]
         ],
-        abstained=result.get("status") == "no_evidence",
+        # 답 문장이 비어 기본 안내 문구를 쓰는 경우는 거부로 표시한다 (근거 0개 + abstained=false 방지)
+        abstained=result.get("status") == "no_evidence" or not (result.get("answer") or "").strip(),
         retrieved_chunk_ids=chunk_ids,
         usage=Usage(
             model=GENERATION_MODEL,

@@ -159,6 +159,50 @@ class PromptVersions(unittest.TestCase):
         self.assertIn("(원문에 명시된 모델 목록)", client.calls[0]["input"])
 
 
+class AnswerValidation(unittest.TestCase):
+    """코드·보안 점검(reports/1123_code_security_review.md): 빈 답·잘못된 근거 번호·인용 없는 답 처리"""
+
+    def parse(self, payload, n=3):
+        from brag.generate import parse_output
+        return parse_output(json.dumps(payload, ensure_ascii=False), n)
+
+    def test_normal_answer_with_valid_citation(self):
+        r = self.parse({"status": "answered", "answer": "약 920 W입니다.", "used_evidence": [1, 1, 2]})
+        self.assertEqual((r["status"], r["used_evidence"], r["issues"]), ("answered", [1, 2], []))
+
+    def test_empty_answer_becomes_no_evidence_with_default_text(self):
+        from brag.generate import DEFAULT_NO_EVIDENCE_ANSWER
+        r = self.parse({"status": "answered", "answer": "   ", "used_evidence": [1]})
+        self.assertEqual((r["status"], r["answer"]), ("no_evidence", DEFAULT_NO_EVIDENCE_ANSWER))
+        self.assertIn("empty_answer", r["issues"])
+
+    def test_out_of_range_and_non_int_evidence_are_dropped_and_reported(self):
+        r = self.parse({"status": "answered", "answer": "20매입니다.", "used_evidence": [2, 9, 0, "1", True]})
+        self.assertEqual(r["used_evidence"], [2])
+        self.assertIn("invalid_evidence_dropped", r["issues"])
+
+    def test_refusal_text_marked_answered_without_citation_becomes_no_evidence(self):
+        r = self.parse({"status": "answered", "answer": "설명서에서 확인할 수 없습니다.", "used_evidence": [7]})
+        self.assertEqual(r["status"], "no_evidence")
+        self.assertEqual(r["used_evidence"], [])
+        self.assertIn("refusal_marked_answered", r["issues"])
+        self.assertIn("invalid_evidence_dropped", r["issues"])
+
+    def test_uncited_answer_is_kept_but_flagged(self):
+        r = self.parse({"status": "answered", "answer": "아니요, 지원하지 않습니다.", "used_evidence": []})
+        self.assertEqual(r["status"], "answered")          # 답 내용은 맞을 수 있어 오류로 바꾸지 않는다
+        self.assertIn("uncited_answer", r["issues"])
+
+    def test_partial_refusal_with_valid_citation_stays_answered(self):
+        # 일부는 답하고 일부는 '확인할 수 없다'인 답(인용 있음)은 그대로 정상 답변
+        r = self.parse({"status": "answered", "answer": "무게는 60~163 g/m²이고 장수는 확인할 수 없습니다.", "used_evidence": [1]})
+        self.assertEqual((r["status"], r["issues"]), ("answered", []))
+
+    def test_no_evidence_keeps_negative_evidence_citation(self):
+        r = self.parse({"status": "no_evidence", "answer": "확인할 수 없습니다.", "used_evidence": [1]})
+        self.assertEqual((r["status"], r["used_evidence"], r["issues"]), ("no_evidence", [1], []))
+
+
 class LocalJson(unittest.TestCase):
     def test_extract_json_from_code_block_and_chatter(self):
         from brag.generate import extract_json, parse_output
