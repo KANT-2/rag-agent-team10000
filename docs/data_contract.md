@@ -4,6 +4,7 @@
 - v0.3 (2026-11-20, Claude): 조각 v0.1(`src/brag/ingest.py`) 구현에 맞춰 2절을 실제 출력 형식으로 고쳤다. `models_source` 값에 `model_group`, `table_cell_models`를 추가했다. 필드 `page_pdf_end`, `section_title`, `mentioned_models`, `excluded_reason`, `cells`를 추가했다.
 - v0.4 (2026-11-20, Codex · 안중섭 요청): 청커 v0.3의 `subsection_scope`를 추가했다. 소제목 직후의 기능 지원 안내가 소절의 본문과 표 행에 적용된다.
 - v0.5 (2026-11-23, Codex · 안중섭 요청): 청커 v0.4부터 일반 사양의 ADF 행에 모델 목록이 없으면 같은 PDF의 ADF 사용 절에서 관련 모델을 가져온다.
+- 청커 v0.5는 각 문서의 `target_models`를 독립적으로 읽고 모델 그룹의 빈 교집합에도 제외 사유를 기록한다. 청크가 0개인 문서는 빌드 실패로 처리한다.
 
 데이터·검색·생성·평가 담당이 서로 기다리지 않고 동시에 작업할 수 있도록 형식을 먼저 정한다.
 PDF를 실제로 열어본 뒤 데이터 담당이 수정한다. 바꿀 때는 버전을 올리고 PR에 이유를 적는다.
