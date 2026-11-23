@@ -2,20 +2,19 @@
 
 Brother 프린터·복합기 10개 모델에 대한 질문에 한국어 공식 매뉴얼에서 근거를 찾아 답하고, 출처(문서·페이지)를 보여주는 팀 프로젝트입니다.
 
-> **현재 상태 (2026-11-20 오후)**
-> - 동작하는 것: PDF 수집·확인, PDF → 조각, 검색(BM25 / A / B / C, 기본값 C), 근거 페이지를 보여 주는 화면, 평가 실행·채점
-> - 아직 안 된 것: Claude 답변 생성 실행(외부 전송 정책 확인 전), 생성 모델 2개 비교, 팀원 재실행·PR 리뷰
-> - **팀원은 먼저 [docs/START_HERE.md](docs/START_HERE.md)를 읽으세요.** 사람별 할 일과 Claude 요청문이 있습니다.
+> **현재 상태 (2026-11-23, PR #5~#7 병합 후)**
+> - 동작하는 것: 공식 PDF 검증, 청크 v0.3(4,068개), BM25/A/B/C 검색, `gpt-6-luna`·로컬 Qwen 생성 비교, 근거·토큰·비용 화면, 평가·채점
+> - 생성 비교 초안: `gpt-6-luna` Answer 87.0% / Evidence 95.3% / P95 3.56초, Qwen2.5-3B Answer 54.0%. 사람 채점 확인 전 내부 50문항 결과
+> - 추가 개발 중: `text-embedding-3-small` 기반 Team Agent API v2는 로컬 계약·실호출까지 확인. 외부 Endpoint·Preflight·공식 제출은 미실행
+> - **팀원은 먼저 [docs/START_HERE.md](docs/START_HERE.md)를 읽으세요.** 현재 남은 일과 재현 명령이 있습니다.
 > - 최신 진행 상황은 [AI_WORKLOG.md](AI_WORKLOG.md)에서 확인하세요.
 
 - 팀원: 안중섭, 조영우, 양성용, 장충만
 - 최종 제출: 2026년 11월 27일
 - 팀 저장소: https://github.com/KANT-2/rag-agent-team10000
-- 팀원별 할 일: [작업지시서](docs/TEAM_TASK_GUIDE.md). 역할은 팀 합의 전 제안입니다.
+- 팀원별 현재 담당: [역할·일정](docs/plan_and_roles.md), 남은 일: [START_HERE](docs/START_HERE.md)
 
-## 어떤 프로그램을 만드나요? (계획)
-
-아래는 **완성 목표**입니다. 아직 구현되지 않았습니다.
+## 현재 구현
 
 1. 사용자가 제품 모델과 질문을 입력합니다.
 2. 프로그램이 공식 매뉴얼에서 그 모델에 적용되는 내용을 찾습니다.
@@ -179,12 +178,12 @@ python scripts/build_index.py
 - 화면에서도 생성 모델을 여러 개 골라 같은 근거로 나란히 비교할 수 있습니다.
 - 단가: [`configs/eval.yaml`](configs/eval.yaml) `prices` (gpt-6-luna는 OpenAI 공식 모델 페이지 2026-11-23 확인)
 
-## 평가 실행하기 (평가 도구는 준비됨)
+## 평가 실행하기
 
-검색·생성 파이프라인이 생기면 아래 순서로 평가합니다. 지금은 실행기를 시험하는 **가짜(데모) 파이프라인**으로만 돌아갑니다.
+실제 검색·생성 파이프라인은 다음 순서로 평가합니다. 상세 원문 답변 로그는 Git에서 무시되는 `runs/`에만 둡니다.
 
 ```powershell
-python scripts/run_eval.py --questions eval/questions.example.jsonl --pipeline brag.demo_pipeline:answer
+python scripts/run_eval.py --questions eval/extended_questions.jsonl --pipeline brag.answer:answer
 python scripts/score_run.py runs/<run_id>
 python scripts/compare_runs.py runs/<A> runs/<B> runs/<C>
 ```
@@ -193,19 +192,28 @@ python scripts/compare_runs.py runs/<A> runs/<B> runs/<C>
   - 문항당 60초
   - 네트워크·5xx 오류만 1회 재시도
   - Hit@5
-  - 생성 모델 단가는 모델이 정해지면 채웁니다.
-- 파이프라인을 연결하려면 [`src/brag/tracing.py`](src/brag/tracing.py) 맨 위 설명대로 `answer(question, trace)` 함수를 만듭니다.
+  - 생성 모델 단가는 [`configs/eval.yaml`](configs/eval.yaml)에 기록합니다.
 - 사람 채점과 내부 질문 검증 방법은 [eval/README.md](eval/README.md)에 있습니다.
 - 평가 도구 테스트: `python -m unittest discover -s tests -v`
+
+## RAG League Team Agent API v2 (개발 중)
+
+공식 평가용 `GET /health`, `POST /agent/invoke` 서버와 공식 모델 경로를 별도로 추가했습니다.
+기존 BGE/Claude 실험 경로는 비교·연구 기록을 위해 그대로 유지합니다.
+
+- 생성: `gpt-6-luna`
+- 임베딩: `text-embedding-3-small`
+- 실행·응답 형식·주의사항: [docs/team_agent_api_v2.md](docs/team_agent_api_v2.md)
+- 포털 Endpoint 등록, 사전 테스트, 공식 제출은 팀 승인 후 진행합니다.
 
 ## 폴더 구조
 
 | 경로 | 여기에 두는 것 |
 | --- | --- |
-| [`src/brag/`](src/brag/README.md) | 파이프라인 코드. 파일별 담당과 상태는 링크 참고. 모델명 인식·평가 도구는 구현됨, 파싱·검색·생성은 뼈대만 있고 **계획**입니다. |
-| [`app/`](app/streamlit_app.py) | Streamlit 화면 (`streamlit run app/streamlit_app.py`). 질문·인식 모델·답변·근거·처리 상태·지연·토큰 표시. 지금은 데모 파이프라인으로만 답이 나옵니다. |
-| [`scripts/`](scripts/) | 실행 명령. `fetch_sources.py`(PDF 수집·검증), `run_eval.py`·`score_run.py`·`compare_runs.py`(평가). |
-| [`configs/`](configs/) | 공식 PDF 주소·대상 모델·범위 밖 모델(`sources.yaml`), 평가 조건(`eval.yaml`). |
+| [`src/brag/`](src/brag/README.md) | 파싱·검색·생성·공식 API 파이프라인 코드. |
+| [`app/`](app/streamlit_app.py) | Streamlit 비교 화면과 Team Agent API v2 서버. |
+| [`scripts/`](scripts/) | PDF·청크·색인 준비, 평가·채점·비교 실행 명령. |
+| [`configs/`](configs/) | PDF·검색·생성·평가·공식 API 설정. |
 | [`data/manifest/`](data/manifest/) | 팀 기준 문서 URL·해시·쪽수. |
 | [`eval/`](eval/README.md) | 평가 질문 형식과 예시, 내부 검증 질문 후보(사람 검증 전). |
 | [`reports/`](reports/README.md) | 팀이 공유할 실험 요약. `score_run.py`가 원문 없는 보고서를 여기에 씁니다. |
@@ -214,30 +222,31 @@ python scripts/compare_runs.py runs/<A> runs/<B> runs/<C>
 
 `data/raw/`, `data/processed/`, `indexes/`, `runs/`, `eval/private/`는 각자 PC에서 사용하는 경로입니다. 저장소의 `.gitignore`에 등록돼 있습니다.
 
-## 팀원별 첫 작업 (제안)
+## 현재 남은 담당 작업
 
-- **안중섭** — PDF 문단·표·각주를 표본 추출하고 적용 모델과 페이지가 원문과 맞는지 확인합니다.
-- **양성용** — 데이터 담당자와 조각 형식을 맞추고 Vector·BM25·재정렬 검색을 준비합니다.
-- **장충만** — 검색 결과를 받아 답변·출처·오류를 표시하는 흐름을 준비합니다.
-- **조영우** — 평가 질문과 정답 근거 형식, 채점 방법을 정하고 검색·답변 오류를 검증합니다.
+- **안중섭** — ADF 사양 행 적용 범위와 PyMuPDF 재현성 검증
+- **양성용** — 공식 API v2 통합, 검색 최종 구성 결정, 공개 DEV 평가
+- **장충만** — 생성 비교 채점 초안 사람 확인, 부당 거부 프롬프트 개선
+- **조영우** — 공개 DEV·최종 지표 검증, 배포·Preflight·제출 조율
 
-각 담당자의 자세한 단계, 일정, AI 활용 예시는 [작업지시서](docs/TEAM_TASK_GUIDE.md)에 있습니다.
+세부 순서는 [START_HERE](docs/START_HERE.md)에 있습니다.
 
 ## 협업할 때
 
 - 작업 전에 `AI_WORKLOG.md`와 `git status`를 확인합니다. 다른 팀원이 작업 중인 변경은 덮어쓰지 않습니다.
 - 작업 후에는 `AI_WORKLOG.md`에 다음을 기록합니다: 변경 파일, 실행한 명령, 실제 결과, 미해결 문제, 다음 작업.
-- 브랜치와 PR 방식은 팀 회의에서 정합니다. 제안은 [작업지시서](docs/TEAM_TASK_GUIDE.md) 6절에 있습니다.
+- 작업은 브랜치 → PR → 다른 팀원 리뷰 → 병합 순서로 진행합니다.
 - 다음은 커밋하지 않습니다:
   - PDF 원문
   - 재배포가 허용되지 않은 추출 결과와 색인
   - API 키·`.env`
   - 비공개 평가 문항
-- 확인이 필요한 항목: 공개 개발 질문 10개, 생성 모델·예산, 외부 모델로 자료를 보내도 되는지.
+- 확인이 필요한 항목: 공개 개발 질문 10개, 전체 평가 예산, 외부 Endpoint·Portal 진행 승인.
 
 ## 추가 문서
 
-- [작업지시서](docs/TEAM_TASK_GUIDE.md) — 시작 명령, 용어 풀이, 담당별 할 일, 일정
+- [START_HERE](docs/START_HERE.md) — 최신 시작 명령과 남은 작업
+- [작업지시서](docs/TEAM_TASK_GUIDE.md) — 2026-11-20 작성 배경·용어·초기 계획(현재 작업은 START_HERE 우선)
 - [요구사항 체크리스트](docs/requirements_checklist.md) — 발제문 필수 요구사항과 현재 상태
 - [데이터 형식](docs/data_contract.md) — 조각 메타데이터, ID 규칙, 로그 형식, PDF 구조 조사
 - [일정과 역할 제안](docs/plan_and_roles.md) — 부재 중 결정 규칙 포함
