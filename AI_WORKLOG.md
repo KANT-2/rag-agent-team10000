@@ -1366,3 +1366,33 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
 - Git 추적 파일 99개의 대표 키 패턴·제한 경로 검사에서 일치 0건. PyPI 릴리스와 로컬 패키지·버전 조합 92개를 대조해 CPU/GPU 실험 환경에서 영향 버전인 패키지 5종을 확인했다.
 - 다음 작업은 공식 사용량·시간 제한과 외부 호출 보호 보완, 데이터 제외 사유 수정, 복수 문서 라우팅·문서별 청킹 검증이다. 이 PC의 최신 청크에 해당하는 공식 색인은 없었다. 공식 모델 신규 호출과 배포 서버·Portal 검증은 미실행이다.
 
+### 2026-11-23 (밤) — 장충만 + Claude · 코드·보안 점검 3번(생성) 처리: 빈 답·잘못된 인용, 근거 4개 vs 5개
+
+**작업 내용과 변경 파일** (점검 보고서 `reports/1123_code_security_review.md`의 장충만 담당 항목)
+- `src/brag/generate.py` `parse_output`: 상태와 인용이 서로 맞도록 정리하고, 이유를 `issues`에 남긴다.
+  - 빈 답 → no_evidence + 기본 문구
+  - 범위 밖 근거 번호 → 버리고 기록
+  - 인용 0개인 "확인할 수 없다" 류 answered → no_evidence
+  - 그 밖의 인용 없는 답 → 표시만(`uncited_answer`)
+- `src/brag/official_pipeline.py`·`src/brag/answer.py`: meta에 `answer_issues` 기록. 공식 경로는 `context_k`도 기록한다.
+- `app/team_agent_api.py`: 빈 답은 `abstained=true`로 보낸다.
+- `src/brag/official_pipeline.py`: 실험용 `BRAG_OFFICIAL_CONTEXT_K` 환경 변수(1~final_k). 기본값 4는 그대로다.
+- 테스트 8개 추가(`tests/test_generate_openai.py`, `tests/test_team_agent_api.py`), 기존 `tests/test_generate.py` 기대값 1곳을 새 `issues` 필드에 맞게 고쳤다.
+- 보고서: `reports/1123_gen_answer_validation_context_k.md`
+
+**검증 (실측)**
+- 전체 테스트 **121개 통과**(Python 3.12.10, PyMuPDF 1.26.7, 청커 0.4)
+- FTP·ADF 6문항 × 3회, 근거 4개 vs 5개(공식 경로, 깨끗한 커밋)
+  - 답변 점수(Claude 판정): k=4 **10/18**, k=5 **15/18**
+  - FTP `ext-model_diff-005`(정답 근거 5위): k=4 0/3 → k=5 3/3
+  - `ext-spec-009`는 검색 누락이라 둘 다 0/3
+  - 지연 평균 2,657 → 2,814 ms, 토큰 평균 1,377 → 1,530
+
+**미해결 문제**
+- 6문항 소표본이라 기본값은 바꾸지 않았다. `context_k`는 공식 설정이라 양성용과 합의가 필요하다.
+- `ext-spec-009`(p458 ADF 매수)는 검색 상위 5개 밖에 있다(검색 과제).
+
+**다음 할 일**
+- (양성용·장충만) DEV 10 + extended 50 전체로 k=4/5를 비교해 `context_k`를 정한다.
+- (장충만) 채점표 사람 확인
+
