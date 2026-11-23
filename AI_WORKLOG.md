@@ -1108,3 +1108,27 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
 - 외부 Endpoint를 준비해 연결 확인·Preflight를 먼저 수행해야 한다. Portal 저장·Preflight·공식 제출은 아직 실행하지 않았다.
 - 공개 DEV는 낮은 난이도의 10문항 소표본이므로 Hidden 평가 성능을 보장하지 않는다.
 - 이 개선 브랜치를 PR로 올려 리뷰·병합한 뒤 최종 `main` SHA와 배포 코드를 일치시킨다.
+
+### 2026-11-23 — Codex (양성용 요청) · Portal Endpoint 등록 및 Preflight
+
+**작업 내용과 변경 파일**
+
+- `codex/preflight-readiness`(`cc018e0`, PR #11) 기준 Team Agent API를 로컬 `127.0.0.1:8001`에서 실행했다.
+- Cloudflare Quick Tunnel 임시 HTTPS 주소를 만들고 Portal의 Team Agent Endpoint에 등록했다. 인증 방식은 `인증 없음`으로 설정했다.
+- 임시 주소는 바뀔 수 있어 저장소 문서에는 기록하지 않았다. PDF·청크·임베딩·색인·`.env`도 변경하거나 커밋하지 않았다.
+- 변경 파일: `AI_WORKLOG.md`.
+
+**검증과 실제 결과**
+
+- 외부 주소 직접 확인: `GET /health` → HTTP 200, `{"status":"ok"}`.
+- 외부 주소 직접 확인: `POST /agent/invoke` → HTTP 200, 3,182ms, 응답 624바이트, evidence `MAN-LASER-CVL2508:622`, 생성 모델 `gpt-6-luna`, 임베딩 모델 `text-embedding-3-small`, `total_tokens=1,443`.
+- Portal 연결 확인: **PASS** (`/health` 정상, 2026-11-23 14:46 KST).
+- Portal Preflight: **전체 PASS**. `GET /health` 62ms, `POST /agent/invoke` HTTP 200, 응답 크기·JSON·API v2·공식 모델·Token usage 모두 PASS, 총 2,859ms, `total_tokens=1,247`.
+- 새로고침 후에도 Portal의 사전 테스트 상태가 `PASS`로 유지됨을 확인했다.
+- **공식 제출은 실행하지 않았다.**
+
+**미해결 문제와 다음 할 일**
+
+- Quick Tunnel은 임시 주소이며 PC·API 서버·터널이 실행 중일 때만 접근 가능하다. 공식 평가 전 절전 방지와 재연결 확인이 필요하다.
+- Portal에 현재 노출된 코드는 PR #11 브랜치 기준이다. PR #9·#10과 중복·충돌을 정리하고 PR #11을 리뷰·병합한 뒤, 최종 `main` SHA로 API와 터널을 다시 시작해야 한다.
+- 공식 제출은 팀의 명시 승인과 최종 `main` 일치 확인 후에만 진행한다.
