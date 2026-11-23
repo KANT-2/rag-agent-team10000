@@ -118,6 +118,16 @@ class RealChunks(unittest.TestCase):
     def test_adf_excludes_t530(self):  # 잉크젯 64쪽(인쇄 58) ADF 절
         self.assertTrue(all("DCP-T530DW" not in c["applicable_models"] for c in self.on_page("inkjet_ko", 64)))
 
+    def test_inkjet_adf_capacity_uses_loading_section_models(self):
+        rows = [c for c in self.on_page("inkjet_ko", 458) if c["chunk_type"] == "table_row"]
+        adf_row, = [c for c in rows if c["cells"].get("col1") == "자동 문서 공급장치(ADF)"]
+        self.assertEqual(adf_row["applicable_models"], ["DCP-T730DW", "DCP-T830DW", "DCP-T835DW", "MFC-T930DW"])
+        self.assertEqual(adf_row["models_source"], "adf_usage_section")
+        self.assertEqual(adf_row["models_source_page_pdf"], 64)
+        temperature_rows = [c for c in rows if c["cells"].get("col1") == "온도"]
+        self.assertTrue(temperature_rows)
+        self.assertTrue(all("DCP-T530DW" in c["applicable_models"] for c in temperature_rows))
+
     def test_ftp_scan_wrapped_related_models(self):  # 레이저 99쪽(인쇄 92) 관련 모델 두 줄
         c = self.on_page("laser_ko", 99)[0]
         self.assertEqual(c["applicable_models"], ["DCP-L2640DW", "MFC-L2805DW", "MFC-L2885DW"])
