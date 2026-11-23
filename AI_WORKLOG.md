@@ -32,39 +32,22 @@ Claude와 Codex는 작업 전에 이 파일과 저장소의 현재 상태, 기�
 - ColPali는 표 추출 실패가 확인되는 경우 비교할 선택 후보다. 우선 표와 각주가 원문 및 모델과 일치하는지 측정한다.
 - 공개 개발 10문항 및 허용 모델·예산은 확보 여부 미확인. 팀과 확인한다.
 
-## 현재 상태 스냅샷 (최종 갱신: 2026-11-23, 장충만·Claude)
+## 현재 상태 스냅샷 (최종 갱신: 2026-11-23, Codex·양성용 요청)
 
 작업할 때마다 이 절을 최신 상태로 고친다. 세부 내역은 아래 "작업 기록"에 남긴다.
 
-- 저장소: 팀 GitHub `main`에 초기 설정 커밋을 올림(2026-11-20). 팀원은 `git clone` 후 README의 빠른 시작을 따른다.
-- 자료: 공식 PDF 2종 수집 완료, 해시는 `data/manifest/sources_manifest.json`. PDF 원문은 각자 `python scripts/fetch_sources.py`로 받는다(저장소에 없음). 구조 조사 결과는 `docs/data_contract.md` 0절.
-- 팀 합의: 아직 없음. 임시 담당(안중섭 데이터, 양성용 검색, 장충만 생성·화면, 조영우 평가)과 담당별 작업은 `docs/TEAM_TASK_GUIDE.md`(검증본, 팀 합의 전).
-- 데이터 규약: `docs/data_contract.md` v0.2 — `관련 모델:` 줄이 없어도 전 모델 적용으로 단정하지 않고 `unresolved`(미확인)를 둔다.
-- 데이터 작업 브랜치 `feat/data-model-scope`에서 청커 v0.3과 데이터 규약 v0.4를 검증했다. [원문 대조표](docs/ingest_sample_check.md)에 팀 PDF 2종의 청크 20건과 팩스·USB 소절의 모델 범위 수정을 기록했다.
-- **팀원 시작점: `docs/START_HERE.md`** — 현재 상태, 공통 설치, 사람별 할 일과 복사해서 쓰는 Claude 요청문(2026-11-20 오후 작성).
-- 커밋 상태: PR #1~#4를 2026-11-20 오후 `main`에 순서대로 병합했다(병합 커밋 `73f4dcf`, `0c1de51`, `b2ad363`, `a8b34fc`). **리뷰 없이 조영우 결정으로 병합**했으므로, 협업 점수용 팀원별 PR·리뷰는 아직 0건이다. 다음 작업부터는 각자 브랜치 + PR + 다른 사람 PR 리뷰.
-- 열린 PR: **#5 `fix/compare-runs-question-ids`** — 비교 도구가 실제 실행 문항(question_ids)까지 대조. Codex 지적 반영, 리뷰 대기(양성용).
-- **Codex에게 (2026-11-20):** 맨 아래 "Codex 전달" 기록을 먼저 읽는다.
-- 요구사항 대조: `docs/requirements_checklist.md` (발제문 요약 포함).
-- 미확인: 공개 개발 질문 10개, 예산 한도, 다른 팀원 PC 환경.
-- 생성 모델(2026-11-23): 수업 지급 OpenAI 키로 `gpt-6-luna`만 사용 가능(models.list 실측). 두 번째 모델은 로컬 `Qwen/Qwen2.5-3B-Instruct`. 비교 결과는 `reports/1123_gen_model_compare.md`(PR #7).
-- 코드
-  - `scripts/fetch_sources.py`: PDF 수집 + 팀 manifest와 비교
-  - 평가 도구: `scripts/run_eval.py`, `score_run.py`, `compare_runs.py`, `src/brag/`
-  - 모델명 인식 `src/brag/models.py`, RRF·모델 필터 `retrieval.py`, 진입점 `answer.py`, 화면 `app/streamlit_app.py`(데모로 동작)
-  - `main`에 병합된 작업
-    - PR #1 `feat/ingest-v0`: PDF → 조각 v0.1
-    - PR #2 `feat/bm25-baseline`: 조각 v0.2, BM25 기본형, 검색 연결, 내부 질문 50개
-    - PR #3 `feat/hybrid-rerank-gen`: A Vector, B Hybrid, C 재정렬, 답변 생성(extractive·Claude)
-    - PR #4 `feat/model-aware-rewrite`: 시험용 질문 40개, 쿼리 리라이트(기본 켬)
-  - Hit@5 실측: 연습용 50문항 기준 C + 리라이트 93.3%이지만 **시험용 40문항에서는 75.0%**다(B 77.8%). 연습용 점수는 과적합으로 과대평가였다. 자세한 내용은 아래 기록과 README.
-  - 생성: `extractive`, `openai`(gpt-6-luna), `local`(Qwen2.5-3B) 동작. `claude`는 코드만 있고 키 없음. `allow_external_api: true`(수업 지급 키 기준, PR #7)
-  - 파일별 담당은 `src/brag/README.md`.
-- PDF 확인 방법: `python scripts/fetch_sources.py --verify` → 두 문서 모두 `[일치]`. 이 명령은 manifest를 수정하지 않는다. manifest를 덮어쓰는 것은 `--update-manifest`뿐이다.
-- 내부 검증 질문: 연습용 `eval/extended_questions.jsonl` **50개**, 시험용 `eval/heldout_questions.jsonl` **40개**(`main`). 유형 비율은 발제문과 같다.
-  - Claude가 PDF 원문과 대조해 검증했다(`verified_by` 표시).
-  - `python scripts/verify_questions.py` 50/50 통과
-  - 읽기용 표는 `eval/extended_questions.md`
+- 저장소: PR #1~#8과 #11이 `main`에 병합됐다. 공개 DEV 개선과 Portal Preflight 기록까지 반영된 기준 커밋은 `e5f6380`이다.
+- 현재 담당: 안중섭(데이터), 양성용(검색·공식 API 통합), 장충만(생성·화면), 조영우(평가·재현·통합). 최신 작업은 `docs/START_HERE.md`를 따른다.
+- 자료: 공식 PDF 2종 SHA-256 일치. 원문은 `data/raw/`에만 두고 Git에 올리지 않는다.
+- 데이터: 청커 v0.3·규약 v0.4, PyMuPDF 1.26.7에서 청크 4,068개. 팩스 18개·USB 8개 청크의 적용 모델을 MFC-T930DW로 제한했고 다음 소절에서 해제됨을 확인했다.
+- 검색: BM25/A/B/C와 쿼리 리라이트가 동작한다. 공식 API 경로는 사양 표 행 제목 신호를 추가해 공개 DEV 정답 청크 Hit@5 8/8을 로컬에서 확인했다.
+- 생성: `gpt-6-luna`와 로컬 Qwen2.5-3B를 같은 근거·프롬프트로 비교했다. 내부 50문항 초안은 Luna Answer 87.0%·Evidence 95.3%·P95 3.56초, Qwen Answer 54.0%·Evidence 67.4%·P95 6.43초다. 정확도는 사람 채점 확인 전이다.
+- 화면: Streamlit에서 생성 모델별 답변·근거·적용 모델·토큰·비용을 비교할 수 있다.
+- 공식 API v2: 공개 DEV 10문항 로컬 실호출에서 Answer 10/10, Evidence 8/8, Abstention 2/2, P95 2.63초였다. 임시 외부 Endpoint를 등록했고 Portal Preflight 전체 PASS를 확인했다. 공식 제출은 미실행이다.
+- 협업: PR #5~#8·#11이 병합됐다. PR #9·#10은 최신 `main`과 충돌하며 변경 요청 리뷰를 남겼다. 초기 PR #1~#4는 리뷰 없이 병합된 기록을 그대로 보존한다.
+- 검증: 최신 `main` + API v2 결합 상태 전체 테스트 결과는 이 작업 기록 맨 아래에 남긴다.
+- 미확인: 전체 DEV 예산, ADF 사양 행 적용 범위, 고정 Endpoint 운영 여부, 사람 채점 완료 지표.
+- 금지: PDF·청크·임베딩·색인·`.env`·API 키·비공개 문항은 커밋하지 않는다. 포털 작업은 명시 승인 뒤에만 수행한다.
 
 ## 조영우 부재 중 인수인계 (11/21 토 ~ 11/24 화, 11/25 수 복귀 예정)
 
@@ -912,6 +895,52 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
 - B와 C 기본값 재판단은 Codex 의견대로 생성 연결 뒤 답변 정확도 → 근거 정확도 → P95 순으로 한다. 생성은 외부 API 정책 확인(장충만) 전이라 아직 못 한다.
 - 팀원 작업 순서와 요청문은 `docs/START_HERE.md`에 있다.
 
+### 2026-11-23 — Codex (양성용 요청) · RAG League API v2 제출 준비(개발 중)
+
+**작업 내용과 변경 파일**
+
+- `review-pr-6`가 PR #6의 검토 브랜치임을 확인하고 병합하지 않았다. 작업은 `origin/main`에서 새로 만든 로컬 `codex/api-v2` 브랜치에 분리했다. PR #7 파일도 덮어쓰지 않았다.
+- Brother 공식 PDF 2종을 Git에서 무시되는 `data/raw/`에 내려받아 공지 SHA-256과 대조했다. `data/processed/chunks.jsonl`과 `indexes/`도 무시 상태이며 원문·청크·임베딩은 Git 추적 파일이 아니다.
+- Windows Code Integrity가 `.venv`의 서명되지 않은 PyMuPDF DLL을 차단한 사실을 이벤트 3077에서 확인했다. 보안 정책은 바꾸지 않았고, 허용된 Python 3.12 Linux 컨테이너에서 PyMuPDF 1.26.7로 청크 4,068개를 생성했다.
+- 공식 평가 전용 경로를 기존 BGE/Claude 실험 경로와 분리해 추가했다.
+  - `app/team_agent_api.py`: `/health`, `/agent/invoke`, 55초 내부 제한, 64KB 응답 제한, 공식 usage 계약.
+  - `src/brag/openai_models.py`: `gpt-6-luna` Responses API 구조화 출력과 `text-embedding-3-small` 배치 임베딩, SDK 실측 토큰 기록.
+  - `src/brag/official_pipeline.py`, `configs/official.yaml`: 문서별 라우팅, BM25+OpenAI Vector RRF, 공식 document_id 변환.
+  - `scripts/build_official_index.py`: 비추적 공식 임베딩 색인 사전 생성.
+  - `tests/test_openai_models.py`, `tests/test_team_agent_api.py`: 모델 어댑터·API v2 계약 테스트.
+  - `docs/team_agent_api_v2.md`, `README.md`, `docs/requirements_checklist.md`, `.env.example`, `requirements.txt`: 실행·미완료 상태·제출 전 확인 사항 갱신.
+- `.env`의 `OPENAI_API_KEY` 존재만 확인했으며 값은 출력하지 않았다. `.env`는 Git 무시 상태다.
+
+**검증과 실제 결과(실측)**
+
+- PDF SHA-256:
+  - 잉크젯 `8887de50224f50958ce4652873feb1761904176854e3f70517e6710a9d401287` 일치(8,739,442 B).
+  - 레이저 `b53fe97856ebb4cf5c7c1a1f0c21893452bd70337363a4e16e4f5b64e0992280` 일치(6,680,155 B).
+- PR #6 코드는 PyMuPDF 1.26.7 컨테이너에서 테스트 74개 통과했다. 초기 Windows 실패 원인은 PyMuPDF DLL 정책 차단과 `chunks.jsonl` 누락으로 분리 확인했다.
+- OpenAI 실호출: `text-embedding-3-small`은 1,536차원 벡터(임베딩 입력 4토큰), `gpt-6-luna`는 completed와 SDK usage를 반환했다.
+- 공식 색인: 4,068개 × 1,536차원 생성, 첫 생성 약 39.0초. 파일은 `indexes/`에 있고 Git 무시됨.
+- 새 계약 테스트 6개 통과. 최종 Python 3.12 컨테이너 전체 테스트 **78개 통과**(1.607초).
+- 실제 로컬 HTTP 서버:
+  - `GET /health` → HTTP 200, `{"status":"ok"}`.
+  - DCP-T530DW ADF 질문 `POST /agent/invoke` → HTTP 200, 답변 있음, evidence 1개(`MAN-INKJET-CVT830`, PDF 64쪽), `abstained=false`.
+  - usage: `gpt-6-luna` 입력 1,235 / 출력 65 / 합계 1,300, `text-embedding-3-small`, `cache_hit=false`; 응답 819바이트.
+  - 검증용 서버는 즉시 종료했다.
+- `git diff --check` 통과. `data/raw/`, `data/processed/`, `indexes/`, `.env`가 추적되지 않음을 확인했다.
+
+**미해결 문제**
+
+- 프로젝트 전체는 미완료다. 공개 DEV 질문 전체의 Answer/Evidence/Abstention, 비용, P50/P95와 실패 사례 개선 전후를 아직 측정하지 않았다.
+- 외부에서 접근 가능한 Endpoint와 배포 방식, 예산, 최종 의존성 고정, 팀원 재실행·PR 리뷰가 남아 있다.
+- `cache_hit` 캐시는 미구현이라 현재 정확하게 항상 `false`를 반환한다.
+- Windows PyMuPDF DLL 정책 차단은 그대로다. 정책 우회 없이 Docker/허용 환경을 사용해야 한다.
+- PR #6과 PR #7은 병합하지 않았다. Portal Endpoint 저장, Preflight, 공식 제출도 수행하지 않았다.
+
+**다음 담당자가 이어서 할 일**
+
+1. 팀 리뷰 후 `codex/api-v2` 변경을 PR로 올릴 범위와 PR #6/#7과의 통합 순서를 정한다.
+2. 공개 DEV 질문으로 전체 평가를 실행해 정확도·근거·기권·P95·토큰·비용을 기록하고 실패 사례를 개선한다.
+3. 외부 Endpoint를 배포한 뒤 승인 하에 `/health`와 `/agent/invoke`를 점검하고, 11월 24일 09:00 KST 이후 Portal Preflight를 수행한다.
+4. 포털 등록과 공식 제출은 팀의 명시적 승인 뒤에만 수행한다.
 ### 2026-11-23 — 장충만 + Claude (생성·화면 담당, 브랜치 `feat/gen-ui-models-cost`)
 
 **외부 API 정책 확인 (미확인)**
@@ -976,7 +1005,7 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
 - PR #7은 리뷰만 수행하고 병합하지 않았다. 병합 여부는 팀이 결정한다.
 
 
-### 2026-11-23 (오후) — 장충만 + Claude · 생성 모델 2개 비교 (PR #7 병합 뒤 커밋 → 새 PR, 브랜치 `feat/gen-prompt-cache-luna`)
+### 2026-11-23 (오후) — 장충만 + Claude · 생성 모델 2개 비교 (PR #7 추가 커밋)
 
 **결정·확인**
 - 수업에서 OpenAI API 키를 지급받았다(장충만). 수업 실습용 외부 전송 허용으로 판단해 `allow_external_api: true`로 바꿨다.
@@ -1025,6 +1054,109 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
 3. (장충만) 부당 거부를 줄이는 프롬프트 수정 → 연습용으로 비교. 캐싱 또는 리라이트 효과 측정은 이미 리라이트가 있음(검색 담당 기록 참고)
 4. (조영우 복귀 후) 채점 검증, 시험용 1회 채점
 
+### 2026-11-23 — Codex (양성용 요청) · 최신 main 통합, 문서 최신화, API v2 PR 준비
+
+**작업 내용과 변경 파일**
+
+- `codex/api-v2`의 기존 작업을 `be2de76`으로 먼저 보존한 뒤, PR #5~#7이 반영된 최신 `origin/main`(`0f92d10`)을 병합했다.
+- 충돌은 `AI_WORKLOG.md`, `requirements.txt` 두 파일에서만 발생했다. 양쪽 작업 기록을 모두 보존하고, PR #7의 내부 생성 비교와 공식 API v2 경로가 함께 설치되도록 해결했다.
+- 현재 상태 문서를 최신화했다: `README.md`, `docs/START_HERE.md`, `docs/TEAM_TASK_GUIDE.md`, `docs/plan_and_roles.md`, `docs/requirements_checklist.md`, `AI_WORKLOG.md` 스냅샷.
+- `requirements.txt`에서 PyMuPDF `1.26.7`, OpenAI SDK `>=2,<3`과 API 서버 의존성을 고정했다. 현재 FastAPI/Starlette가 권장하는 테스트 클라이언트 `httpx2`를 깨끗한 환경에서 확인했고, `requirements-ml.txt`의 중복된 OpenAI 하한은 제거했다.
+- 공식 API v2 파일: `app/team_agent_api.py`, `configs/official.yaml`, `src/brag/official_pipeline.py`, `src/brag/openai_models.py`, `scripts/build_official_index.py`, `docs/team_agent_api_v2.md`, 관련 테스트.
+
+**검증과 실제 결과**
+
+- Python 3.12 Linux 컨테이너에서 의존성을 새로 설치한 전체 테스트: **99개 모두 통과**(최종 1.821초).
+- 실제 로컬 HTTP 서버:
+  - `GET /health` → `{"status":"ok"}`.
+  - MFC-L2805DW 피크 소비 전력 질문 → HTTP 200, 답변 있음, `MAN-LASER-CVL2508`, PDF 622쪽.
+  - usage: gpt-6-luna 입력 1,273 / 출력 43 / 합계 1,316, embedding `text-embedding-3-small`, `cache_hit=false`.
+  - 응답 624바이트, 검증용 서버 종료.
+- 원문 PDF·청크·임베딩·색인·`.env`는 Git 비추적 상태를 유지했다.
+
+**미해결 문제와 다음 할 일**
+
+- 공개 DEV 질문 10개와 사람 채점 확정값이 없어 전체 Answer/Evidence/P95 최종값은 미확정이다.
+- ADF 사양 행 적용 모델 보정과 그에 따른 실패 사례 재측정이 남아 있다.
+- 외부 Endpoint 배포, Portal Preflight, 공식 제출은 수행하지 않았다.
+- PR #8을 생성했다: `https://github.com/KANT-2/rag-agent-team10000/pull/8`.
+- PR #8은 다른 팀원의 리뷰를 받은 뒤에만 `main`에 병합한다.
+
+### 2026-11-23 — Codex (양성용 요청) · PR #8 병합 및 공개 DEV 제출 준비
+
+**작업 내용과 변경 파일**
+
+- 요청에 따라 PR #8을 병합했다. `main` 병합 커밋은 `8ac0497`이다.
+- 공식 학생용 공개 DEV 10문항(답변 가능 8, 정보 부족 2)을 `eval/dev_questions.jsonl`에 출처와 함께 추가했다.
+- `configs/official.yaml`, `src/brag/official_pipeline.py`: 사양 의도 질문에만 사양 절 표 행 제목 BM25를 가중 RRF 신호로 추가했다.
+- `src/brag/openai_models.py`: 조건부 설정 메뉴만으로 지원 여부를 확정하지 않고 적용 모델이 명시된 사양표를 우선하도록 공식 프롬프트를 보강했다.
+- `src/brag/retrieval.py`: 검색기별 가중치를 선택적으로 지원하도록 RRF를 확장했다.
+- 결과 요약: `reports/1123_public_dev_api_v2.md`. 원문 답변과 청크 본문은 커밋하지 않았다.
+
+**검증과 실제 결과**
+
+- 개선 전 실제 API: 정답형 4/8, 정보 부족 거부 2/2, 페이지 Hit@5 6/8.
+- 개선 후 정답 청크 Hit@5 8/8, 실제 API Answer 10/10, Evidence 8/8, Abstention 2/2.
+- 개선 후 평균 1,986.8ms, P95 2,631.1ms, 최대 3,037ms, 총 토큰 14,907, 최대 응답 910바이트.
+- Python 3.12 Linux 컨테이너 전체 테스트: **102개 모두 통과**(1.857초).
+- Windows 로컬 전체 테스트는 pandas DLL 보안 정책 때문에 Streamlit 3개가 실패했다. 같은 테스트는 컨테이너에서 통과했다.
+- Portal 공지 #699 확인: 사전 테스트는 제출 횟수를 차감하지 않는다. 11/23 공식 제출은 하루 최대 2회이며 첫 제출 점수만 반영되고 두 번째는 피드백만 제공된다.
+
+**미해결 문제와 다음 할 일**
+
+- Portal의 Endpoint는 아직 미설정이고 사전 테스트 버튼도 비활성 상태다.
+- 외부 Endpoint를 준비해 연결 확인·Preflight를 먼저 수행해야 한다. Portal 저장·Preflight·공식 제출은 아직 실행하지 않았다.
+- 공개 DEV는 낮은 난이도의 10문항 소표본이므로 Hidden 평가 성능을 보장하지 않는다.
+- 이 개선 브랜치를 PR로 올려 리뷰·병합한 뒤 최종 `main` SHA와 배포 코드를 일치시킨다.
+
+### 2026-11-23 — Codex (양성용 요청) · Portal Endpoint 등록 및 Preflight
+
+**작업 내용과 변경 파일**
+
+- `codex/preflight-readiness`(`cc018e0`, PR #11) 기준 Team Agent API를 로컬 `127.0.0.1:8001`에서 실행했다.
+- Cloudflare Quick Tunnel 임시 HTTPS 주소를 만들고 Portal의 Team Agent Endpoint에 등록했다. 인증 방식은 `인증 없음`으로 설정했다.
+- 임시 주소는 바뀔 수 있어 저장소 문서에는 기록하지 않았다. PDF·청크·임베딩·색인·`.env`도 변경하거나 커밋하지 않았다.
+- 변경 파일: `AI_WORKLOG.md`.
+
+**검증과 실제 결과**
+
+- 외부 주소 직접 확인: `GET /health` → HTTP 200, `{"status":"ok"}`.
+- 외부 주소 직접 확인: `POST /agent/invoke` → HTTP 200, 3,182ms, 응답 624바이트, evidence `MAN-LASER-CVL2508:622`, 생성 모델 `gpt-6-luna`, 임베딩 모델 `text-embedding-3-small`, `total_tokens=1,443`.
+- Portal 연결 확인: **PASS** (`/health` 정상, 2026-11-23 14:46 KST).
+- Portal Preflight: **전체 PASS**. `GET /health` 62ms, `POST /agent/invoke` HTTP 200, 응답 크기·JSON·API v2·공식 모델·Token usage 모두 PASS, 총 2,859ms, `total_tokens=1,247`.
+- 새로고침 후에도 Portal의 사전 테스트 상태가 `PASS`로 유지됨을 확인했다.
+- **공식 제출은 실행하지 않았다.**
+
+**미해결 문제와 다음 할 일**
+
+- Quick Tunnel은 임시 주소이며 PC·API 서버·터널이 실행 중일 때만 접근 가능하다. 공식 평가 전 절전 방지와 재연결 확인이 필요하다.
+- Portal에 현재 노출된 코드는 PR #11 브랜치 기준이다. PR #9·#10과 중복·충돌을 정리하고 PR #11을 리뷰·병합한 뒤, 최종 `main` SHA로 API와 터널을 다시 시작해야 한다.
+- 공식 제출은 팀의 명시 승인과 최종 `main` 일치 확인 후에만 진행한다.
+
+### 2026-11-23 — Codex (양성용 요청) · PR #9~#11 검토 및 #11 병합
+
+**작업 내용과 변경 파일**
+
+- PR #11의 Endpoint·Portal Preflight 상태가 실제 결과와 맞도록 `README.md`, `docs/START_HERE.md`, `docs/requirements_checklist.md`, `AI_WORKLOG.md`를 최신화했다.
+- PR #11을 `main`에 병합했다. 병합 커밋은 `e5f6380`이다.
+- PR #9를 최신 `main`과 가상 병합해 확인했다. 코드 파일은 자동 병합되지만 `AI_WORKLOG.md`가 충돌한다. 내부 비교 경로를 공식 API 경로로 오해할 수 있는 설정 주석, 변경된 작업 트리에서 생성한 보고서, 최신 환경 전체 테스트 재실행을 수정 요청 리뷰로 남겼다.
+- PR #10은 `AI_WORKLOG.md`, `eval/README.md`, `eval/dev_questions.jsonl`이 충돌한다. 공개 DEV 파일은 PR #11과 중복되고, 추가된 checks 키(`dev-01`)가 `main` 질문 ID(`DEV-01`)와 맞지 않는 점을 수정 요청 리뷰로 남겼다.
+- PR #9·#10의 팀원 브랜치나 코드는 수정·병합하지 않았다.
+
+**검증과 실제 결과**
+
+- PR #11 핵심 테스트: Windows 로컬 Python 3.12에서 19개 모두 통과(0.233초).
+- PR #11 전체 테스트: Python 3.12 Linux 컨테이너에서 **102개 모두 통과**(1.910초).
+- PR #9 가상 병합: `AI_WORKLOG.md` 1개 충돌.
+- PR #10 가상 병합: `AI_WORKLOG.md`, `eval/README.md`, `eval/dev_questions.jsonl` 3개 충돌.
+- PDF·청크·임베딩·색인·`.env`는 변경하거나 커밋하지 않았다. Portal 공식 제출도 실행하지 않았다.
+
+**미해결 문제와 다음 할 일**
+
+1. (장충만, PR #9) 최신 `main` 반영, 작업 기록 충돌 해결, 설정 주석·보고서 재현성 정리, Python 3.12/PyMuPDF 1.26.7 전체 테스트 후 재리뷰 요청.
+2. (장충만, PR #10) `main`의 공개 DEV 파일을 유지하고 중복 제거, checks ID 대문자 일치, 개선 전 보고서 표시 정리 후 재리뷰 요청.
+3. PR #9·#10 갱신 전에는 병합하지 않는다.
+
 ### 2026-11-23 (저녁) — 장충만 + Claude · 프롬프트 p2, 답변 캐시 (PR #7 병합 뒤 커밋 → 새 PR, 브랜치 `feat/gen-prompt-cache-luna`)
 
 **작업 내용과 변경 파일**
@@ -1048,7 +1180,7 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
 
 ### 2026-11-23 (저녁) — 장충만 + Claude · 기본 생성기를 gpt-6-luna로 변경
 
-**결정**: 장충만이 기본 생성기를 `none`에서 `openai`(gpt-6-luna)로 바꾸기로 했다. 공식 RAG League 경로가 gpt-6-luna다(양성용 리뷰 기록).
+**결정**: 장충만이 내부 비교·화면용 `brag.answer` 경로의 기본 생성기를 `none`에서 `openai`(gpt-6-luna)로 바꾸기로 했다. 공식 평가 모델이 gpt-6-luna라서 맞춘 것이다. 공식 평가 API는 별도 경로(`configs/official.yaml`, `official_pipeline.py`)이며 이 설정의 영향을 받지 않는다(양성용 리뷰 반영).
 
 **변경 파일**
 - `configs/generation.yaml`: `generator: openai`
@@ -1066,4 +1198,3 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
 - 전체 테스트 95개 중 93개 통과(실패 2개는 기존 `test_ingest`)
 - 키 없는 환경을 흉내 내 warmup을 돌렸다. 멈추지 않고 "OPENAI_API_KEY 가 없습니다 … BRAG_GENERATOR=none" 경고가 나왔다.
 - 기본 설정(C 검색 + gpt-6-luna)으로 화면을 켰다. "DCP-L2605DW에서 스캔한 문서를 FTP 서버로 바로 보낼 수 있나요?"에 정상 답변("아니요, 적용 모델 아님"), 생성 3.7초, $0.0002가 나왔다.
-

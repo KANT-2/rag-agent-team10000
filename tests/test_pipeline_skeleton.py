@@ -71,6 +71,10 @@ class RRF(unittest.TestCase):
     def test_top_n(self):
         self.assertEqual(len(rrf_fuse({"x": ranked("a", "b", "c")}, top_n=2)), 2)
 
+    def test_source_weight(self):
+        out = rrf_fuse({"broad": ranked("a"), "specific": ranked("b")}, weights={"specific": 2.0})
+        self.assertEqual([row["chunk_id"] for row in out], ["b", "a"])
+
 
 class ModelFilter(unittest.TestCase):
     chunks = [

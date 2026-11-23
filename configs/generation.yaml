@@ -1,6 +1,7 @@
 # 답변 생성 설정. 실험할 때는 환경변수로 바꾼다: BRAG_GENERATOR, BRAG_GEN_MODEL, BRAG_GEN_EFFORT, BRAG_REPLAY_RUN
 # BRAG_GEN_MODEL·BRAG_GEN_EFFORT 는 지금 고른 API 생성기(openai 또는 claude) 설정에 적용된다.
-generator: openai               # 기본 gpt-6-luna (2026-11-23 장충만 결정, 공식 RAG League 경로). none(근거만) | extractive | openai | local | claude
+generator: openai               # 내부 비교·화면용 brag.answer 경로의 기본 생성기 = gpt-6-luna (2026-11-23 장충만). 공식 평가 API는 configs/official.yaml·official_pipeline.py 를 따로 쓴다
+                                # 선택지: none(근거만) | extractive | openai | local | claude
                                 # 검색만 실험할 때(Hit@5 비교 등)는 BRAG_GENERATOR=none 으로 생성 API 호출을 끈다
 # 외부 API로 매뉴얼 내용(검색된 근거)을 보내도 되는지. 발제문: "외부 모델로 자료를 전송하기 전에 수업 정책과 이용 조건을 확인".
 # 2026-11-23 장충만: 수업에서 OpenAI API 키를 지급받음 → 수업 실습용 외부 전송 허용으로 판단해 true 로 바꿈.

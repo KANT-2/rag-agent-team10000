@@ -91,18 +91,22 @@ def boost_by_models(ranked: list[dict], chunk_by_id: dict[str, dict], models: li
     return out
 
 
-def rrf_fuse(rankings: dict[str, list[dict]], k: int = 60, top_n: int | None = None) -> list[dict]:
-    """여러 순위 목록을 RRF로 합친다. 점수 = Σ 1 / (k + 순위).
+def rrf_fuse(rankings: dict[str, list[dict]], k: int = 60, top_n: int | None = None,
+             weights: dict[str, float] | None = None) -> list[dict]:
+    """여러 순위 목록을 RRF로 합친다. 점수 = Σ 가중치 / (k + 순위).
 
     rankings: {"vector": [{"chunk_id", "rank", "score"}, ...], "bm25": [...]}
+    weights: 검색기별 가중치. 생략한 검색기는 1.0을 사용한다.
     같은 chunk_id 는 한 번만 남는다(중복 제거). 결과에는 각 검색기의 원래 순위도 남긴다.
     """
+    weights = weights or {}
     fused: dict[str, dict] = {}
     for name, ranked in rankings.items():
+        weight = float(weights.get(name, 1.0))
         for item in ranked:
             cid = item["chunk_id"]
             row = fused.setdefault(cid, {"chunk_id": cid, "score": 0.0, "ranks": {}})
-            row["score"] += 1.0 / (k + item["rank"])
+            row["score"] += weight / (k + item["rank"])
             row["ranks"][name] = item["rank"]
     out = sorted(fused.values(), key=lambda r: (-r["score"], min(r["ranks"].values()), r["chunk_id"]))
     for i, r in enumerate(out, 1):

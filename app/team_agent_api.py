@@ -1,0 +1,130 @@
+"""RAG League Team Agent API v2 서버.
+
+실행:
+    python -m uvicorn app.team_agent_api:app --host 0.0.0.0 --port 8001
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import sys
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Literal
+
+from dotenv import load_dotenv
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel, Field
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+load_dotenv(ROOT / ".env", override=False)
+
+from brag.official_pipeline import CONFIG, answer, warmup  # noqa: E402
+from brag.tracing import Trace  # noqa: E402
+
+GENERATION_MODEL = CONFIG["generation"]["model"]
+EMBEDDING_MODEL = CONFIG["embedding"]["model"]
+REQUEST_TIMEOUT_S = float(CONFIG["server"]["request_timeout_s"])
+MAX_RESPONSE_BYTES = int(CONFIG["server"]["max_response_bytes"])
+
+
+class InvokeRequest(BaseModel):
+    question: str = Field(min_length=1)
+    request_id: str = Field(min_length=1)
+
+
+class Evidence(BaseModel):
+    document_id: Literal["MAN-INKJET-CVT830", "MAN-LASER-CVL2508"]
+    pdf_page: int | None = None
+    title: str | None = None
+    section: str | None = None
+    url: str | None = None
+
+
+class Usage(BaseModel):
+    model: Literal["gpt-6-luna"]
+    input_tokens: int = Field(ge=0)
+    output_tokens: int = Field(ge=0)
+    total_tokens: int = Field(ge=0)
+    embedding_model: Literal["text-embedding-3-small"]
+    cache_hit: bool
+
+
+class InvokeResponse(BaseModel):
+    answer: str = Field(min_length=1)
+    evidence: list[Evidence]
+    abstained: bool
+    retrieved_chunk_ids: list[str]
+    usage: Usage
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    if os.environ.get("BRAG_SKIP_OFFICIAL_WARMUP") not in {"1", "true", "True"}:
+        await asyncio.to_thread(warmup)
+    yield
+
+
+app = FastAPI(title="Brother RAG Team Agent", version="2", lifespan=lifespan)
+
+
+@app.get("/health")
+def health() -> dict[str, str]:
+    # Portal 규격: health에서는 LLM을 호출하지 않는다.
+    return {"status": "ok"}
+
+
+def _build_response(result: dict, trace: Trace) -> InvokeResponse:
+    snapshot = trace.snapshot()
+    calls = snapshot["calls"]
+    if any(call["model"] != GENERATION_MODEL for call in calls):
+        raise ValueError("공식 생성 모델이 아닌 호출이 기록되었습니다")
+    if any(not call["measured"] for call in calls):
+        raise ValueError("추정 토큰은 공식 응답에 사용할 수 없습니다")
+    input_tokens = sum(call["input_tokens"] for call in calls)
+    output_tokens = sum(call["output_tokens"] for call in calls)
+    cache_hit = bool(snapshot["cache_hit"])
+    if cache_hit and calls:
+        raise ValueError("cache_hit=true 인 응답에는 LLM 호출이 없어야 합니다")
+    if not cache_hit and not calls:
+        raise ValueError("cache_hit=false 인 정상 응답에는 실제 LLM usage가 필요합니다")
+
+    retrieval = snapshot["retrieval"] or {}
+    chunk_ids = [item["chunk_id"] for item in retrieval.get("final_ranking", [])][:20]
+    response = InvokeResponse(
+        answer=result.get("answer") or "제공된 설명서에서 해당 정보를 확인할 수 없습니다.",
+        evidence=[Evidence.model_validate(item) for item in result.get("citations", [])[:5]],
+        abstained=result.get("status") == "no_evidence",
+        retrieved_chunk_ids=chunk_ids,
+        usage=Usage(
+            model=GENERATION_MODEL,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            total_tokens=input_tokens + output_tokens,
+            embedding_model=EMBEDDING_MODEL,
+            cache_hit=cache_hit,
+        ),
+    )
+    payload = json.dumps(response.model_dump(), ensure_ascii=False).encode("utf-8")
+    if len(payload) > MAX_RESPONSE_BYTES:
+        raise ValueError("응답이 64KB 제한을 초과했습니다")
+    return response
+
+
+@app.post("/agent/invoke", response_model=InvokeResponse)
+async def invoke(request: InvokeRequest) -> InvokeResponse:
+    trace = Trace()
+    try:
+        result = await asyncio.wait_for(
+            asyncio.to_thread(answer, {"question": request.question, "question_id": request.request_id}, trace),
+            timeout=REQUEST_TIMEOUT_S,
+        )
+        return _build_response(result, trace)
+    except asyncio.TimeoutError as exc:
+        raise HTTPException(status_code=504, detail="agent request timed out") from exc
+    except HTTPException:
+        raise
+    except Exception as exc:  # 비밀·원문·내부 경로를 외부 응답에 노출하지 않는다.
+        raise HTTPException(status_code=500, detail="agent request failed") from exc
