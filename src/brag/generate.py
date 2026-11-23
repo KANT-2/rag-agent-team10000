@@ -66,7 +66,9 @@ assert SYSTEM_PROMPT_P3 != SYSTEM_PROMPT
 PROMPTS = {"p1": SYSTEM_PROMPT, "p2": SYSTEM_PROMPT_P2, "p3": SYSTEM_PROMPT_P3}
 # build_prompt 에서 원문 명시 목록 표시를 붙이는 프롬프트 버전 (p1·p2 의 사용자 메시지는 예전과 똑같이 유지)
 MARK_EXPLICIT_MODELS = {"p3"}
-EXPLICIT_MODEL_SOURCES = {"section_related_models", "table_cell_models", "model_group", "subsection_scope"}
+EXPLICIT_MODEL_SOURCES = {
+    "section_related_models", "table_cell_models", "model_group", "subsection_scope", "adf_usage_section",
+}
 
 
 def system_prompt(version: str | None = None) -> str:

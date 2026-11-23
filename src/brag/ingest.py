@@ -14,6 +14,7 @@ Brother 매뉴얼 PDF 구조 (2026-11-20 실측, docs/data_contract.md 0절)
 적용 모델(applicable_models) 규칙 — 대상 10개 모델만 남긴다
 0. 소제목 직후 기능 안내문에 모델이 명시되면 그 소절을 해당 모델로 제한한다.
    표 행의 모델 목록은 이 범위를 더 좁힐 수 있다.
+   모델 목록이 없는 일반 사양의 ADF 행은 같은 PDF의 ADF 사용 절의 관련 모델을 적용한다.
 1. 모델 그룹 소제목 아래        → 그룹 모델 ∩ 대상           (models_source=model_group)
 2. 절에 `관련 모델:` 이 있음     → 관련 모델 ∩ 대상            (section_related_models)
    교집합이 비면 applicable_models=[] + excluded_reason=out_of_scope_models_only (버리지 않음)
@@ -49,6 +50,8 @@ SUBSECTION_SCOPE_RE = re.compile(
     r"(?:모델\s*)?(?:에서만|에서|에만|에)\s*사용할\s*수\s*있습니다(?:\.|$)"
 )
 QUALIFIER_RE = re.compile(r"모델(?:만|에만)\s*해당|모델의 경우|특정 모델")
+ADF_LABEL = "자동 문서 공급장치(ADF)"
+ADF_USAGE_TITLE = f"{ADF_LABEL}에 문서를 넣습니다."
 RELATED_INFO_RE = re.compile(r"uu\s*관련 정보:[^\n|]*")
 BULLET = "•"
 HANGUL = re.compile(r"[가-힣]")
@@ -348,19 +351,25 @@ def read_sections(pdf_path: Path) -> tuple[list[Section], dict]:
 # ---------------------------------------------------------------- 조각 만들기
 
 def assign_models(section: Section, group: list[str] | None, text: str, targets: list[str],
-                  cell_models: list[str] | None = None, subsection_models: list[str] | None = None) -> dict:
+                  cell_models: list[str] | None = None, subsection_models: list[str] | None = None,
+                  adf_usage: Section | None = None) -> dict:
     tset = set(targets)
     mentioned = [m for m in dict.fromkeys(parse_model_list(text)) if m in tset]
-    explicit_models = cell_models or subsection_models
+    if cell_models:
+        adf_usage = None
+    adf_models = adf_usage.related_models if adf_usage is not None else None
+    explicit_models = cell_models or adf_models or subsection_models
     if explicit_models:
         base = tset.intersection(group or section.related_models or targets)
         if subsection_models is not None:
             base.intersection_update(subsection_models)
-            if section.related_models is not None:
-                base.intersection_update(section.related_models)
+        if (subsection_models is not None or adf_models) and section.related_models is not None:
+            base.intersection_update(section.related_models)
         app = [m for m in explicit_models if m in base]
         source = "table_cell_models" if cell_models else "subsection_scope"
         out = {"applicable_models": app, "models_source": source, "mentioned_models": mentioned}
+        if adf_usage is not None and adf_models:
+            out.update(models_source="adf_usage_section", models_source_page_pdf=adf_usage.page)
         if not app:
             out["excluded_reason"] = "out_of_scope_models_only"
         return out
@@ -384,6 +393,8 @@ def build_chunks(doc: dict, manifest_entry: dict | None = None, max_chars: int =
     root = root or Path(__file__).resolve().parents[2]
     targets = [m for m, d in catalog()["targets"].items() if d == doc["document_id"]]
     sections, stats = read_sections(root / doc["local_path"])
+    adf_sections = [s for s in sections if s.title == ADF_USAGE_TITLE and s.related_models]
+    adf_usage = adf_sections[0] if len(adf_sections) == 1 else None
     pdf = pymupdf.open(root / doc["local_path"])
     me = manifest_entry or {}
     base = {
@@ -396,7 +407,8 @@ def build_chunks(doc: dict, manifest_entry: dict | None = None, max_chars: int =
     seq: dict[int, int] = {}
 
     def emit(section: Section, kind: str, pages: list[int], text: str, group: list[str] | None, extra: dict | None = None,
-             cell_models: list[str] | None = None, sub: str = "", subsection_models: list[str] | None = None):
+             cell_models: list[str] | None = None, sub: str = "", subsection_models: list[str] | None = None,
+             adf_reference: Section | None = None):
         start, end = min(pages), max(pages)
         seq[start] = seq.get(start, 0) + 1
         head = (section.title + (f" > {sub}" if sub else "")
@@ -409,7 +421,7 @@ def build_chunks(doc: dict, manifest_entry: dict | None = None, max_chars: int =
             "section_title": section.title,
             "subsection": sub,
             "chunk_type": kind,
-            **assign_models(section, group, text, targets, cell_models, subsection_models),
+            **assign_models(section, group, text, targets, cell_models, subsection_models, adf_usage=adf_reference),
             "text": f"{head}\n{text}",
         }
         if extra:
@@ -452,8 +464,11 @@ def build_chunks(doc: dict, manifest_entry: dict | None = None, max_chars: int =
                     if note:
                         notes.append(f"주{m}) {note}")
                 text = it.text + ("\n" + "\n".join(notes) if notes else "")
+                is_adf_spec = (sec.title == "사양" and sub == "일반 사양"
+                               and next(iter((it.cells or {}).values()), "") == ADF_LABEL)
                 emit(sec, "table_row", [it.page], text, group, {"footnotes": notes, "cells": it.cells},
-                     cell_models=it.cell_models, sub=sub, subsection_models=subsection_models)
+                     cell_models=it.cell_models, sub=sub, subsection_models=subsection_models,
+                     adf_reference=adf_usage if is_adf_spec else None)
                 continue
             piece = it.text
             if buf and len("\n".join(buf)) + len(piece) > max_chars:

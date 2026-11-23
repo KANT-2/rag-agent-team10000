@@ -132,6 +132,19 @@ class PromptVersions(unittest.TestCase):
         self.assertNotIn("(원문에 명시된 모델 목록)", default_line)
         self.assertIn("문서 전체 모델로 둠", default_line)
 
+    def test_p3_marks_model_list_inherited_from_adf_usage_section(self):
+        adf_spec = {**CTX[0], "page_pdf": 458, "page_label": "452", "section_path": ["사양", "일반 사양"],
+                    "models_source": "adf_usage_section", "models_source_page_pdf": 64}
+        question = "DCP-T530DW는 ADF를 지원하나요?"
+        for version in ("p1", "p2", "p3"):
+            with self.subTest(version=version):
+                msg = build_prompt(question, [adf_spec], ["DCP-T530DW"], version)
+                model_line = next(line for line in msg.splitlines() if line.startswith("적용 모델:"))
+                expected = "적용 모델: DCP-T830DW"
+                if version == "p3":
+                    expected += " (원문에 명시된 모델 목록)"
+                self.assertEqual(model_line, expected)
+
     def test_p1_p2_user_message_unchanged(self):
         ctx = [self.EXPLICIT, self.DEFAULT]
         old = build_prompt("q", ctx, [])                       # 예전 호출 방식 (버전 인자 없음)
