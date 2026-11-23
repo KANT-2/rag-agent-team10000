@@ -1198,3 +1198,21 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
 - 전체 테스트 95개 중 93개 통과(실패 2개는 기존 `test_ingest`)
 - 키 없는 환경을 흉내 내 warmup을 돌렸다. 멈추지 않고 "OPENAI_API_KEY 가 없습니다 … BRAG_GENERATOR=none" 경고가 나왔다.
 - 기본 설정(C 검색 + gpt-6-luna)으로 화면을 켰다. "DCP-L2605DW에서 스캔한 문서를 FTP 서버로 바로 보낼 수 있나요?"에 정상 답변("아니요, 적용 모델 아님"), 생성 3.7초, $0.0002가 나왔다.
+
+### 2026-11-23 (밤) — 장충만 + Claude · PR #9·#10 리뷰 반영 (양성용 변경 요청)
+
+**PR #9 (`feat/gen-prompt-cache-luna`)**
+- 최신 `origin/main`(`02454ea`, PR #8·#11·#12)을 병합했다. `AI_WORKLOG.md` 충돌은 양쪽 기록을 모두 보존해 해결했다(`b033809`).
+- `configs/generation.yaml` 문구를 고쳤다. "공식 RAG League 경로"가 아니라 "내부 비교·화면용 `brag.answer` 경로의 기본 생성기"다. 공식 평가 API는 `configs/official.yaml`·`official_pipeline.py`를 따로 쓴다. 같은 내용을 이 파일의 결정 기록에도 고쳤다.
+- p2·캐시 보고서 3개와 비교 보고서에 "역사적 실험(작업 트리 변경 있음, PyMuPDF 2.1)" 표시를 넣었다.
+- 캐시 측정은 깨끗한 커밋에서 다시 했다(`1123_C_luna_cache_{cold,warm}_clean`): P95 3,716 ms → 0.4 ms, 토큰 74,023 → 0, Hit@5 93.3% 동일.
+
+**PR #10 (`eval/public-dev-10`)**
+- 최신 `origin/main`을 병합했다. `eval/dev_questions.jsonl`·`eval/README.md`는 main(PR #11) 것을 그대로 썼다(중복 제거).
+- `eval/dev_questions.checks.json` 키를 `DEV-01`~`DEV-10`으로 바꿨다. main 질문 파일로 `verify_questions.py`를 돌려 10/10 통과했다. eval README 표에 이 파일 한 줄을 추가했다.
+- DEV 보고서 3개와 첫 실행 기록에 "PR #11 개선 전 기준선, 공식 API 결과 아님, 작업 트리 변경 있음"을 표시했다.
+
+**검증 (실측, 장충만 PC, Python 3.12.10, PyMuPDF 1.26.7)**
+- `requirements.txt`(main 고정 버전)를 설치하고 조각을 다시 만들었다: **4,068개**로 팀 기준과 같다. 색인도 다시 만들었다.
+- 전체 테스트: PR #9 브랜치 **106개 통과**, PR #10 브랜치 **102개 통과**. PyMuPDF 2.1에서 실패하던 `test_ingest` 2개도 통과했다.
+
