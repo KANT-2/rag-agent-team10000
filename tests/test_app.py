@@ -4,6 +4,7 @@ streamlit 이 설치돼 있지 않으면 건너뛴다.
 import os
 import unittest
 from pathlib import Path
+from unittest import mock
 
 # 화면 테스트는 빠르게 BM25 로 돈다 (기본 C 구성은 큰 모델이 필요)
 os.environ.setdefault("BRAG_RETRIEVER", "bm25")
@@ -34,12 +35,14 @@ class StreamlitApp(unittest.TestCase):
         self.assertIn("적용 모델", list(at.dataframe[0].value.columns))
         self.assertIn("생성 모델", [m.label for m in at.metric])
 
-    def test_generator_picker_locks_claude_when_external_api_off(self):
-        at = AppTest.from_file(APP, default_timeout=60).run()
+    def test_generator_picker_explains_locked_models(self):
+        with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": ""}):  # Claude 키 없음 → Claude 모델은 잠김
+            at = AppTest.from_file(APP, default_timeout=60).run()
         self.assertFalse(at.exception, at.exception)
         self.assertEqual(len(at.sidebar.multiselect), 1)    # 생성 모델 선택
         captions = " ".join(c.value for c in at.sidebar.caption)
-        self.assertIn("외부 API 전송이 꺼져", captions)        # allow_external_api: false 이면 Claude 는 잠김
+        self.assertIn("사용 불가", captions)
+        self.assertIn("Claude", captions)
 
     def test_two_generators_share_the_same_evidence(self):
         if not CHUNKS.exists():

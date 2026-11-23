@@ -123,8 +123,7 @@ with st.sidebar:
         specs = st.multiselect("생성 모델 (여러 개 고르면 같은 근거로 비교)", list(usable), default=default,
                                format_func=usable.get)
         if locked:
-            st.caption("사용 불가: " + ", ".join(o["label"] for o in locked)
-                       + " — 외부 API 전송이 꺼져 있습니다 (configs/generation.yaml 의 allow_external_api)")
+            st.caption("사용 불가: " + " · ".join(f"{o['label']} ({o['reason']})" for o in locked))
     st.caption(f"제한 시간 {TIMEOUT}초 · 네트워크·5xx 오류만 {RETRIES}회 재시도")
     st.subheader("대상 모델")
     st.write(", ".join(catalog()["targets"]))

@@ -32,7 +32,7 @@ Claude와 Codex는 작업 전에 이 파일과 저장소의 현재 상태, 기�
 - ColPali는 표 추출 실패가 확인되는 경우 비교할 선택 후보다. 우선 표와 각주가 원문 및 모델과 일치하는지 측정한다.
 - 공개 개발 10문항 및 허용 모델·예산은 확보 여부 미확인. 팀과 확인한다.
 
-## 현재 상태 스냅샷 (최종 갱신: 2026-11-20, Claude)
+## 현재 상태 스냅샷 (최종 갱신: 2026-11-23, 장충만·Claude)
 
 작업할 때마다 이 절을 최신 상태로 고친다. 세부 내역은 아래 "작업 기록"에 남긴다.
 
@@ -45,7 +45,8 @@ Claude와 Codex는 작업 전에 이 파일과 저장소의 현재 상태, 기�
 - 열린 PR: **#5 `fix/compare-runs-question-ids`** — 비교 도구가 실제 실행 문항(question_ids)까지 대조. Codex 지적 반영, 리뷰 대기(양성용).
 - **Codex에게 (2026-11-20):** 맨 아래 "Codex 전달" 기록을 먼저 읽는다.
 - 요구사항 대조: `docs/requirements_checklist.md` (발제문 요약 포함).
-- 미확인: 공개 개발 질문 10개, 허용 생성 모델·API 키·예산, 외부 모델로 자료 전송 가능 여부, 다른 팀원 PC 환경.
+- 미확인: 공개 개발 질문 10개, 예산 한도, 다른 팀원 PC 환경.
+- 생성 모델(2026-11-23): 수업 지급 OpenAI 키로 `gpt-6-luna`만 사용 가능(models.list 실측). 두 번째 모델은 로컬 `Qwen/Qwen2.5-3B-Instruct`. 비교 결과는 `reports/1123_gen_model_compare.md`(PR #7).
 - 코드
   - `scripts/fetch_sources.py`: PDF 수집 + 팀 manifest와 비교
   - 평가 도구: `scripts/run_eval.py`, `score_run.py`, `compare_runs.py`, `src/brag/`
@@ -56,7 +57,7 @@ Claude와 Codex는 작업 전에 이 파일과 저장소의 현재 상태, 기�
     - PR #3 `feat/hybrid-rerank-gen`: A Vector, B Hybrid, C 재정렬, 답변 생성(extractive·Claude)
     - PR #4 `feat/model-aware-rewrite`: 시험용 질문 40개, 쿼리 리라이트(기본 켬)
   - Hit@5 실측: 연습용 50문항 기준 C + 리라이트 93.3%이지만 **시험용 40문항에서는 75.0%**다(B 77.8%). 연습용 점수는 과적합으로 과대평가였다. 자세한 내용은 아래 기록과 README.
-  - 생성: `extractive`(오프라인 기준점)는 동작한다. `claude`는 코드 완료, **외부 전송 정책 확인 전이라 꺼 둠**(`allow_external_api: false`)
+  - 생성: `extractive`, `openai`(gpt-6-luna), `local`(Qwen2.5-3B) 동작. `claude`는 코드만 있고 키 없음. `allow_external_api: true`(수업 지급 키 기준, PR #7)
   - 파일별 담당은 `src/brag/README.md`.
 - PDF 확인 방법: `python scripts/fetch_sources.py --verify` → 두 문서 모두 `[일치]`. 이 명령은 manifest를 수정하지 않는다. manifest를 덮어쓰는 것은 `--update-manifest`뿐이다.
 - 내부 검증 질문: 연습용 `eval/extended_questions.jsonl` **50개**, 시험용 `eval/heldout_questions.jsonl` **40개**(`main`). 유형 비율은 발제문과 같다.
@@ -915,3 +916,53 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
 1. (장충만) 강사님께 외부 API 전송 허용과 예산을 확인한다. 허용되면 `allow_external_api: true`, `.env`에 API 키, 연습용 50문항 검색 실행을 저장한 뒤 `BRAG_REPLAY_RUN`으로 opus/haiku를 비교한다. 허용되지 않으면 로컬 생성 모델 2개를 제안한다.
 2. (안중섭) 조각 수 4,212 vs 4,066, `test_ingest` 2개 실패의 원인을 확인한다.
 3. (누구든) 이 PR을 리뷰한다.
+
+### 2026-11-23 (오후) — 장충만 + Claude · 생성 모델 2개 비교 (PR #7 추가 커밋)
+
+**결정·확인**
+- 수업에서 OpenAI API 키를 지급받았다(장충만). 수업 실습용 외부 전송 허용으로 판단해 `allow_external_api: true`로 바꿨다.
+- 키로 쓸 수 있는 생성 모델은 `gpt-6-luna` 하나뿐이다(실측: `models.list` → gpt-6-luna, text-embedding-3-small/large).
+- 두 번째 모델은 장충만이 로컬 `Qwen/Qwen2.5-3B-Instruct`(약 6GB, Hugging Face)로 골랐다.
+- 키는 `.env`에만 두었다. 처음에 `.env.example`(커밋 대상)에 들어가 있던 것을 커밋 전에 되돌렸고, Git 기록에 키가 없음을 확인했다.
+
+**작업 내용과 변경 파일**
+- `src/brag/generate.py`
+  - `OpenAIGenerator` 추가: Responses API, JSON 스키마 구조화 출력, 추론 강도, 오류 분류(연결·5xx 재시도 / 그 밖 생성 오류)
+  - `LocalHFGenerator` 추가: transformers, 그리디 디코딩, JSON 추출
+  - 두 생성기 모두 Claude와 같은 `SYSTEM_PROMPT`·`build_prompt`를 쓴다.
+- `src/brag/answer.py`
+  - 생성기 `openai:<모델>`, `local:<모델>` 지원
+  - `.env` 자동 로딩(python-dotenv)
+  - 키가 없는 API 모델은 화면에서 잠금
+  - **버그 수정**: warmup과 질문 처리가 서로 다른 캐시 키로 생성기를 만들어, 로컬 모델이 GPU에 두 번 올라가 전 문항 시간 초과가 났다. spec을 정규화해 하나만 쓰게 했다(테스트 추가).
+- `configs/generation.yaml`(openai·local 절), `configs/eval.yaml`(gpt-6-luna 공식 단가, Qwen 0), `requirements*.txt`(python-dotenv, openai)
+- 테스트: `tests/test_generate_openai.py`, `tests/test_answer_compare.py`, `tests/test_app.py` 보강
+- 보고서: `reports/1123_gen_model_compare.md`, `reports/1123_C_*.md`·`.metrics.json` (원문 없음)
+
+**실행한 검증과 결과 (실측)**
+- 전체 테스트 85개 중 83개 통과. 실패 2개는 기존 `test_ingest.RealChunks`(PyMuPDF 2.1 차이, 아래 미해결)
+- 검색 저장 `1123_C_retrieval_none`: C + 리라이트, 연습용 50문항, Hit@5 93.3%, P95 280 ms
+- 같은 근거로 생성(`BRAG_REPLAY_RUN`):
+
+| 항목 | gpt-6-luna | Qwen2.5-3B (로컬) |
+| --- | ---: | ---: |
+| Answer Accuracy | 87.0% | 54.0% |
+| Evidence Accuracy | 95.3% | 67.4% |
+| 근거 없음 거부 | 5/5 | 1/5 |
+| P95 지연 | 3,560 ms | 6,427 ms |
+| 총비용 (50문항) | $0.0095 | $0 |
+
+- **Answer/Evidence Accuracy는 Claude 채점 초안**이다. `runs/<실행>/grading_sheet.csv`의 grader 칸에 표시했다. 장충만 확인 전이다.
+
+**미해결 문제**
+- `inkjet_ko:p0458:008`(사양표 ADF 행)이 잉크젯 전 모델 적용(`document_default`)으로 표시돼 있다. 그래서 두 모델 모두 "T530DW에 ADF 있음"으로 오답했다(데이터 담당 확인 필요).
+- gpt-6-luna가 "미지원"이 정답인 질문 2개를 '근거 부족'으로 거부했다(부당 거부). 프롬프트 개선은 미실험.
+- PyMuPDF 2.1에서 조각 4,212개, `test_ingest` 2개 실패(PR #6 리뷰에 버전 고정 제안).
+- 시험용(heldout) 질문으로는 아직 생성 평가를 하지 않았다.
+
+**다음 할 일**
+1. (장충만) 두 채점표의 Claude 초안을 확인·수정한 뒤 `score_run.py`를 다시 실행한다.
+2. (안중섭) 사양표 ADF 행 적용 모델, PyMuPDF 버전 고정
+3. (장충만) 부당 거부를 줄이는 프롬프트 수정 → 연습용으로 비교. 캐싱 또는 리라이트 효과 측정은 이미 리라이트가 있음(검색 담당 기록 참고)
+4. (조영우 복귀 후) 채점 검증, 시험용 1회 채점
+

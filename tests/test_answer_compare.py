@@ -54,18 +54,35 @@ class CompareGenerators(unittest.TestCase):
             answer.answer(q, Trace())
         self.assertEqual(r.call_count, 2)
 
-    def test_claude_blocked_when_external_api_off(self):
-        with mock.patch.object(answer, "_gen_yaml", return_value={"allow_external_api": False,
-                                                                  "claude": {"model": "claude-opus-5-5"},
-                                                                  "compare_models": ["claude-haiku-5-5"]}):
+    YAML = {"claude": {"model": "claude-opus-5-5"}, "openai": {"model": "gpt-6-luna"},
+            "compare_models": {"claude": ["claude-haiku-5-5"]}}
+
+    def test_api_generators_blocked_when_external_api_off(self):
+        with mock.patch.object(answer, "_gen_yaml", return_value={**self.YAML, "allow_external_api": False}):
             opts = {o["spec"]: o for o in answer.generator_options()}
             answer._generator.cache_clear()
-            with self.assertRaises(GenerationError):
-                answer._generator("claude:claude-haiku-5-5")
+            for spec in ("claude:claude-haiku-5-5", "openai:gpt-6-luna"):
+                with self.assertRaises(GenerationError):
+                    answer._generator(spec)
         answer._generator.cache_clear()
         self.assertTrue(opts["none"]["available"] and opts["extractive"]["available"])
+        for spec in ("claude:claude-opus-5-5", "claude:claude-haiku-5-5", "openai:gpt-6-luna"):
+            self.assertFalse(opts[spec]["available"])
+
+    def test_api_generator_needs_its_key(self):
+        env = {"OPENAI_API_KEY": "test-key", "ANTHROPIC_API_KEY": ""}
+        with mock.patch.object(answer, "_gen_yaml", return_value={**self.YAML, "allow_external_api": True}), \
+                mock.patch.dict(os.environ, env):
+            opts = {o["spec"]: o for o in answer.generator_options()}
+        self.assertTrue(opts["openai:gpt-6-luna"]["available"])
         self.assertFalse(opts["claude:claude-opus-5-5"]["available"])
-        self.assertFalse(opts["claude:claude-haiku-5-5"]["available"])
+        self.assertIn("ANTHROPIC_API_KEY", opts["claude:claude-opus-5-5"]["reason"])
+
+    def test_default_and_explicit_spec_share_one_generator(self):
+        answer._generator.cache_clear()
+        with mock.patch.object(answer, "default_generator_spec", return_value="extractive"):
+            self.assertIs(answer._generator(), answer._generator("extractive"))  # 모델을 두 번 올리지 않음
+        answer._generator.cache_clear()
 
     def test_compare_models_not_in_experiment_config_hash(self):
         self.assertNotIn("compare_models", answer.CONFIG["generation"])

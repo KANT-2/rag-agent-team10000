@@ -8,6 +8,18 @@ hit_k: 5               # Hit@k
 # 2026-11-20 기입: Claude API 가이드(claude-api 스킬)의 가격표 캐시(2026-11-03) 기준. 사용 전 Anthropic 공식 가격 페이지로 다시 확인할 것.
 # 출력 토큰에는 사고(thinking) 토큰도 포함되어 과금된다. 실제 응답한 모델(served_model) 이름으로 단가를 찾는다.
 prices:
+  gpt-6-luna:                    # 수업 지급 키로 쓸 수 있는 생성 모델 (2026-11-23)
+    input_per_1m: 0.10           # 272K 입력 토큰 이하 요청, Standard 등급 기준
+    output_per_1m: 0.50          # 출력에는 추론(reasoning) 토큰도 포함되어 과금
+    currency: USD
+    as_of: "2026-11-23"
+    source: "OpenAI 공식 모델 페이지 developers.openai.com/api/docs/models/gpt-6-luna (2026-11-23 확인)"
+  Qwen/Qwen2.5-3B-Instruct:      # 로컬 생성 모델: 과금 호출 없음 (하드웨어: RTX 5060 Laptop 8GB)
+    input_per_1m: 0.0
+    output_per_1m: 0.0
+    currency: USD
+    as_of: "2026-11-23"
+    source: "로컬 실행"
   claude-opus-5-5:
     input_per_1m: 4.00
     output_per_1m: 20.00

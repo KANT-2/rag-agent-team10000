@@ -152,3 +152,115 @@ class ClaudeGenerator:
         out = parse_output(text, len(contexts))
         out["served_model"] = getattr(resp, "model", self.model)
         return out
+
+
+LOCAL_JSON_RULE = """
+
+출력 형식: 설명 없이 아래 JSON 한 개만 출력합니다.
+{"status": "answered" 또는 "no_evidence", "answer": "답변 문장", "used_evidence": [쓴 근거 번호]}"""
+
+
+def extract_json(text: str) -> str:
+    """로컬 모델 출력에서 JSON 객체 부분만 꺼낸다(코드 블록·앞뒤 설명 제거). 못 찾으면 원문."""
+    m = re.search(r"\{.*\}", text or "", re.S)
+    return m.group(0) if m else text
+
+
+class LocalHFGenerator:
+    """내 PC에서 돌리는 Hugging Face 생성 모델 (transformers). 외부 전송 없음, API 비용 0.
+
+    - 같은 SYSTEM_PROMPT·build_prompt 를 쓰고, 구조화 출력 기능이 없어서 JSON 형식 규칙만 덧붙인다.
+    - 그리디 디코딩(do_sample=False)이라 같은 입력이면 같은 답이 나온다.
+    - 토큰 수는 토크나이저로 센 실측값. 비용은 configs/eval.yaml 의 local 단가(0)로 계산된다.
+    - 모델은 첫 질문 때 한 번 올린다 (warmup 에서 미리 올림).
+    """
+
+    def __init__(self, model: str, max_new_tokens: int = 512, device: str | None = "cuda", dtype: str = "bfloat16"):
+        self.model_id, self.max_new_tokens, self.device, self.dtype = model, max_new_tokens, device, dtype
+        self.name = model
+        self._tok = self._model = None
+
+    def load(self):
+        if self._model is None:
+            import torch
+            from transformers import AutoModelForCausalLM, AutoTokenizer
+            self._tok = AutoTokenizer.from_pretrained(self.model_id)
+            self._model = AutoModelForCausalLM.from_pretrained(self.model_id, dtype=getattr(torch, self.dtype))
+            self._model.to(self.device or "cpu").eval()  # device_map 을 쓰면 accelerate 가 더 필요해서 직접 옮긴다
+        return self
+
+    def generate(self, question: str, contexts: list[dict], detected_models: list[str], trace: Trace) -> dict:
+        import torch
+        try:
+            self.load()
+            messages = [{"role": "system", "content": SYSTEM_PROMPT + LOCAL_JSON_RULE},
+                        {"role": "user", "content": build_prompt(question, contexts, detected_models)}]
+            ids = self._tok.apply_chat_template(messages, add_generation_prompt=True, return_tensors="pt",
+                                                return_dict=True).to(self._model.device)
+            with torch.inference_mode():
+                out = self._model.generate(**ids, max_new_tokens=self.max_new_tokens, do_sample=False)
+        except (RuntimeError, OSError, ValueError) as e:  # GPU 메모리 부족, 모델 파일 없음 등
+            raise GenerationError(f"로컬 모델 실행 오류: {type(e).__name__}: {str(e)[:300]}") from e
+        n_in = ids["input_ids"].shape[1]
+        new = out[0][n_in:]
+        trace.add_call(self.model_id, input_tokens=n_in, output_tokens=int(new.shape[0]), purpose="generation")
+        text = self._tok.decode(new, skip_special_tokens=True)
+        if int(new.shape[0]) >= self.max_new_tokens:
+            raise GenerationError("max_new_tokens 에 걸려 답변이 잘렸습니다")
+        result = parse_output(extract_json(text), len(contexts))
+        result["served_model"] = self.model_id
+        return result
+
+
+class OpenAIGenerator:
+    """OpenAI API 생성기 (openai 공식 SDK, Responses API + 구조화 출력).
+
+    ClaudeGenerator 와 같은 SYSTEM_PROMPT·build_prompt·ANSWER_SCHEMA 를 쓴다 → 같은 근거·같은 프롬프트 비교.
+    - SDK 자동 재시도는 끈다(max_retries=0). 재시도는 평가 실행기가 발제문 규칙대로 한다.
+    - 네트워크 오류·시간 초과·5xx → RetryableError, 그 밖(429·4xx·거절·잘림·형식 오류) → GenerationError.
+    - 토큰: usage.input_tokens(캐시 포함), usage.output_tokens(추론 토큰 포함, 과금 기준과 같음).
+    """
+
+    def __init__(self, model: str, effort: str | None = "low", max_output_tokens: int = 4096, timeout_s: float = 45,
+                 client=None, sdk=None):
+        if sdk is None:  # 테스트에서는 가짜 SDK(예외 클래스 + 클라이언트)를 넣는다
+            import openai as sdk
+        self.openai = sdk
+        self.model, self.effort, self.max_output_tokens = model, effort, max_output_tokens
+        self.client = client or sdk.OpenAI(timeout=timeout_s, max_retries=0)
+        self.name = model
+
+    def generate(self, question: str, contexts: list[dict], detected_models: list[str], trace: Trace) -> dict:
+        o = self.openai
+        kwargs = dict(
+            model=self.model,
+            instructions=SYSTEM_PROMPT,
+            input=build_prompt(question, contexts, detected_models),
+            max_output_tokens=self.max_output_tokens,
+            text={"format": {"type": "json_schema", "name": "answer", "schema": ANSWER_SCHEMA, "strict": True}},
+        )
+        if self.effort:
+            kwargs["reasoning"] = {"effort": self.effort}
+        try:
+            resp = self.client.responses.create(**kwargs)
+        except (o.APITimeoutError, o.APIConnectionError) as e:
+            raise RetryableError(f"OpenAI 연결 오류: {e}", stage="generation") from e
+        except o.APIStatusError as e:
+            if e.status_code >= 500:
+                raise RetryableError(f"OpenAI 서버 오류 {e.status_code}", stage="generation") from e
+            raise GenerationError(f"OpenAI API 오류 {e.status_code}: {getattr(e, 'message', e)}") from e
+
+        served = getattr(resp, "model", None) or self.model
+        u = resp.usage
+        trace.add_call(served, input_tokens=getattr(u, "input_tokens", 0) or 0,
+                       output_tokens=getattr(u, "output_tokens", 0) or 0, purpose="generation")
+        if getattr(resp, "status", "completed") == "incomplete":
+            reason = getattr(getattr(resp, "incomplete_details", None), "reason", None)
+            raise GenerationError(f"OpenAI 응답이 완료되지 않았습니다(잘림 등): {reason}")
+        for item in getattr(resp, "output", None) or []:
+            for part in getattr(item, "content", None) or []:
+                if getattr(part, "type", "") == "refusal":
+                    raise GenerationError(f"OpenAI 가 답변을 거절했습니다: {getattr(part, 'refusal', '')[:200]}")
+        out = parse_output(resp.output_text, len(contexts))
+        out["served_model"] = served
+        return out

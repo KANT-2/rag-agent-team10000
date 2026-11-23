@@ -167,13 +167,17 @@ python scripts/build_index.py
 | --- | --- |
 | `none` (기본값) | 생성 없이 검색 근거만 표시 |
 | `extractive` | 모델 없는 기준점. 1위 근거에서 질문과 가장 겹치는 문장을 그대로 답함 (오프라인, 비용 0) |
-| `claude` | Claude API(공식 SDK). 근거만으로 답하고, 근거마다 적용 모델을 보고 "해당 모델 미지원"도 판단. JSON으로 status/answer/used_evidence 출력 |
+| `openai` | OpenAI API(공식 SDK, Responses API 구조화 출력). 수업 지급 키로 쓸 수 있는 `gpt-6-luna` |
+| `local` | 내 PC GPU의 Hugging Face 모델(`Qwen/Qwen2.5-3B-Instruct`, 약 6GB). 외부 전송 없음, 비용 0 |
+| `claude` | Claude API(공식 SDK). 코드는 있지만 팀에 Claude 키가 아직 없음 |
 
-- **`claude`는 `allow_external_api: true`일 때만 호출합니다.** 발제문은 "외부 모델로 자료를 전송하기 전에 수업 정책과 이용 조건을 확인"하라고 합니다.
-  - 팀이 확인하기 전에는 `false`로 두고, 이 상태로 호출하면 생성 오류로 기록됩니다.
-  - API 키는 각자 `.env` 또는 `ant auth login`으로 설정합니다(커밋 금지).
-- 생성 모델 2개 비교(발제문 필수): 먼저 검색 실행 하나를 저장합니다. 그다음 `BRAG_REPLAY_RUN=runs/<그 실행>`과 `BRAG_GEN_MODEL`을 바꿔 가며 실행합니다. 이렇게 하면 같은 근거·같은 프롬프트로 비교됩니다.
-- 단가: [`configs/eval.yaml`](configs/eval.yaml) `prices` (Claude API 가이드 가격표 기준, 공식 페이지로 재확인 필요)
+- 모든 생성기는 같은 프롬프트를 씁니다. 근거만으로 답하고, 근거마다 적용 모델을 보고 "해당 모델 미지원"도 판단합니다. 출력은 JSON(status/answer/used_evidence)입니다.
+- **`openai`·`claude`는 `allow_external_api: true`일 때만 호출합니다.** 2026-11-23 수업에서 OpenAI 키를 지급받아 `true`로 바꿨습니다.
+  - API 키는 각자 `.env`에 넣습니다(`.env.example` 참고, 커밋 금지). 프로그램이 시작할 때 자동으로 읽습니다.
+- 생성 모델 2개 비교(발제문 필수): 먼저 검색 실행 하나를 저장합니다. 그다음 `BRAG_REPLAY_RUN=runs/<그 실행>`을 켜고 `BRAG_GENERATOR`·`BRAG_GEN_MODEL`을 바꿔 가며 실행합니다. 이렇게 하면 같은 근거·같은 프롬프트로 비교됩니다.
+  - 결과: [reports/1123_gen_model_compare.md](reports/1123_gen_model_compare.md) — gpt-6-luna Answer Accuracy 87.0%, Qwen2.5-3B 54.0% (Claude 채점 초안, 사람 확인 전)
+- 화면에서도 생성 모델을 여러 개 골라 같은 근거로 나란히 비교할 수 있습니다.
+- 단가: [`configs/eval.yaml`](configs/eval.yaml) `prices` (gpt-6-luna는 OpenAI 공식 모델 페이지 2026-11-23 확인)
 
 ## 평가 실행하기 (평가 도구는 준비됨)
 

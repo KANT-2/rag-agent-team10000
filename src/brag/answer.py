@@ -30,7 +30,7 @@ from pathlib import Path
 
 import yaml
 
-from .generate import PROMPT_VERSION, ClaudeGenerator, ExtractiveGenerator
+from .generate import PROMPT_VERSION, ClaudeGenerator, ExtractiveGenerator, LocalHFGenerator, OpenAIGenerator
 from .models import detect_models, documents_for, strip_models
 from .retrieval import (BM25Retriever, Reranker, VectorRetriever, boost_by_models, load_chunks, load_st_cross_encoder,
                         load_st_encoder, rrf_fuse)
@@ -55,6 +55,9 @@ _load_dotenv()  # CONFIG 보다 먼저: .env 에 BRAG_* 실험 변수를 적어�
 RETRIEVERS = {"bm25", "vector", "hybrid", "hybrid_rerank"}
 MISSING_MODELS_HELP = ("검색 모델(PyTorch·sentence-transformers)이 설치돼 있지 않습니다. README '검색 모델 설치'를 따르거나, "
                        "잠시 확인만 할 때는 환경변수 BRAG_RETRIEVER=bm25 로 실행하세요")
+LLM_APIS = {"claude", "openai"}  # 외부 API 생성기 (configs/generation.yaml 에 같은 이름의 설정 절)
+MODEL_GENERATORS = LLM_APIS | {"local"}  # 모델 이름을 갖는 생성기 (local: 내 PC의 Hugging Face 모델)
+API_KEY_VARS = {"claude": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY"}
 LABEL = {"bm25": "BM25", "vector": "A_vector", "hybrid": "B_hybrid", "hybrid_rerank": "C_hybrid_rerank"}
 
 
@@ -91,13 +94,14 @@ def _load_config() -> dict:
     gen = yaml.safe_load((ROOT / "configs" / "generation.yaml").read_text(encoding="utf-8"))
     if "BRAG_GENERATOR" in env:
         gen["generator"] = env["BRAG_GENERATOR"]
-    if "BRAG_GEN_MODEL" in env:
-        gen["claude"]["model"] = env["BRAG_GEN_MODEL"]
-    if "BRAG_GEN_EFFORT" in env:
-        gen["claude"]["effort"] = env["BRAG_GEN_EFFORT"]
+    api = gen["generator"] if gen["generator"] in MODEL_GENERATORS else None  # 지금 쓰는 모델 생성기의 설정 절
+    if api and "BRAG_GEN_MODEL" in env:
+        gen[api]["model"] = env["BRAG_GEN_MODEL"]
+    if api and "BRAG_GEN_EFFORT" in env:
+        gen[api]["effort"] = env["BRAG_GEN_EFFORT"]
     gen.pop("compare_models", None)  # 화면 전용 목록: 평가 설정 해시가 바뀌지 않게 뺀다
-    if gen["generator"] != "claude":
-        gen.pop("claude")
+    for other in MODEL_GENERATORS - {api}:  # 쓰지 않는 생성기 설정은 해시에서 뺀다
+        gen.pop(other, None)
     gen["prompt_version"] = PROMPT_VERSION if gen["generator"] != "none" else "none"
     gen["replay_run"] = env.get("BRAG_REPLAY_RUN")  # 같은 근거로 생성 모델을 비교할 때: 그 실행의 검색 결과를 그대로 씀
     cfg["generation"] = gen
@@ -145,7 +149,7 @@ EXTERNAL_API_OFF = ("allow_external_api=false: 수업 정책·이용 조건 확�
 def default_generator_spec() -> str:
     """설정 파일(또는 환경변수)로 정한 기본 생성기. 'none' | 'extractive' | 'claude:<모델>'"""
     g = CONFIG["generation"]
-    return f"claude:{g['claude']['model']}" if g["generator"] == "claude" else g["generator"]
+    return f"{g['generator']}:{g[g['generator']]['model']}" if g["generator"] in MODEL_GENERATORS else g["generator"]
 
 
 def _gen_yaml() -> dict:
@@ -162,29 +166,50 @@ def generator_options() -> list[dict]:
     allowed = bool(raw.get("allow_external_api"))
     opts = [{"spec": "none", "label": "생성 안 함 (검색 근거만)", "available": True, "reason": None},
             {"spec": "extractive", "label": "extractive (모델 없는 기준점)", "available": True, "reason": None}]
-    models = list(dict.fromkeys([raw.get("claude", {}).get("model")] + list(raw.get("compare_models") or [])))
-    for m in filter(None, models):
-        opts.append({"spec": f"claude:{m}", "label": f"Claude {m}", "available": allowed,
-                     "reason": None if allowed else EXTERNAL_API_OFF})
+    compare = raw.get("compare_models") or {}
+    for api, label in (("openai", "OpenAI"), ("claude", "Claude")):
+        key_var = API_KEY_VARS[api]
+        reason = EXTERNAL_API_OFF if not allowed else (None if os.environ.get(key_var) else f"{key_var} 없음 (.env)")
+        models = list(dict.fromkeys([raw.get(api, {}).get("model")] + list(compare.get(api) or [])))
+        for m in filter(None, models):
+            opts.append({"spec": f"{api}:{m}", "label": f"{label} {m}", "available": reason is None, "reason": reason})
+    local = raw.get("local", {}).get("model")
+    if local:  # 내 PC 모델: 외부 전송이 없어 항상 고를 수 있다 (처음 한 번 내려받기·GPU 필요)
+        opts.append({"spec": f"local:{local}", "label": f"로컬 {local}", "available": True, "reason": None})
     return opts
 
 
-@lru_cache(maxsize=8)
 def _generator(spec: str | None = None):
-    """spec 이 None 이면 설정 파일의 기본 생성기. 화면의 모델 비교는 spec 으로 생성기만 바꾼다."""
-    spec = spec or default_generator_spec()
+    """spec 이 None 이면 설정 파일의 기본 생성기. 화면의 모델 비교는 spec 으로 생성기만 바꾼다.
+
+    None 과 기본 spec 문자열이 같은 캐시 항목을 쓰게 먼저 정규화한다.
+    (안 그러면 warmup 이 올린 로컬 모델과 별도로 두 번째 사본을 GPU에 올려 메모리가 넘친다)
+    """
+    return _build_generator(spec or default_generator_spec())
+
+
+_generator.cache_clear = lambda: _build_generator.cache_clear()  # 테스트에서 쓰던 이름 유지
+
+
+@lru_cache(maxsize=8)
+def _build_generator(spec: str):
     kind, _, model = spec.partition(":")
     if kind == "none":
         return None
     if kind == "extractive":
         return ExtractiveGenerator()
-    if kind == "claude":
+    if kind == "local":  # 내 PC에서 실행: 외부 전송이 없어 allow_external_api 와 무관
+        c = {**_gen_yaml()["local"], **CONFIG["generation"].get("local", {})}
+        return LocalHFGenerator(model or c["model"], c["max_new_tokens"], c.get("device"), c.get("dtype", "bfloat16"))
+    if kind in LLM_APIS:
         raw = _gen_yaml()
         if not raw.get("allow_external_api"):
             raise GenerationError(EXTERNAL_API_OFF)
-        c = {**raw["claude"], **CONFIG["generation"].get("claude", {})}  # 환경변수(BRAG_GEN_EFFORT 등) 반영
-        return ClaudeGenerator(model or c["model"], c["effort"], c["max_tokens"], c["timeout_s"], c.get("fallbacks"))
-    raise ValueError(f"generator 는 none / extractive / claude:<모델> 중 하나여야 합니다: {spec}")
+        c = {**raw[kind], **CONFIG["generation"].get(kind, {})}  # 환경변수(BRAG_GEN_EFFORT 등) 반영
+        if kind == "claude":
+            return ClaudeGenerator(model or c["model"], c["effort"], c["max_tokens"], c["timeout_s"], c.get("fallbacks"))
+        return OpenAIGenerator(model or c["model"], c.get("effort"), c["max_tokens"], c["timeout_s"])
+    raise ValueError(f"generator 는 none / extractive / claude:<모델> / openai:<모델> 중 하나여야 합니다: {spec}")
 
 
 @lru_cache(maxsize=1)
@@ -202,7 +227,10 @@ def warmup() -> dict:
     times = {}
     t = time.perf_counter(); _chunks(); times["chunks_ms"] = round((time.perf_counter() - t) * 1000)
     try:
-        _generator()
+        t = time.perf_counter()
+        g = _generator()
+        if hasattr(g, "load"):  # 로컬 모델: 올리는 시간이 첫 질문 지연에 섞이지 않게 미리 올린다
+            g.load(); times["generator_load_ms"] = round((time.perf_counter() - t) * 1000)
     except GenerationError as e:  # 외부 API 미허용 등은 질문마다 generation_error 로 기록되게 두고 경고만 남긴다
         times["generator_warning"] = str(e)
     if _replay():
