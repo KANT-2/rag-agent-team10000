@@ -1189,3 +1189,80 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
 - (양성용·안중섭) 사양표 일반 항목이 상위 5개에 들도록 개선. 예: 사양표 행 조각에 '사양 > 일반 사양' 같은 절 이름 보강, 재정렬 입력 길이 조정(제안, 미실험). **DEV 10문항에 과적합하지 않도록** 연습용 50문항과 함께 확인한다.
 - (양성용) PR #8 공식 API 평가에도 같은 `eval/dev_questions.jsonl`을 쓰면 된다.
 - (장충만) DEV 채점표의 Claude 초안 확인
+
+### 2026-11-23 (저녁) — 장충만 + Claude · 프롬프트 p2, 답변 캐시 (PR #7 병합 뒤 커밋 → 새 PR, 브랜치 `feat/gen-prompt-cache-luna`)
+
+**작업 내용과 변경 파일**
+- 프롬프트 버전 선택: `src/brag/generate.py`의 `PROMPTS`(p1, p2)와 `system_prompt()`, `configs/generation.yaml`의 `prompt_version`(기본 p1), `BRAG_PROMPT_VERSION`
+  - p1의 설정 해시는 예전 실행과 같다(실측: 저장된 run_meta의 pipeline_config와 일치).
+- 답변 캐시: `src/brag/cache.py`(새 파일), `answer.answer()`가 캐시를 거쳐 `_answer()`를 부른다.
+  - `configs/generation.yaml`의 `cache.enabled: false`(기본 꺼짐), `BRAG_CACHE=1`, `BRAG_CACHE_PATH`
+  - 끈 상태에서는 설정 해시가 바뀌지 않는다.
+- 테스트 3개 추가(프롬프트 버전, 캐시 적중·키, 기본 꺼짐)
+- `reports/1123_gen_model_compare.md`에 추가 실험 2개를 기록했다. 실행 보고서 4개(`reports/1123_C_gen_gpt-6-luna_p2`, `1123_C_luna_cache_cold`, `1123_C_luna_cache_warm`)를 추가했다.
+
+**검증 (실측)**
+- 전체 테스트 94개 중 92개 통과(실패 2개는 기존 `test_ingest`)
+- p2(gpt-6-luna, 같은 근거): Answer 87.0→88.0%, Evidence 95.3→96.6%, 부당 거부 2→1. 채점은 Claude 초안이다. 1문항 차이라 기본값은 p1을 유지한다.
+- 캐시(C + luna 전체, 50문항 두 번): P95 3,153 ms → 0.4 ms, 토큰 77,046 → 0, Hit@5 동일
+- 남은 부당 거부 `model_diff-004`는 검색 상위 5개에 LAN 사양 쪽(p627)이 없는 검색 문제다(양성용 참고).
+
+**다음 할 일**
+- (장충만) 채점표 3개의 Claude 초안 확인: luna p1, luna p2, Qwen
+- ~~(팀) 기본 생성기 결정~~ → 아래 기록에서 `openai`(gpt-6-luna)로 바꿈
+
+### 2026-11-23 (저녁) — 장충만 + Claude · 기본 생성기를 gpt-6-luna로 변경
+
+**결정**: 장충만이 내부 비교·화면용 `brag.answer` 경로의 기본 생성기를 `none`에서 `openai`(gpt-6-luna)로 바꾸기로 했다. 공식 평가 모델이 gpt-6-luna라서 맞춘 것이다. 공식 평가 API는 별도 경로(`configs/official.yaml`, `official_pipeline.py`)이며 이 설정의 영향을 받지 않는다(양성용 리뷰 반영).
+
+**변경 파일**
+- `configs/generation.yaml`: `generator: openai`
+- `src/brag/answer.py`: API 키가 없으면 SDK 예외로 프로그램이 멈추던 문제를 막았다. 질문마다 '생성 오류'로 기록하고, warmup은 경고만 남긴다.
+- 테스트 3개 파일: `BRAG_GENERATOR=none`을 기본으로 둬서 테스트가 생성 API(과금·네트워크)를 부르지 않게 했다. 키 없음 테스트를 추가했다.
+- `README.md` 생성기 표
+
+**팀원 주의 (중요)**
+- 이제 `run_eval.py`를 그대로 실행하면 질문마다 gpt-6-luna를 부른다(50문항에 약 $0.01).
+- **검색만 실험할 때(Hit@5 비교, 데이터 변경 전후)는 `$env:BRAG_GENERATOR="none"`을 먼저 설정한다.**
+- 키가 없는 PC에서는 질문마다 '생성 오류'로 기록된다(멈추지는 않음).
+- 기본 설정의 설정 해시가 바뀌었다. 예전 기본 실행(`generator: none`)과 비교할 때는 `BRAG_GENERATOR=none`으로 맞춘다.
+
+**검증 (실측)**
+- 전체 테스트 95개 중 93개 통과(실패 2개는 기존 `test_ingest`)
+- 키 없는 환경을 흉내 내 warmup을 돌렸다. 멈추지 않고 "OPENAI_API_KEY 가 없습니다 … BRAG_GENERATOR=none" 경고가 나왔다.
+- 기본 설정(C 검색 + gpt-6-luna)으로 화면을 켰다. "DCP-L2605DW에서 스캔한 문서를 FTP 서버로 바로 보낼 수 있나요?"에 정상 답변("아니요, 적용 모델 아님"), 생성 3.7초, $0.0002가 나왔다.
+
+### 2026-11-23 (밤) — 장충만 + Claude · PR #9·#10 리뷰 반영 (양성용 변경 요청)
+
+**PR #9 (`feat/gen-prompt-cache-luna`)**
+- 최신 `origin/main`(`02454ea`, PR #8·#11·#12)을 병합했다. `AI_WORKLOG.md` 충돌은 양쪽 기록을 모두 보존해 해결했다(`b033809`).
+- `configs/generation.yaml` 문구를 고쳤다. "공식 RAG League 경로"가 아니라 "내부 비교·화면용 `brag.answer` 경로의 기본 생성기"다. 공식 평가 API는 `configs/official.yaml`·`official_pipeline.py`를 따로 쓴다. 같은 내용을 이 파일의 결정 기록에도 고쳤다.
+- p2·캐시 보고서 3개와 비교 보고서에 "역사적 실험(작업 트리 변경 있음, PyMuPDF 2.1)" 표시를 넣었다.
+- 캐시 측정은 깨끗한 커밋에서 다시 했다(`1123_C_luna_cache_{cold,warm}_clean`): P95 3,716 ms → 0.4 ms, 토큰 74,023 → 0, Hit@5 93.3% 동일.
+
+**PR #10 (`eval/public-dev-10`)**
+- 최신 `origin/main`을 병합했다. `eval/dev_questions.jsonl`·`eval/README.md`는 main(PR #11) 것을 그대로 썼다(중복 제거).
+- `eval/dev_questions.checks.json` 키를 `DEV-01`~`DEV-10`으로 바꿨다. main 질문 파일로 `verify_questions.py`를 돌려 10/10 통과했다. eval README 표에 이 파일 한 줄을 추가했다.
+- DEV 보고서 3개와 첫 실행 기록에 "PR #11 개선 전 기준선, 공식 API 결과 아님, 작업 트리 변경 있음"을 표시했다.
+
+**검증 (실측, 장충만 PC, Python 3.12.10, PyMuPDF 1.26.7)**
+- `requirements.txt`(main 고정 버전)를 설치하고 조각을 다시 만들었다: **4,068개**로 팀 기준과 같다. 색인도 다시 만들었다.
+- 전체 테스트: PR #9 브랜치 **106개 통과**, PR #10 브랜치 **102개 통과**. PyMuPDF 2.1에서 실패하던 `test_ingest` 2개도 통과했다.
+
+### 2026-11-23 (밤) — 장충만 + Claude · PR #9 재리뷰 반영 (p3 프롬프트, 충돌 재해결)
+
+**작업 내용과 변경 파일**
+- PR #10 병합 뒤 생긴 `AI_WORKLOG.md` 충돌을 양쪽 기록을 보존해 해결했다(`0207808`).
+- 양성용 재리뷰 의견: "p2가 적용 모델 목록에 질문 모델이 없다는 이유만으로 '미지원'을 단정해 오답 위험". 이를 반영해 **p3**를 추가했다(`src/brag/generate.py`).
+  - '미지원' 단정 조건: ① 근거가 바로 그 기능·사양을 다루고 ② 적용 모델이 **원문에 명시된 목록**(관련 모델 줄·표 행 괄호·모델 그룹·소절 안내)이며 질문 모델이 그 목록에 없을 때만.
+  - 적용 모델이 추정값(`document_default`·`unresolved`)이면 목록만으로 지원·미지원을 단정하지 않는다.
+  - p3일 때만 `build_prompt`가 명시 목록 근거에 "(원문에 명시된 모델 목록)"을 붙인다. p1·p2 메시지는 예전과 똑같다.
+  - 이 기준은 공식 공개 DEV-06 안내("LAN 적용 모델 목록에 없는 모델은 지원하지 않는다는 뜻")와 같다.
+- p2는 기록된 실험(`1123_C_gen_gpt-6-luna_p2`)의 재현을 위해 남기되, `configs/generation.yaml`에 "사용 권장 안 함"을 적었다. 기본값은 p1 그대로다.
+- 테스트 4개 추가(`tests/test_generate_openai.py`): p3 규칙 문구, 명시 출처에만 표시, p1·p2 메시지 불변, 생성기가 p3 표시를 실제로 보냄
+
+**검증 (실측)**
+- 전체 테스트 **110개 통과**(Python 3.12.10, PyMuPDF 1.26.7)
+- p1 기본 설정은 깨끗한 캐시 실행(`1123_C_luna_cache_cold_clean`)의 설정과 같다(설정 해시 불변).
+- p3의 정확도 실험은 **미실행**이다(사람 채점 필요). 연습용 50문항 비교는 후속 과제다.
+

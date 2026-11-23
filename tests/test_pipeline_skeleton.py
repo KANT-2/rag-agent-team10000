@@ -9,6 +9,7 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 # 기본 검색 구성(C)은 4.6GB 모델이 필요하다. 테스트는 빠르게 BM25로 돌리고, 기본값 자체는 아래 테스트로 확인한다.
 os.environ.setdefault("BRAG_RETRIEVER", "bm25")
+os.environ.setdefault("BRAG_GENERATOR", "none")  # 테스트는 생성 API(과금·네트워크)를 부르지 않는다
 
 from brag.answer import MISSING_MODELS_HELP, answer  # noqa: E402
 from brag.retrieval import BM25Retriever, Reranker, VectorRetriever, boost_by_models, filter_by_models, rrf_fuse  # noqa: E402

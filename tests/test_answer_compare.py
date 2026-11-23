@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest import mock
 
 os.environ.setdefault("BRAG_RETRIEVER", "bm25")
+os.environ.setdefault("BRAG_GENERATOR", "none")  # 테스트는 생성 API(과금·네트워크)를 부르지 않는다
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from brag import answer  # noqa: E402
@@ -83,6 +84,38 @@ class CompareGenerators(unittest.TestCase):
         with mock.patch.object(answer, "default_generator_spec", return_value="extractive"):
             self.assertIs(answer._generator(), answer._generator("extractive"))  # 모델을 두 번 올리지 않음
         answer._generator.cache_clear()
+
+    def test_answer_cache_hit_skips_retrieval_and_keys_on_generator(self):
+        import tempfile
+        from brag.cache import AnswerCache
+        q = {"question_id": "q1", "question": "DCP-T830DW  다용도 용지함"}
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "c.jsonl"
+            with mock.patch.object(answer, "_answer_cache", return_value=AnswerCache(path)), \
+                    mock.patch.object(answer, "retrieve", side_effect=fake_retrieve) as r:
+                t1, t2, t3 = Trace(), Trace(), Trace()
+                a1 = answer.answer(q, t1, generator="extractive")
+                a2 = answer.answer({**q, "question": "DCP-T830DW 다용도 용지함 "}, t2, generator="extractive")  # 공백만 다름
+                answer.answer(q, t3, generator="none")                     # 다른 생성기 → 다른 키
+            self.assertEqual(r.call_count, 2)
+            self.assertEqual((t1.cache_hit, t2.cache_hit, t3.cache_hit), (False, True, False))
+            self.assertEqual(a1, a2)
+            self.assertTrue(t2.retrieval["cache_hit"])
+            self.assertEqual(len(AnswerCache(path)), 2)                    # 파일에 남아 다시 켜도 적중
+
+    def test_missing_api_key_is_generation_error_not_crash(self):
+        answer._generator.cache_clear()
+        with mock.patch.object(answer, "_gen_yaml", return_value={**self.YAML, "allow_external_api": True}), \
+                mock.patch.dict(os.environ, {"OPENAI_API_KEY": ""}):
+            with self.assertRaises(GenerationError) as cm:
+                answer._generator("openai:gpt-6-luna")
+        answer._generator.cache_clear()
+        self.assertIn("BRAG_GENERATOR=none", str(cm.exception))
+
+    def test_cache_off_by_default_keeps_config_hash(self):
+        self.assertNotIn("answer_cache", answer.CONFIG)
+        self.assertNotIn("cache", answer.CONFIG["generation"])
+        self.assertIsNone(answer._answer_cache())
 
     def test_compare_models_not_in_experiment_config_hash(self):
         self.assertNotIn("compare_models", answer.CONFIG["generation"])
