@@ -2,10 +2,10 @@
 
 Brother 프린터·복합기 10개 모델에 대한 질문에 한국어 공식 매뉴얼에서 근거를 찾아 답하고, 출처(문서·페이지)를 보여주는 팀 프로젝트입니다.
 
-> **현재 상태 (2026-11-23, PR #1~#8 병합 후)**
+> **현재 상태 (2026-11-23, PR #11 병합 기준)**
 > - 동작하는 것: 공식 PDF 검증, 청크 v0.3(4,068개), BM25/A/B/C 검색, `gpt-6-luna`·로컬 Qwen 생성 비교, 근거·토큰·비용 화면, 평가·채점
 > - 생성 비교 초안: `gpt-6-luna` Answer 87.0% / Evidence 95.3% / P95 3.56초, Qwen2.5-3B Answer 54.0%. 사람 채점 확인 전 내부 50문항 결과
-> - 공식 API v2 공개 DEV: 로컬 10/10, 정답 근거 청크 Hit@5 8/8, P95 2.63초(개선 브랜치 실측). 외부 Endpoint·Preflight·공식 제출은 미실행
+> - 공식 API v2 공개 DEV: 로컬 10/10, 정답 근거 청크 Hit@5 8/8, P95 2.63초. 임시 외부 Endpoint 등록과 Portal Preflight 전체 PASS, 공식 제출은 미실행
 > - **팀원은 먼저 [docs/START_HERE.md](docs/START_HERE.md)를 읽으세요.** 현재 남은 일과 재현 명령이 있습니다.
 > - 최신 진행 상황은 [AI_WORKLOG.md](AI_WORKLOG.md)에서 확인하세요.
 
@@ -196,7 +196,7 @@ python scripts/compare_runs.py runs/<A> runs/<B> runs/<C>
 - 사람 채점과 내부 질문 검증 방법은 [eval/README.md](eval/README.md)에 있습니다.
 - 평가 도구 테스트: `python -m unittest discover -s tests -v`
 
-## RAG League Team Agent API v2 (개발 중)
+## RAG League Team Agent API v2
 
 공식 평가용 `GET /health`, `POST /agent/invoke` 서버와 공식 모델 경로를 별도로 추가했습니다.
 기존 BGE/Claude 실험 경로는 비교·연구 기록을 위해 그대로 유지합니다.
@@ -204,7 +204,8 @@ python scripts/compare_runs.py runs/<A> runs/<B> runs/<C>
 - 생성: `gpt-6-luna`
 - 임베딩: `text-embedding-3-small`
 - 실행·응답 형식·주의사항: [docs/team_agent_api_v2.md](docs/team_agent_api_v2.md)
-- 포털 Endpoint 등록, 사전 테스트, 공식 제출은 팀 승인 후 진행합니다.
+- 임시 외부 Endpoint 등록과 Portal Preflight는 전체 PASS를 확인했습니다. 임시 터널은 재시작 시 주소가 바뀔 수 있습니다.
+- 공식 제출은 최종 `main`과 실행 코드를 일치시킨 뒤 팀 승인 후 진행합니다.
 
 ## 폴더 구조
 
@@ -227,7 +228,7 @@ python scripts/compare_runs.py runs/<A> runs/<B> runs/<C>
 - **안중섭** — ADF 사양 행 적용 범위와 PyMuPDF 재현성 검증
 - **양성용** — 공식 API v2 통합, 검색 최종 구성 결정, 공개 DEV 평가
 - **장충만** — 생성 비교 채점 초안 사람 확인, 부당 거부 프롬프트 개선
-- **조영우** — 공개 DEV·최종 지표 검증, 배포·Preflight·제출 조율
+- **조영우** — 공개 DEV·최종 지표 검증, 최종 `main` 재현·공식 제출 조율
 
 세부 순서는 [START_HERE](docs/START_HERE.md)에 있습니다.
 
@@ -241,7 +242,7 @@ python scripts/compare_runs.py runs/<A> runs/<B> runs/<C>
   - 재배포가 허용되지 않은 추출 결과와 색인
   - API 키·`.env`
   - 비공개 평가 문항
-- 확인이 필요한 항목: 공개 개발 질문 10개, 전체 평가 예산, 외부 Endpoint·Portal 진행 승인.
+- 확인이 필요한 항목: 전체 평가 예산, 고정 Endpoint 운영 여부, 공식 제출 승인.
 
 ## 추가 문서
 

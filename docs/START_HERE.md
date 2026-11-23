@@ -1,8 +1,8 @@
 # 여기부터 읽으세요 (2026-11-23 기준)
 
-최신 `main`에는 PR #1~#8이 병합돼 있습니다. 공식 제출용 Team Agent API v2는
-로컬 계약·실호출을 통과했습니다. `codex/preflight-readiness`에서 공개 DEV 실패를
-개선했으며, 외부 배포·Preflight·공식 제출은 아직 하지 않았습니다.
+PR #11 병합 기준 `main`에는 공개 DEV 개선과 Portal Preflight 기록까지 반영됩니다.
+공식 제출용 Team Agent API v2는 로컬 계약·실호출과 임시 외부 Endpoint의 Portal
+Preflight를 통과했습니다. 공식 제출은 아직 하지 않았습니다.
 
 ## 1. 지금 되는 것
 
@@ -14,7 +14,7 @@
 | BM25 / A Vector / B Hybrid / C 재정렬 | ✅ | 기본 C + 쿼리 리라이트 |
 | 생성 모델 비교 | ✅ 내부 실행 | gpt-6-luna vs Qwen2.5-3B, 같은 근거·프롬프트 |
 | Streamlit | ✅ 로컬 | 답변·근거·모델·토큰·비용 비교 |
-| Team Agent API v2 | ✅ `main` / 🟨 개선 PR 전 | `/health`, `/agent/invoke`, PR #8 병합 |
+| Team Agent API v2 | ✅ PR #11 병합 기준 | `/health`, `/agent/invoke`, Portal Preflight 전체 PASS |
 | 평가·채점 | ✅ 공개 DEV 로컬 | 공식 API v2 10/10, P95 2.63초. Hidden 점수 보장 아님 |
 
 내부 50문항 생성 비교 초안:
@@ -71,8 +71,8 @@ python -m unittest discover -s tests -v
 ### 조영우 — 평가·재현·통합
 
 1. 공개 DEV 10문항 개선 결과와 최종 지표를 다른 팀원이 재실행·검증합니다.
-2. 외부 Endpoint 배포 방식을 정하고 연결 상태를 확인합니다.
-3. 팀 승인 뒤 Portal Preflight를 통과하고, 공식 제출은 별도로 승인받아 진행합니다.
+2. 최종 `main` SHA와 실제 실행 중 코드를 일치시키고 외부 연결을 다시 확인합니다.
+3. 11월 24일 09:00 KST 이후 Portal Preflight를 다시 실행하고, 공식 제출은 별도로 승인받아 진행합니다.
 
 ## 4. 작업 규칙
 
@@ -81,13 +81,13 @@ python -m unittest discover -s tests -v
 3. 실험은 질문 ID·순서·검색 근거·프롬프트를 맞춘 뒤 비교합니다.
 4. 정확도 초안과 사람이 확인한 확정값을 구분합니다.
 5. 상세 답변·원문 로그는 `runs/`에만 두고, `reports/`에는 문항 ID·페이지·점수·요약만 둡니다.
-6. 포털 등록·Preflight·공식 제출은 명시적 승인 뒤에만 수행합니다.
+6. 포털 설정 변경·Preflight 재실행·공식 제출은 명시적 승인 뒤에만 수행합니다.
 
 ## 5. 아직 확인할 것
 
 - 전체 DEV 실행 예산
 - ADF 사양 행 적용 범위
-- 외부 Endpoint와 방화벽·배포 방식
+- 임시 터널을 계속 쓸지 고정 Endpoint로 바꿀지
 - 사람 채점 완료 지표와 최종 `main` 40자리 SHA
 
 세부 요구사항은 [requirements_checklist.md](requirements_checklist.md), 데이터 형식은
