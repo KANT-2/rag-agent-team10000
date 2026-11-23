@@ -228,6 +228,9 @@ def _new_generator(spec: str):
         raw = _gen_yaml()
         if not raw.get("allow_external_api"):
             raise GenerationError(EXTERNAL_API_OFF)
+        if not os.environ.get(API_KEY_VARS[kind]):  # 키 없는 PC: 프로그램은 멈추지 않고 질문마다 생성 오류로 기록
+            raise GenerationError(f"{API_KEY_VARS[kind]} 가 없습니다. .env 에 키를 넣거나, 검색만 볼 때는 "
+                                  "BRAG_GENERATOR=none 으로 실행하세요")
         c = {**raw[kind], **CONFIG["generation"].get(kind, {})}  # 환경변수(BRAG_GEN_EFFORT 등) 반영
         if kind == "claude":
             return ClaudeGenerator(model or c["model"], c["effort"], c["max_tokens"], c["timeout_s"], c.get("fallbacks"))

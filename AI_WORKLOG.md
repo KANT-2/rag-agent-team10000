@@ -1044,5 +1044,26 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
 
 **다음 할 일**
 - (장충만) 채점표 3개의 Claude 초안 확인: luna p1, luna p2, Qwen
-- (팀) 기본 생성기를 `openai`(gpt-6-luna)로 바꿀지 결정. 지금 `generator: none`이라 화면 기본값은 근거만 표시한다.
+- ~~(팀) 기본 생성기 결정~~ → 아래 기록에서 `openai`(gpt-6-luna)로 바꿈
+
+### 2026-11-23 (저녁) — 장충만 + Claude · 기본 생성기를 gpt-6-luna로 변경
+
+**결정**: 장충만이 기본 생성기를 `none`에서 `openai`(gpt-6-luna)로 바꾸기로 했다. 공식 RAG League 경로가 gpt-6-luna다(양성용 리뷰 기록).
+
+**변경 파일**
+- `configs/generation.yaml`: `generator: openai`
+- `src/brag/answer.py`: API 키가 없으면 SDK 예외로 프로그램이 멈추던 문제를 막았다. 질문마다 '생성 오류'로 기록하고, warmup은 경고만 남긴다.
+- 테스트 3개 파일: `BRAG_GENERATOR=none`을 기본으로 둬서 테스트가 생성 API(과금·네트워크)를 부르지 않게 했다. 키 없음 테스트를 추가했다.
+- `README.md` 생성기 표
+
+**팀원 주의 (중요)**
+- 이제 `run_eval.py`를 그대로 실행하면 질문마다 gpt-6-luna를 부른다(50문항에 약 $0.01).
+- **검색만 실험할 때(Hit@5 비교, 데이터 변경 전후)는 `$env:BRAG_GENERATOR="none"`을 먼저 설정한다.**
+- 키가 없는 PC에서는 질문마다 '생성 오류'로 기록된다(멈추지는 않음).
+- 기본 설정의 설정 해시가 바뀌었다. 예전 기본 실행(`generator: none`)과 비교할 때는 `BRAG_GENERATOR=none`으로 맞춘다.
+
+**검증 (실측)**
+- 전체 테스트 95개 중 93개 통과(실패 2개는 기존 `test_ingest`)
+- 키 없는 환경을 흉내 내 warmup을 돌렸다. 멈추지 않고 "OPENAI_API_KEY 가 없습니다 … BRAG_GENERATOR=none" 경고가 나왔다.
+- 기본 설정(C 검색 + gpt-6-luna)으로 화면을 켰다. "DCP-L2605DW에서 스캔한 문서를 FTP 서버로 바로 보낼 수 있나요?"에 정상 답변("아니요, 적용 모델 아님"), 생성 3.7초, $0.0002가 나왔다.
 
