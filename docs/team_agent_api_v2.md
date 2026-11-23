@@ -16,7 +16,9 @@
 - 키 없이 검색·근거 단계만 점검: `python scripts/check_retrieval_offline.py` (벡터 채널 끔, 생성 호출 없음).
 - 설정 비교용 환경 변수 `BRAG_OFFICIAL_RETRIEVAL`(JSON)은 `retrieval` 값만 덮어쓴다. **운영 서버에서는 비워 둔다**
   (`warmup()` 결과에 `retrieval_override`가 보이면 덮어쓴 상태다).
-- 토큰: Responses API가 반환한 실제 생성 usage를 합산한다. 임의 추정하지 않는다.
+- 토큰은 Responses API가 반환한 실제 생성 usage를 집계한다. 입력·출력 토큰이 누락되면 생성 오류로 처리한다.
+- 질문 임베딩은 최대 12초와 전체 요청의 남은 시간 중 짧은 값을 사용한다. 연결·타임아웃·허용된 5xx 오류가 나면 BM25 근거로 진행하고 `vector_fallback`을 검색 기록에 남긴다. BM25 근거도 없으면 검색 오류를 그대로 전달한다.
+- 생성 호출에는 전체 요청의 남은 시간을 전달한다. 근거 부족 응답의 인용은 비우고 정상 응답의 같은 문서·쪽 인용은 한 번만 반환한다.
 - `cache_hit`: 현재 캐시 미구현이므로 항상 `false`다.
 - Evidence 문서 ID: `MAN-INKJET-CVT830`, `MAN-LASER-CVL2508`.
 

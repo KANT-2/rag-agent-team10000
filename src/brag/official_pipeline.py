@@ -21,7 +21,7 @@ from .models import detect_models, documents_for, strip_models
 from .openai_models import OpenAIEmbedder, OpenAIResponseGenerator
 from .retrieval import BM25Retriever, VectorRetriever, load_chunks, rrf_fuse
 from .textproc import hangul_words, query_tokens, tokenize
-from .tracing import RetrievalError, Trace
+from .tracing import RetrievalError, RetryableError, Trace
 
 ROOT = Path(__file__).resolve().parents[2]
 CONFIG = yaml.safe_load((ROOT / "configs" / "official.yaml").read_text(encoding="utf-8"))
@@ -266,8 +266,18 @@ def retrieve(question: str, found: dict, trace: Trace) -> list[dict]:
         queries["rewrite"] = rewritten
 
     rankings: dict[str, list[dict]] = {}
-    # 두 질의의 임베딩은 API 한 번에 만든다(질의마다 부르면 OpenAI 왕복이 2번이라 응답 시간이 늘어난다).
-    vector_hits = vector.search_many(list(queries.values()), k=cfg["per_retriever_k"], doc_ids=documents)
+    # 두 질의의 임베딩을 한 번에 만든다. 일시적인 연결 장애에서는 키워드 검색을 이어 간다.
+    vector_options = {}
+    if trace.deadline is not None:
+        timeout = trace.call_timeout(CONFIG["embedding"]["query_timeout_s"])
+        vector_options["encode_queries"] = partial(vector.encode, timeout=timeout)
+    vector_error = None
+    try:
+        vector_hits = vector.search_many(list(queries.values()), k=cfg["per_retriever_k"], doc_ids=documents,
+                                         **vector_options)
+    except RetryableError as exc:
+        vector_error = exc
+        vector_hits = [[] for _ in queries]
     for (suffix, query), hits in zip(queries.items(), vector_hits):
         rankings[f"bm25_{suffix}"] = bm25.search(query, k=cfg["per_retriever_k"], doc_ids=documents)
         rankings[f"vector_{suffix}"] = hits
@@ -301,11 +311,14 @@ def retrieve(question: str, found: dict, trace: Trace) -> list[dict]:
         "query_rewrite": {"original": question, "rewritten": rewritten} if rewritten else None,
         "spec_intent": spec_intent,
         "spec_label_weight": spec_weight,
+        "vector_fallback": vector_error is not None,
         "max_chunks_per_page": cfg.get("max_chunks_per_page", 0),
         "candidates": rankings | {"fused": fused},
         "final_ranking": final,
         "final_context_ids": [item["chunk_id"] for item in final],
     }
+    if not final and vector_error is not None:
+        raise vector_error
     return final
 
 
@@ -333,7 +346,7 @@ def answer(question: dict, trace: Trace) -> dict:
         generated = _generator().generate(text, [], [], trace)
         return {
             "status": "no_evidence",
-            "answer": generated["answer"] or "요청한 제품은 이번 평가 대상 10개 모델에 포함되지 않습니다.",
+            "answer": "요청한 제품은 이번 평가 대상 10개 모델에 포함되지 않습니다.",
             "citations": [],
             "meta": {"generator_model": generated["served_model"]},
         }
@@ -343,7 +356,7 @@ def answer(question: dict, trace: Trace) -> dict:
         generated = _generator().generate(text, [], found["targets"], trace)
         return {
             "status": "no_evidence",
-            "answer": generated["answer"] or "제공된 설명서에서 해당 정보를 확인할 수 없습니다.",
+            "answer": "제공된 설명서에서 해당 정보를 확인할 수 없습니다.",
             "citations": [],
             "meta": {"generator_model": generated["served_model"]},
         }
@@ -354,7 +367,9 @@ def answer(question: dict, trace: Trace) -> dict:
         trace.retrieval["final_context_ids"] = [c["chunk_id"] for c in contexts]
         trace.retrieval["context_chunk_ids"] = [c.get("context_chunk_ids", [c["chunk_id"]]) for c in contexts]
     generated = _generator().generate(text, contexts, found["targets"], trace)
-    citations = [_citation(contexts[index - 1]) for index in generated["used_evidence"]]
+    citations = []
+    if generated["status"] == "answered":
+        citations = [_citation(contexts[index - 1]) for index in generated["used_evidence"]]
     return {
         "status": generated["status"],
         "answer": generated["answer"],

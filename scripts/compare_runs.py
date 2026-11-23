@@ -89,11 +89,12 @@ def main() -> int:
         answer, evidence = s["answer_accuracy"], s["evidence_accuracy"]
         rows.append([meta["run_id"], meta["pipeline"], meta["config_hash"], composite(answer, evidence),
                      pct(answer), pct(evidence), pct(s[f"hit_at_{k}"]), pct(s.get("abstention_accuracy")),
+                     pct(s.get("no_evidence_answer_rate")),
                      str(s["latency"]["p95_ms"]),
                      str(s["usage"]["avg_total_tokens"]), str(s["usage"]["cost_per_question"]),
                      pct(s["success_rate"]), str(s["n_questions"])])
 
-    head = ["run_id", "pipeline", "설정", "Composite", "AnswerAcc", "EvidenceAcc", f"Hit@{k}", "Abstention",
+    head = ["run_id", "pipeline", "설정", "Composite", "AnswerAcc", "EvidenceAcc", f"Hit@{k}", "Abstention", "근거 없음 오응답",
             "P95 ms", "평균 토큰", "문항당 비용", "성공률", "문항"]
     print("| " + " | ".join(head) + " |")
     print("| " + " | ".join("---" for _ in head) + " |")

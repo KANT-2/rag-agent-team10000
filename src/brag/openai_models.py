@@ -8,22 +8,21 @@ from __future__ import annotations
 
 from typing import Iterable
 
-from .generate import ANSWER_SCHEMA, SYSTEM_PROMPT, build_prompt, parse_output
+from .generate import ANSWER_SCHEMA, build_prompt, parse_output
 from .tracing import GenerationError, RetrievalError, RetryableError, Trace
 
 
-# 6번(2026-11-23): context_mode=page 근거(쪽 단위 묶음, src/brag/context_builder.py)의 줄별 적용 모델 표시 설명.
-OFFICIAL_SYSTEM_PROMPT = SYSTEM_PROMPT + """
+RETRYABLE_HTTP_STATUS = {500, 502, 503, 504}
 
-5. 모델별 기능 지원 여부를 비교할 때는 다음 우선순위를 지킵니다.
-   - 적용 모델이 명시된 사양표를 가장 우선합니다. 기능 행의 적용 모델 목록에 질문 모델이 빠져 있으면 그 모델은 해당 기능을 지원하지 않는 것으로 판단합니다.
-   - '네트워크 기능이 있는 모델의 경우'처럼 조건이 붙은 설정 메뉴는 그 모델의 기능 지원을 확정하는 근거가 아닙니다.
-   - 설정 메뉴와 모델별 사양표가 충돌하면 모델별 사양표를 따릅니다.
+OFFICIAL_SYSTEM_PROMPT = """당신은 Brother 프린터·복합기 기술지원 상담원입니다.
+1. [근거]에 있는 사실만 한국어로 답합니다. 질문 기종과 근거의 모델을 대조합니다. 한 쪽에 모델별 행이 섞이면 줄 앞의 [적용 모델] 표시가 머리말보다 우선합니다.
+2. 지원 여부는 같은 기능을 다루는 모델별 사양표나 명시된 목록을 따릅니다. 조건이 붙은 설정 메뉴나 추정한 공통 목록만으로 지원 여부를 단정하지 않습니다. 원문에 지원 기종이 명시돼 있고 질문 기종이 빠지면 '미지원'으로 답하고 해당 근거를 인용합니다.
+3. 미지원이 확인되거나 질문 일부에라도 답할 수 있으면 status는 "answered"입니다. 확인된 항목부터 답하고 실제 사용한 근거 번호를 used_evidence에 넣습니다. 답할 근거가 없으면 "no_evidence"와 빈 used_evidence를 반환합니다.
+4. 결론부터 간결하게 답합니다. 수치·단위·메뉴를 그대로 쓰고 답에 필요한 각주·예외를 포함합니다. 절차의 필수 단계와 마지막 확인 동작을 원문 순서대로 씁니다."""
 
-6. 근거 하나에 같은 PDF 쪽의 여러 행·문단이 함께 들어 있을 수 있습니다.
-   - 줄 앞에 [적용 모델: …] 표시가 있으면 그 줄은 표시된 모델에만 해당합니다. 그 줄에서는 근거 머리의 '적용 모델'보다 이 표시를 따릅니다.
-   - "(PDF N쪽에서 이어지는 표의 안내)"로 시작하는 줄은 앞쪽에서 이어지는 표의 적용 범위 안내입니다.
-"""
+
+def build_official_prompt(question: str, contexts: list[dict], detected_models: list[str]) -> str:
+    return build_prompt(question, contexts, detected_models, prompt_version="p3")
 
 
 class OpenAIEmbedder:
@@ -41,11 +40,12 @@ class OpenAIEmbedder:
         for start in range(0, len(texts), self.batch_size):
             yield texts[start:start + self.batch_size]
 
-    def __call__(self, texts: list[str]):
+    def __call__(self, texts: list[str], *, timeout: float | None = None):
         import numpy as np
 
         if not texts:
             return np.empty((0, 0), dtype="float32")
+        options = {"timeout": timeout} if timeout is not None else {}
         rows: list[list[float]] = []
         for batch in self._batch(texts):
             try:
@@ -53,11 +53,12 @@ class OpenAIEmbedder:
                     model=self.model,
                     input=batch,
                     encoding_format="float",
+                    **options,
                 )
             except (self.sdk.APITimeoutError, self.sdk.APIConnectionError) as exc:
                 raise RetryableError(f"OpenAI 임베딩 연결 오류: {exc}", stage="retrieval") from exc
             except self.sdk.APIStatusError as exc:
-                if exc.status_code >= 500:
+                if exc.status_code in RETRYABLE_HTTP_STATUS:
                     raise RetryableError(f"OpenAI 임베딩 서버 오류 {exc.status_code}", stage="retrieval") from exc
                 raise RetrievalError(f"OpenAI 임베딩 API 오류 {exc.status_code}") from exc
             ordered = sorted(response.data, key=lambda item: item.index)
@@ -78,17 +79,21 @@ class OpenAIResponseGenerator:
         self.model = self.name = model
         self.reasoning_effort = reasoning_effort
         self.max_output_tokens = max_output_tokens
+        self.timeout_s = timeout_s
         self.client = client or sdk.OpenAI(timeout=timeout_s, max_retries=0)
 
     def generate(self, question: str, contexts: list[dict], detected_models: list[str], trace: Trace) -> dict:
+        prompt = build_official_prompt(question, contexts, detected_models)
+        timeout = trace.call_timeout(self.timeout_s)
         try:
             response = self.client.responses.create(
                 model=self.model,
                 instructions=OFFICIAL_SYSTEM_PROMPT,
-                input=build_prompt(question, contexts, detected_models),
+                input=prompt,
                 reasoning={"effort": self.reasoning_effort},
                 max_output_tokens=self.max_output_tokens,
                 store=False,
+                timeout=timeout,
                 text={
                     "format": {
                         "type": "json_schema",
@@ -101,13 +106,15 @@ class OpenAIResponseGenerator:
         except (self.sdk.APITimeoutError, self.sdk.APIConnectionError) as exc:
             raise RetryableError(f"OpenAI 생성 연결 오류: {exc}", stage="generation") from exc
         except self.sdk.APIStatusError as exc:
-            if exc.status_code >= 500:
+            if exc.status_code in RETRYABLE_HTTP_STATUS:
                 raise RetryableError(f"OpenAI 생성 서버 오류 {exc.status_code}", stage="generation") from exc
             raise GenerationError(f"OpenAI 생성 API 오류 {exc.status_code}") from exc
 
-        usage = response.usage
-        input_tokens = int(getattr(usage, "input_tokens", 0) or 0)
-        output_tokens = int(getattr(usage, "output_tokens", 0) or 0)
+        usage = getattr(response, "usage", None)
+        input_tokens = getattr(usage, "input_tokens", None)
+        output_tokens = getattr(usage, "output_tokens", None)
+        if type(input_tokens) is not int or input_tokens <= 0 or type(output_tokens) is not int or output_tokens < 0:
+            raise GenerationError("OpenAI 응답에 유효한 입력·출력 사용량이 없습니다.")
         served_model = getattr(response, "model", self.model)
         trace.add_call(served_model, input_tokens, output_tokens, purpose="generation", measured=True)
 

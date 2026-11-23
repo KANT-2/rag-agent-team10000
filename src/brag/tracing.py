@@ -26,6 +26,7 @@ trace 에 기록한 호출·토큰은 오류나 시간 초과가 나도 그때�
 from __future__ import annotations
 
 import threading
+import time
 from dataclasses import dataclass, field
 
 
@@ -48,6 +49,10 @@ class GenerationError(Exception):
     """생성 단계 실패 (API 4xx, 응답 형식 오류 등)."""
 
 
+class DeadlineExceeded(TimeoutError):
+    """질문의 시간 예산을 사용했다."""
+
+
 @dataclass
 class Trace:
     """질문 1개를 처리하는 동안의 기록. 파이프라인이 채우고 실행기가 읽는다."""
@@ -56,7 +61,17 @@ class Trace:
     retrieval: dict | None = None
     query_used: str | None = None
     cache_hit: bool = False
+    deadline: float | None = None
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+
+    def call_timeout(self, limit: float) -> float:
+        """개별 호출 상한과 질문 전체의 남은 시간 중 작은 값을 돌려준다."""
+        if self.deadline is None:
+            return limit
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0:
+            raise DeadlineExceeded("질문 처리 시간 초과")
+        return min(limit, remaining)
 
     def add_call(self, model: str, input_tokens: int, output_tokens: int,
                  cost_usd: float | None = None, measured: bool = True, purpose: str = "generation") -> None:

@@ -34,7 +34,7 @@ class OfficialAnswerRouting(unittest.TestCase):
         from brag.tracing import Trace
 
         fake = mock.Mock()
-        fake.generate.return_value = {"status": "no_evidence", "answer": "확인할 수 없습니다.",
+        fake.generate.return_value = {"status": "answered", "answer": "근거 없이 쓰인 모델 사양",
                                       "used_evidence": [], "served_model": "gpt-6-luna"}
         with mock.patch.object(op, "_generator", return_value=fake), \
                 mock.patch.object(op, "retrieve", return_value=[]) as retrieve:
@@ -45,6 +45,8 @@ class OfficialAnswerRouting(unittest.TestCase):
         for text in ["MFC-J4540DW의 무게는?", "DCP-T830DWXL의 무게는?", "HL-L2350DW 무게는?"]:
             out, retrieve, fake = self._run(text)
             self.assertEqual(out["status"], "no_evidence", text)
+            self.assertIn("포함되지 않습니다", out["answer"])
+            self.assertEqual(out["citations"], [])
             retrieve.assert_not_called()
             fake.generate.assert_called_once()
 
@@ -125,6 +127,45 @@ class RetrievalOverride(unittest.TestCase):
         out = self._import_with('{"context_kk": 3}')
         self.assertNotEqual(out.returncode, 0)
         self.assertIn("context_kk", out.stderr)
+
+
+class EmbeddingFallback(unittest.TestCase):
+    def test_transient_embedding_failure_uses_bm25_with_bounded_time(self):
+        import time
+        from unittest.mock import Mock, patch
+
+        from brag import official_pipeline as op
+        from brag.models import detect_models
+        from brag.tracing import RetrievalError, RetryableError, Trace
+
+        chunk = {"chunk_id": "entry", "document_id": "laser_ko", "page_pdf": 1,
+                 "chunk_type": "text", "text": "제어판에서 절전 기능을 설정합니다."}
+        by_id = {"entry": chunk}
+        bm25 = Mock()
+        bm25.search.return_value = [{"chunk_id": "entry", "rank": 1}]
+        vector = Mock()
+        vector.search_many.side_effect = RetryableError("temporary", stage="retrieval")
+        question = "MFC-L2805DW에서 절전 기능을 설정하는 방법은?"
+        models = detect_models(question)
+        with patch.object(op, "_chunks", return_value=([chunk], by_id)), \
+                patch.object(op, "_bm25", return_value=bm25), \
+                patch.object(op, "_vector", return_value=vector), \
+                patch.object(op, "_spec_label_weight", return_value=0), \
+                patch.object(time, "monotonic", return_value=10):
+            trace = Trace(deadline=14)
+            ranking = op.retrieve(question, models, trace)
+            self.assertEqual([row["chunk_id"] for row in ranking], ["entry"])
+            self.assertTrue(trace.retrieval["vector_fallback"])
+            encoder = vector.search_many.call_args.kwargs["encode_queries"]
+            self.assertEqual(encoder.keywords, {"timeout": 4})
+
+            bm25.search.return_value = []
+            with self.assertRaises(RetryableError):
+                op.retrieve(question, models, Trace(deadline=14))
+
+            vector.search_many.side_effect = RetrievalError("bad configuration")
+            with self.assertRaises(RetrievalError):
+                op.retrieve(question, models, Trace(deadline=14))
 
 
 class ControlPanelProcedureRetrieval(unittest.TestCase):

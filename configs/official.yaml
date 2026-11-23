@@ -9,6 +9,7 @@ embedding:
   model: text-embedding-3-small
   batch_size: 128
   cache_dir: indexes
+  query_timeout_s: 12
 retrieval:
   # 별도 시험용에서 B Hybrid가 C 재정렬보다 1문항 높고 약 400ms 빨랐던 결과를 시작점으로 사용한다.
   bm25_k1: 1.2

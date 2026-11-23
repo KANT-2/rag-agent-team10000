@@ -118,7 +118,13 @@ def build_prompt(question: str, contexts: list[dict], detected_models: list[str]
 
 DEFAULT_NO_EVIDENCE_ANSWER = "제공된 설명서에서 해당 정보를 확인할 수 없습니다."
 # 근거 인용 없이 'answered' 로 온 답변이 사실상 거부 문장인지 판단하는 표현 (2026-11-23 코드·보안 점검 반영)
-REFUSAL_RE = re.compile(r"확인할 수 없|찾을 수 없|나와 있지 않|포함되어 있지 않|기재되어 있지 않|정보가 없|알 수 없")
+REFUSAL_RE = re.compile(
+    r"(?:(?:제공된 )?(?:설명서|매뉴얼|문서|근거)(?:에서(?:는)?|에는|만으로(?:는)?)\s*)?"
+    r"(?:(?:해당|관련|요청하신|질문하신)\s+)?"
+    r"(?:(?:정보|내용|사양|항목|근거|답변)(?:를|을|는|은)\s+)?"
+    r"(?:(?:확인할|찾을|알)\s*수\s*없(?:습니다|어요|다)|"
+    r"(?:찾지|확인하지)\s*못했습니다|(?:정보|근거)가\s*없(?:습니다|어요|다))[.!?]?"
+)
 
 
 def parse_output(text: str, n_contexts: int) -> dict:
@@ -139,18 +145,18 @@ def parse_output(text: str, n_contexts: int) -> dict:
     if not isinstance(data, dict) or data.get("status") not in ("answered", "no_evidence") \
             or not isinstance(data.get("answer"), str):
         raise GenerationError(f"생성 결과 형식 오류: {str(data)[:200]}")
-    raw = data.get("used_evidence") or []
-    if not isinstance(raw, list):
-        raw = []
-    used = list(dict.fromkeys(i for i in raw if isinstance(i, int) and not isinstance(i, bool) and 1 <= i <= n_contexts))
+    raw = data.get("used_evidence")
+    candidates = raw if isinstance(raw, list) else []
+    valid = [i for i in candidates if type(i) is int and 1 <= i <= n_contexts]
+    used = list(dict.fromkeys(valid))
     status, answer, issues = data["status"], data["answer"].strip(), []
-    if len(used) < len(list(dict.fromkeys(raw))):
+    if len(valid) != len(candidates) or (raw is not None and not isinstance(raw, list)):
         issues.append("invalid_evidence_dropped")
     if not answer:
         issues.append("empty_answer")
         status, answer = "no_evidence", DEFAULT_NO_EVIDENCE_ANSWER
     elif status == "answered" and not used:
-        if REFUSAL_RE.search(answer):
+        if REFUSAL_RE.fullmatch(" ".join(answer.split())):
             issues.append("refusal_marked_answered")
             status = "no_evidence"
         else:
