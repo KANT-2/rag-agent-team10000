@@ -8,7 +8,7 @@
 - 데이터: PyMuPDF 1.26.7로 만든 청크 4,068개, 청커 `0.4`. 공식 임베딩은 `scripts/build_official_index.py`로 새로 만들었다(`text-embedding-3-small`, 4068×1536, 42초).
 - 파이프라인: `brag.official_pipeline:answer`(생성 `gpt-6-luna`), 설정 해시 `82dbefdac119`
 - 환경: Windows 11, RTX 5060 Laptop, Python 3.12.10
-- 명령(PowerShell): `.env`의 `OPENAI_API_KEY`를 환경 변수로 넣은 뒤 실행
+- 명령(PowerShell): 당시에는 `.env`의 `OPENAI_API_KEY`를 환경 변수로 넣은 뒤 실행했다(PR #16 이후에는 필요 없음)
   - `python scripts/build_official_index.py`
   - `python scripts/run_eval.py --questions eval/dev_questions.jsonl --pipeline brag.official_pipeline:answer`
   - `python scripts/run_eval.py --questions eval/extended_questions.jsonl --pipeline brag.official_pipeline:answer`
@@ -41,5 +41,5 @@
 ## 재실행에서 발견한 점 (PR #15 리뷰에도 적음)
 
 1. 공식 경로의 설정 해시(`82dbefdac119`)에 청크 버전이 들어가지 않는다. 그래서 청커 0.3과 0.4 실행의 해시가 같다.
-2. `run_eval.py --pipeline brag.official_pipeline:answer`는 `.env`를 읽지 않아 `OpenAIError: Missing credentials`로 멈춘다. `build_official_index.py`는 정상이다. 키를 환경 변수로 넣고 실행해서 우회했다.
+2. `run_eval.py --pipeline brag.official_pipeline:answer`는 `.env`를 읽지 않아 `OpenAIError: Missing credentials`로 멈췄다(`build_official_index.py`는 정상). 키를 환경 변수로 넣고 실행해서 우회했다. → **PR #16에서 해결됨**(`main` `af22f06`). 이제는 환경 변수 없이 바로 실행된다.
 3. Answer/Evidence Accuracy는 사람 채점 전이다(이 재실행에서도 채점하지 않음).
