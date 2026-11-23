@@ -1,7 +1,7 @@
 # 여기부터 읽으세요 (2026-11-23 기준)
 
 최신 `main`에는 PR #1~#7이 병합돼 있습니다. 공식 제출용 Team Agent API v2는
-`codex/api-v2` 브랜치에서 통합·리뷰 중입니다. 프로젝트 전체가 끝난 것은 아니며,
+PR #8(`codex/api-v2`)에서 리뷰 중입니다. 프로젝트 전체가 끝난 것은 아니며,
 공개 DEV 평가·실패 개선·외부 배포·Preflight가 남아 있습니다.
 
 ## 1. 지금 되는 것
@@ -14,7 +14,7 @@
 | BM25 / A Vector / B Hybrid / C 재정렬 | ✅ | 기본 C + 쿼리 리라이트 |
 | 생성 모델 비교 | ✅ 내부 실행 | gpt-6-luna vs Qwen2.5-3B, 같은 근거·프롬프트 |
 | Streamlit | ✅ 로컬 | 답변·근거·모델·토큰·비용 비교 |
-| Team Agent API v2 | 🟨 PR 준비 | `/health`, `/agent/invoke`, 로컬 실호출 성공 |
+| Team Agent API v2 | 🟨 PR #8 리뷰 | `/health`, `/agent/invoke`, 로컬 실호출 성공 |
 | 평가·채점 | ✅ 도구 / 🟨 공개 DEV | 60초·1회 재시도·공식 지표 |
 
 내부 50문항 생성 비교 초안:
