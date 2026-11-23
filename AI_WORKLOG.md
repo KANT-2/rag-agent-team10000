@@ -32,7 +32,7 @@ Claude와 Codex는 작업 전에 이 파일과 저장소의 현재 상태, 기�
 - ColPali는 표 추출 실패가 확인되는 경우 비교할 선택 후보다. 우선 표와 각주가 원문 및 모델과 일치하는지 측정한다.
 - 공개 개발 10문항 및 허용 모델·예산은 확보 여부 미확인. 팀과 확인한다.
 
-## 현재 상태 스냅샷 (최종 갱신: 2026-11-20, Claude)
+## 현재 상태 스냅샷 (최종 갱신: 2026-11-23, 장충만·Claude)
 
 작업할 때마다 이 절을 최신 상태로 고친다. 세부 내역은 아래 "작업 기록"에 남긴다.
 
@@ -46,7 +46,8 @@ Claude와 Codex는 작업 전에 이 파일과 저장소의 현재 상태, 기�
 - 열린 PR: **#5 `fix/compare-runs-question-ids`** — 비교 도구가 실제 실행 문항(question_ids)까지 대조. Codex 지적 반영, 리뷰 대기(양성용).
 - **Codex에게 (2026-11-20):** 맨 아래 "Codex 전달" 기록을 먼저 읽는다.
 - 요구사항 대조: `docs/requirements_checklist.md` (발제문 요약 포함).
-- 미확인: 공개 개발 질문 10개, 허용 생성 모델·API 키·예산, 외부 모델로 자료 전송 가능 여부, 다른 팀원 PC 환경.
+- 미확인: 공개 개발 질문 10개, 예산 한도, 다른 팀원 PC 환경.
+- 생성 모델(2026-11-23): 수업 지급 OpenAI 키로 `gpt-6-luna`만 사용 가능(models.list 실측). 두 번째 모델은 로컬 `Qwen/Qwen2.5-3B-Instruct`. 비교 결과는 `reports/1123_gen_model_compare.md`(PR #7).
 - 코드
   - `scripts/fetch_sources.py`: PDF 수집 + 팀 manifest와 비교
   - 평가 도구: `scripts/run_eval.py`, `score_run.py`, `compare_runs.py`, `src/brag/`
@@ -57,7 +58,7 @@ Claude와 Codex는 작업 전에 이 파일과 저장소의 현재 상태, 기�
     - PR #3 `feat/hybrid-rerank-gen`: A Vector, B Hybrid, C 재정렬, 답변 생성(extractive·Claude)
     - PR #4 `feat/model-aware-rewrite`: 시험용 질문 40개, 쿼리 리라이트(기본 켬)
   - Hit@5 실측: 연습용 50문항 기준 C + 리라이트 93.3%이지만 **시험용 40문항에서는 75.0%**다(B 77.8%). 연습용 점수는 과적합으로 과대평가였다. 자세한 내용은 아래 기록과 README.
-  - 생성: `extractive`(오프라인 기준점)는 동작한다. `claude`는 코드 완료, **외부 전송 정책 확인 전이라 꺼 둠**(`allow_external_api: false`)
+  - 생성: `extractive`, `openai`(gpt-6-luna), `local`(Qwen2.5-3B) 동작. `claude`는 코드만 있고 키 없음. `allow_external_api: true`(수업 지급 키 기준, PR #7)
   - 파일별 담당은 `src/brag/README.md`.
 - PDF 확인 방법: `python scripts/fetch_sources.py --verify` → 두 문서 모두 `[일치]`. 이 명령은 manifest를 수정하지 않는다. manifest를 덮어쓰는 것은 `--update-manifest`뿐이다.
 - 내부 검증 질문: 연습용 `eval/extended_questions.jsonl` **50개**, 시험용 `eval/heldout_questions.jsonl` **40개**(`main`). 유형 비율은 발제문과 같다.
@@ -911,9 +912,115 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
 - B와 C 기본값 재판단은 Codex 의견대로 생성 연결 뒤 답변 정확도 → 근거 정확도 → P95 순으로 한다. 생성은 외부 API 정책 확인(장충만) 전이라 아직 못 한다.
 - 팀원 작업 순서와 요청문은 `docs/START_HERE.md`에 있다.
 
+### 2026-11-23 — 장충만 + Claude (생성·화면 담당, 브랜치 `feat/gen-ui-models-cost`)
 
+**외부 API 정책 확인 (미확인)**
+- 발제문 Notion 페이지는 TeamSparta 로그인이 필요해 읽지 못했다. 장충만이 알려 준 RAG League 포털도 로그인이 필요해 정책을 확인하지 못했다.
+- 그래서 `allow_external_api: false`를 그대로 두었다. Claude 생성과 생성 모델 2개 실측 비교는 **아직 못 했다**.
+
+**재실행 결과 (실측, 장충만 PC)**
+- Windows 11, RTX 5060 Laptop 8GB, Python 3.12.10(`py install 3.12`로 새로 설치), torch 2.11.0+cu128(CUDA 사용 가능), pymupdf 2.1, streamlit 1.67.0, anthropic 2.12.0
+- `fetch_sources.py --verify`: 두 PDF 모두 [일치]
+- `build_chunks.py`: 조각 **4,212개**(잉크젯 1,552, 레이저 2,660). 기록된 4,066개와 다르다.
+- `unittest`: `main` 상태에서 72개 중 **2개 실패**. 둘 다 `test_ingest.RealChunks`
+  - `test_lan_row_excludes_hl_l2464dw`: LAN 행 적용 모델에 HL-L2464DW가 들어감
+  - `test_print_speed_row_has_its_own_footnotes`: 인쇄 속도 행에 "무선 LAN" 각주가 없음
+  - 조각 수와 함께 추출 결과가 PC마다 다를 수 있다는 신호다. 원인은 미확인(데이터 담당 확인 필요).
+
+**작업 내용과 변경 파일**
+- `src/brag/answer.py`
+  - `answer(question, trace, generator=None, shared_retrieval=None)`: 생성기를 질문마다 바꿀 수 있다. 같은 `shared_retrieval` dict를 넘기면 검색을 한 번만 하고 다음 모델은 그 근거를 그대로 쓴다(`replayed_from: shared_retrieval`). 평가 실행기는 인자 2개만 쓰므로 기존 동작은 같다.
+  - `generator_options()`, `default_generator_spec()`: 생성기 목록. Claude는 `allow_external_api`가 false면 사용 불가로 표시한다.
+  - `meta.generator`를 `none` / `extractive` / `claude:<모델>` 형식으로 기록한다.
+- `configs/generation.yaml`: 화면 비교용 `compare_models`(claude-haiku-5-5). 평가 설정 해시에는 넣지 않는다.
+- `app/streamlit_app.py`
+  - 사이드바에서 생성 모델을 여러 개 고르면 **검색 1회 → 모델마다 같은 근거로 답변**을 나란히 보여 준다.
+  - 근거 표에 **적용 모델** 열 추가(`unresolved`·`document_default`면 괄호로 알림).
+  - 모델별 **생성 모델 이름(실제 응답 모델)·응답 시간·토큰·비용** 표시.
+  - 외부 API가 꺼져 있으면 Claude 모델이 잠긴 이유를 사이드바에 표시.
+- 테스트: `tests/test_answer_compare.py` 4개(검색 1회 재사용, 생성기 교체, 외부 API 꺼짐 차단, 설정 해시 불변), `tests/test_app.py` 2개 추가와 1개 보강.
+
+**검증 (실측)**
+- 전체 테스트 78개 중 76개 통과. 실패 2개는 위 `test_ingest` 2개로, 이번 변경 전에도 실패했다.
+- BM25로 화면을 실제로 띄워 "MFC-L2805DW에 NFC 기능이 있나요?"를 `none`+`extractive`로 비교했다. 같은 근거 5개, 상태·답변·근거 표·생성 모델·토큰·비용이 모델별로 나왔다(검색 2 ms).
+- C 구성(BGE-M3·재정렬)으로 화면 실행, Claude 호출: **미실행**.
+
+**다음 할 일**
+1. (장충만) 강사님께 외부 API 전송 허용과 예산을 확인한다. 허용되면 `allow_external_api: true`, `.env`에 API 키, 연습용 50문항 검색 실행을 저장한 뒤 `BRAG_REPLAY_RUN`으로 opus/haiku를 비교한다. 허용되지 않으면 로컬 생성 모델 2개를 제안한다.
+2. (안중섭) 조각 수 4,212 vs 4,066, `test_ingest` 2개 실패의 원인을 확인한다.
+3. (누구든) 이 PR을 리뷰한다.
 ### 2026-11-20 — Codex (조영우 요청) · PR #5 검토
 
 - 최신 `main`과 PR #5를 합칠 때 이 파일 끝에서 충돌했다. 두 기록을 작성 순서대로 보존했다.
 - 로컬 원본 PDF와 청크를 마련한 뒤 전체 테스트 78개가 통과했다. 저장된 B/C 40문항 결과는 경고 없이 비교됐고, 25문항과 50문항 비교에서는 문항 차이 경고가 나왔다. 같은 파일에서 일부 문항만 실행한 경우는 PR 단위 테스트로 확인했다.
 - 생성 모델 실험은 미실행이다. 외부 API 사용 정책을 확인한 뒤 동일 조건으로 답변 정확도·근거 정확도·전체 P95를 비교한다.
+
+### 2026-11-23 — Codex (양성용 요청) · PR #7 최신 main 통합 및 리뷰
+
+**작업 내용과 변경 파일**
+
+- PR #5 병합 뒤의 최신 `origin/main`(`1b9c5c2`)을 PR #7 브랜치에 병합했다.
+- `AI_WORKLOG.md` 충돌은 PR #7의 생성·화면 기록과 PR #5 검토 기록을 모두 보존해 해결했다.
+- PR #7의 검색 1회·근거 재사용, 생성기 선택, `.env` 자동 로드, 외부 API 차단, 화면 표시 코드를 검토했다. 병합을 막을 코드 문제는 찾지 못했다.
+
+**검증과 실제 결과**
+
+- Python 3.12 Linux 컨테이너에서 `python -m unittest discover -s tests -v`: **84개 모두 통과**.
+- 실제 PDF로 생성된 비추적 청크 4,068개를 사용했다. Streamlit 화면·같은 근거 재사용·문항 대조 테스트가 포함됐다.
+- `git diff --check` 통과. 원문 PDF·청크·키는 커밋하지 않았다.
+
+**미해결 문제와 다음 할 일**
+
+- Claude 두 모델의 실제 외부 API 비교는 아직 미실행이다. PR에 적힌 `none`·`extractive` 확인과 구분해야 한다.
+- 공식 RAG League API v2는 `gpt-6-luna` 전용이므로, PR #7의 Claude 비교 화면은 내부 개발·비교 기능으로 분리 유지해야 한다.
+- PR #7은 리뷰만 수행하고 병합하지 않았다. 병합 여부는 팀이 결정한다.
+
+
+### 2026-11-23 (오후) — 장충만 + Claude · 생성 모델 2개 비교 (PR #7 추가 커밋)
+
+**결정·확인**
+- 수업에서 OpenAI API 키를 지급받았다(장충만). 수업 실습용 외부 전송 허용으로 판단해 `allow_external_api: true`로 바꿨다.
+- 키로 쓸 수 있는 생성 모델은 `gpt-6-luna` 하나뿐이다(실측: `models.list` → gpt-6-luna, text-embedding-3-small/large).
+- 두 번째 모델은 장충만이 로컬 `Qwen/Qwen2.5-3B-Instruct`(약 6GB, Hugging Face)로 골랐다.
+- 키는 `.env`에만 두었다. 처음에 `.env.example`(커밋 대상)에 들어가 있던 것을 커밋 전에 되돌렸고, Git 기록에 키가 없음을 확인했다.
+
+**작업 내용과 변경 파일**
+- `src/brag/generate.py`
+  - `OpenAIGenerator` 추가: Responses API, JSON 스키마 구조화 출력, 추론 강도, 오류 분류(연결·5xx 재시도 / 그 밖 생성 오류)
+  - `LocalHFGenerator` 추가: transformers, 그리디 디코딩, JSON 추출
+  - 두 생성기 모두 Claude와 같은 `SYSTEM_PROMPT`·`build_prompt`를 쓴다.
+- `src/brag/answer.py`
+  - 생성기 `openai:<모델>`, `local:<모델>` 지원
+  - `.env` 자동 로딩(python-dotenv)
+  - 키가 없는 API 모델은 화면에서 잠금
+  - **버그 수정**: warmup과 질문 처리가 서로 다른 캐시 키로 생성기를 만들어, 로컬 모델이 GPU에 두 번 올라가 전 문항 시간 초과가 났다. spec을 정규화해 하나만 쓰게 했다(테스트 추가).
+- `configs/generation.yaml`(openai·local 절), `configs/eval.yaml`(gpt-6-luna 공식 단가, Qwen 0), `requirements*.txt`(python-dotenv, openai)
+- 테스트: `tests/test_generate_openai.py`, `tests/test_answer_compare.py`, `tests/test_app.py` 보강
+- 보고서: `reports/1123_gen_model_compare.md`, `reports/1123_C_*.md`·`.metrics.json` (원문 없음)
+
+**실행한 검증과 결과 (실측)**
+- 전체 테스트 85개 중 83개 통과. 실패 2개는 기존 `test_ingest.RealChunks`(PyMuPDF 2.1 차이, 아래 미해결)
+- 검색 저장 `1123_C_retrieval_none`: C + 리라이트, 연습용 50문항, Hit@5 93.3%, P95 280 ms
+- 같은 근거로 생성(`BRAG_REPLAY_RUN`):
+
+| 항목 | gpt-6-luna | Qwen2.5-3B (로컬) |
+| --- | ---: | ---: |
+| Answer Accuracy | 87.0% | 54.0% |
+| Evidence Accuracy | 95.3% | 67.4% |
+| 근거 없음 거부 | 5/5 | 1/5 |
+| P95 지연 | 3,560 ms | 6,427 ms |
+| 총비용 (50문항) | $0.0095 | $0 |
+
+- **Answer/Evidence Accuracy는 Claude 채점 초안**이다. `runs/<실행>/grading_sheet.csv`의 grader 칸에 표시했다. 장충만 확인 전이다.
+
+**미해결 문제**
+- `inkjet_ko:p0458:008`(사양표 ADF 행)이 잉크젯 전 모델 적용(`document_default`)으로 표시돼 있다. 그래서 두 모델 모두 "T530DW에 ADF 있음"으로 오답했다(데이터 담당 확인 필요).
+- gpt-6-luna가 "미지원"이 정답인 질문 2개를 '근거 부족'으로 거부했다(부당 거부). 프롬프트 개선은 미실험.
+- PyMuPDF 2.1에서 조각 4,212개, `test_ingest` 2개 실패(PR #6 리뷰에 버전 고정 제안).
+- 시험용(heldout) 질문으로는 아직 생성 평가를 하지 않았다.
+
+**다음 할 일**
+1. (장충만) 두 채점표의 Claude 초안을 확인·수정한 뒤 `score_run.py`를 다시 실행한다.
+2. (안중섭) 사양표 ADF 행 적용 모델, PyMuPDF 버전 고정
+3. (장충만) 부당 거부를 줄이는 프롬프트 수정 → 연습용으로 비교. 캐싱 또는 리라이트 효과 측정은 이미 리라이트가 있음(검색 담당 기록 참고)
+4. (조영우 복귀 후) 채점 검증, 시험용 1회 채점

@@ -4,6 +4,7 @@ streamlit 이 설치돼 있지 않으면 건너뛴다.
 import os
 import unittest
 from pathlib import Path
+from unittest import mock
 
 # 화면 테스트는 빠르게 BM25 로 돈다 (기본 C 구성은 큰 모델이 필요)
 os.environ.setdefault("BRAG_RETRIEVER", "bm25")
@@ -31,6 +32,28 @@ class StreamlitApp(unittest.TestCase):
         at = self.run_app(1, "DCP-T830DW에 다용도 용지함이 있나요?")
         self.assertIn("정상 답변", " ".join(s.value for s in at.success))
         self.assertEqual(len(at.dataframe), 1)
+        self.assertIn("적용 모델", list(at.dataframe[0].value.columns))
+        self.assertIn("생성 모델", [m.label for m in at.metric])
+
+    def test_generator_picker_explains_locked_models(self):
+        with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": ""}):  # Claude 키 없음 → Claude 모델은 잠김
+            at = AppTest.from_file(APP, default_timeout=60).run()
+        self.assertFalse(at.exception, at.exception)
+        self.assertEqual(len(at.sidebar.multiselect), 1)    # 생성 모델 선택
+        captions = " ".join(c.value for c in at.sidebar.caption)
+        self.assertIn("사용 불가", captions)
+        self.assertIn("Claude", captions)
+
+    def test_two_generators_share_the_same_evidence(self):
+        if not CHUNKS.exists():
+            self.skipTest("조각 없음")
+        at = AppTest.from_file(APP, default_timeout=60).run()
+        at.sidebar.multiselect[0].set_value(["none", "extractive"]).run()
+        at.text_area[0].input("T830 잉크 충전 방법").run()
+        at.button[0].click().run()
+        self.assertFalse(at.exception, at.exception)
+        self.assertEqual(len(at.dataframe), 2)               # 모델별 근거 표 2개
+        self.assertIn("같은 근거", " ".join(c.value for c in at.caption))
 
     def test_real_pipeline_shows_search_result_or_clear_error(self):
         at = self.run_app(0, "T830 잉크 충전 방법")

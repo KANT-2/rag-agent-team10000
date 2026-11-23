@@ -4,3 +4,4 @@
 pymupdf>=1.24      # PDF 읽기 (fetch_sources, ingest)
 pyyaml>=6.0        # configs/*.yaml
 streamlit>=1.64    # 화면 (app/streamlit_app.py). 2026-11-20 1.64.0 에서 동작 확인
+python-dotenv>=1.0 # .env 의 API 키 읽기 (src/brag/answer.py)

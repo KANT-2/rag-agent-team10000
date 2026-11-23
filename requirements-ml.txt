@@ -9,3 +9,4 @@
 # 2026-11-20 조영우 PC(.venv)에서 확인한 버전: torch 2.11.0+cu128, sentence-transformers 6.3.0, anthropic 2.11.0
 sentence-transformers>=3.0
 anthropic>=1.0        # Claude API 공식 SDK (configs/generation.yaml 의 generator: claude)
+openai>=1.0           # OpenAI API 공식 SDK (configs/generation.yaml 의 generator: openai). 2026-11-23 확인 버전은 AI_WORKLOG 참고
