@@ -4,7 +4,7 @@
 발제문 전문은 저작권·공개 범위 때문에 저장소에 옮기지 않고 요약만 둔다.
 상태: ⬜ 미착수 · 🟨 진행 중 · ✅ 완료(증빙 있음) · ❓ 미확인
 
-최종 갱신: 2026-11-23 (Codex, 양성용 요청 — API v2 로컬 구현·검증, 제출 전)
+최종 갱신: 2026-11-23 (Codex, 양성용 요청 — PR #5~#7 병합 및 API v2 통합 중)
 
 ## 1. 사전 확인 항목
 
@@ -25,22 +25,22 @@
 | No | 요구사항 | 배점 영역 | 상태 | 필요한 증빙 |
 | --- | --- | --- | --- | --- |
 | 1 | 공식 PDF 2종 수집, URL·해시·버전·수집 일시 | 데이터 10 | ✅ 2026-11-20 (쪽수 466/633 일치) | `data/manifest/sources_manifest.json` |
-| 2 | 10개 모델 적용 범위 구분, 범위 밖 모델 제외 | 데이터 10 | ✅ (사람 표본 대조 남음) | 청크별 `applicable_models`·`models_source`, 정답 쪽 64/64 포함 |
-| 3 | 파싱·청킹, 표·각주·페이지 경계 점검 | 데이터 10 | 🟨 v0.2 구현, 한계 기록 | `src/brag/ingest.py`, `tests/test_ingest.py`. **안중섭 원문 대조 표본 20개 필요** |
+| 2 | 10개 모델 적용 범위 구분, 범위 밖 모델 제외 | 데이터 10 | ✅ | PR #6: 팩스 18개·USB 8개 청크를 MFC-T930DW로 제한, 다음 소절에서 범위 해제 확인 |
+| 3 | 파싱·청킹, 표·각주·페이지 경계 점검 | 데이터 10 | ✅ 핵심 표본 20건 | [원문 대조표](ingest_sample_check.md), 청커 v0.3·규약 v0.4. PyMuPDF 1.26.7 고정 |
 | 4 | 필수 메타데이터 (document_id, chunk_id, applicable_models, document_type, source_url, title, page/section, version, collected_at) | 데이터 10 | ✅ | `data_contract.md` 2절, 테스트로 필드 존재 확인 |
 | 5 | A. Vector Baseline: 후보 수·순위·점수·chunk_id 기록 | RAG 20 | ✅ | `BRAG_RETRIEVER=vector`, 검색 로그 |
 | 6 | B. BM25 + Vector Hybrid, 결합 방식(RRF 등)·중복 제거·설정 기록 | RAG 20 | ✅ | RRF k=60, `configs/retrieval.yaml` |
 | 7 | C. Hybrid + Re-ranking, 전후 순위·점수 기록 | RAG 20 | ✅ (기본값) | `rank_before` 포함 검색 로그 |
-| 8 | 근거 기반 답변: 제목·URL·페이지/절 인용 | 정확도 45 | 🟨 공식 LLM 1문항 실호출 성공, 전체 DEV 평가 전 | `official_pipeline.py`, 로컬 API 응답의 공식 document_id·PDF 64쪽 확인 |
+| 8 | 근거 기반 답변: 제목·URL·페이지/절 인용 | 정확도 45 | 🟨 내부 50문항 실행, 공개 DEV 전 | gpt-6-luna 내부 초안 Answer 87.0%, Evidence 95.3%; 사람 채점 확인 필요 |
 | 9 | 근거 부족 / 검색 오류 / 생성 오류 구분 표시 | 정확도 45 | ✅ (+시간 초과·처리 오류) | status 필드, 화면 |
 | 10 | 캐싱 또는 쿼리 리라이트 1개 이상 + 효과 측정 | RAG 20 | ✅ 쿼리 리라이트 | 원·변환 질의 로그, 연습용·시험용 전후 Hit@5 (README) |
-| 11 | 생성 모델 2개 이상, 동일 검색 결과·프롬프트로 비교 | 모델비교 5 | 🟨 도구 완료(`BRAG_REPLAY_RUN`), **실행 전** | 정책·예산 확인 후 실행 |
-| 12 | 지표: Answer/Evidence Accuracy, Hit@5, Abstention, 평균·P50·P95 지연, 토큰, 비용, 성공·타임아웃률 | 효율 15 | 🟨 도구 완료, Answer/Evidence는 생성 후 채점 | `score_run.py`, 채점표 |
+| 11 | 생성 모델 2개 이상, 동일 검색 결과·프롬프트로 비교 | 모델비교 5 | ✅ 내부 비교 실행 | gpt-6-luna vs Qwen2.5-3B, 같은 C 검색 근거·프롬프트. `reports/1123_gen_model_compare.md` |
+| 12 | 지표: Answer/Evidence Accuracy, Hit@5, Abstention, 평균·P50·P95 지연, 토큰, 비용, 성공·타임아웃률 | 효율 15 | 🟨 내부 측정 완료, 공개 DEV 전 | gpt-6-luna P95 3.56초·50문항 $0.0095. 정확도는 사람 확인 전 초안 |
 | 13 | 문항당 60초 제한, 네트워크·5xx만 1회 재시도 (시간·비용 포함) | 효율 15 | ✅ | `runner.py`, 테스트 |
-| 14 | Streamlit 또는 웹/API: 질문·모델별 답변·근거·페이지 | 필수 | 🟨 Streamlit + API v2 로컬 동작, 외부 Endpoint 전 | `app/streamlit_app.py`, `app/team_agent_api.py` |
-| 15 | README·고정 버전·의존성·실행 명령, 팀원 재실행 기록 | 협업 5 | 🟨 README 있음, **팀원 재실행 0건**, 버전 고정 전 | 각자 README대로 실행 후 AI_WORKLOG 기록 |
-| 16 | 팀원별 구현·검증·리뷰 기록 (PR 또는 실험 리뷰) | 협업 5 | ⚠ PR #1~#4는 리뷰 없이 병합(조영우 결정) | **팀원별 PR·리뷰가 필요** — 각자 작업은 브랜치+PR, 다른 사람 PR 리뷰 1개 이상 |
-| 17 | 실패 사례(교차 모델 인용, 검색 누락, 부당 거부) 개선 전후 | 모델비교 5 | 🟨 검색 단계 사례 기록(모델 가산점·재정렬·리라이트 전후) | 생성 연결 후 답변 단계 사례 추가 |
+| 14 | Streamlit 또는 웹/API: 질문·모델별 답변·근거·페이지 | 필수 | ✅ 로컬 | Streamlit 모델 비교 + Team Agent API v2. 외부 Endpoint는 제출 준비 항목으로 별도 |
+| 15 | README·고정 버전·의존성·실행 명령, 팀원 재실행 기록 | 협업 5 | 🟨 재실행·문서 갱신 중 | 장충만 재실행 기록, PyMuPDF 1.26.7 고정. 최종 환경 freeze 남음 |
+| 16 | 팀원별 구현·검증·리뷰 기록 (PR 또는 실험 리뷰) | 협업 5 | 🟨 PR #5~#7 리뷰·병합 | 초기 PR #1~#4는 리뷰 없음. 남은 작업도 팀원별 리뷰 유지 |
+| 17 | 실패 사례(교차 모델 인용, 검색 누락, 부당 거부) 개선 전후 | 모델비교 5 | 🟨 생성 실패 분석 완료, 개선 전후 남음 | ADF 교차 모델 오답·부당 거부·Qwen 표 오독 기록. 수정 후 재측정 필요 |
 
 ## 2-1. RAG League API v2 제출 준비
 
@@ -54,7 +54,7 @@
 | 64KB·55초 내부 제한 | ✅ 코드/단위 테스트 | 외부 네트워크를 포함한 P95는 공개 DEV로 추가 측정 필요 |
 | 외부 접근 Endpoint | ⬜ | 서버 담당자 결정·방화벽/터널 검증 필요 |
 | Portal Endpoint 저장·Preflight | ⬜ 승인 대기 | 명시 승인 전 실행 금지 |
-| GitHub `main` 반영·40자리 SHA | ⬜ | 팀 리뷰와 병합 후 확인. PR #6/#7 무단 병합 금지 |
+| GitHub `main` 반영·40자리 SHA | 🟨 API v2 PR 준비 중 | PR #5~#7은 `main` 반영 완료. API v2 리뷰·병합 뒤 최종 SHA 확인 |
 | 공식 제출 | ⬜ 승인 대기 | 명시 승인 전 실행 금지 |
 
 ## 3. 순위에 직결되는 규칙 (꼭 기억할 것)

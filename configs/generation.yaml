@@ -1,12 +1,29 @@
 # 답변 생성 설정. 실험할 때는 환경변수로 바꾼다: BRAG_GENERATOR, BRAG_GEN_MODEL, BRAG_GEN_EFFORT, BRAG_REPLAY_RUN
-generator: none                 # none(근거만) | extractive(모델 없는 기준점) | claude
+# BRAG_GEN_MODEL·BRAG_GEN_EFFORT 는 지금 고른 API 생성기(openai 또는 claude) 설정에 적용된다.
+generator: none                 # none(근거만) | extractive(모델 없는 기준점) | openai | claude
 # 외부 API로 매뉴얼 내용(검색된 근거)을 보내도 되는지. 발제문: "외부 모델로 자료를 전송하기 전에 수업 정책과 이용 조건을 확인".
-# 팀이 확인하기 전에는 false. false 이면 claude 생성기는 호출하지 않고 생성 오류로 기록한다.
-allow_external_api: false
+# 2026-11-23 장충만: 수업에서 OpenAI API 키를 지급받음 → 수업 실습용 외부 전송 허용으로 판단해 true 로 바꿈.
+# false 이면 API 생성기는 호출하지 않고 생성 오류로 기록한다.
+allow_external_api: true
 context_k: 4                    # 생성에 넣을 근거 수 (검색 최종 5개 중 앞에서부터)
-claude:
-  model: claude-opus-5-5        # 비교용 두 번째 모델 예: claude-haiku-5-5 (BRAG_GEN_MODEL 로 바꿈)
-  effort: low                   # 응답 지연(P95)·비용을 줄이려고 low 부터 시작. 정확도가 부족하면 medium 비교
-  max_tokens: 4096
+openai:
+  model: gpt-6-luna             # 지급받은 키로 쓸 수 있는 생성 모델은 이것 하나 (2026-11-23 models.list 실측)
+  effort: low                   # 추론 강도 none|low|medium|high. 응답 지연(P95)·비용을 줄이려고 low 부터
+  max_tokens: 4096              # max_output_tokens (추론 토큰 포함)
   timeout_s: 45                 # 문항 제한 60초 안에서 재시도 여유를 남김
+local:                          # 내 PC GPU에서 실행 (외부 전송 없음, API 비용 0). 처음 실행 때 Hugging Face에서 내려받음
+  model: Qwen/Qwen2.5-3B-Instruct   # 약 6GB(bf16). RTX 5060 8GB 에서 실행 (2026-11-23 장충만 선택)
+  max_new_tokens: 512
+  device: cuda                  # GPU 없으면 cpu (매우 느림)
+  dtype: bfloat16
+claude:
+  model: claude-opus-5-5        # Claude 키는 아직 없음. 비교용 두 번째 모델 예: claude-haiku-5-5
+  effort: low
+  max_tokens: 4096
+  timeout_s: 45
   fallbacks: default            # 거절 시 서버가 다른 모델로 이어서 답함 (지원 모델만, served_model 로 기록)
+# 화면(app/streamlit_app.py)의 "생성 모델 비교"에서 더 고를 수 있는 모델. 각 API 의 model 은 자동으로 포함된다.
+# 화면 전용이라 평가 설정 해시에는 넣지 않는다(answer._load_config 에서 뺌).
+compare_models:
+  claude:
+    - claude-haiku-5-5

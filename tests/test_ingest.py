@@ -79,6 +79,12 @@ class ModelAssignment(unittest.TestCase):
         r = assign_models(sec(None), None, "원본 (ADF 모델만 해당)", INKJET)
         self.assertEqual(r["models_source"], "unresolved")
 
+    def test_table_models_cannot_expand_subsection_scope(self):
+        r = assign_models(sec(None), None, "사양 표", INKJET,
+                          cell_models=["DCP-T830DW", "MFC-T930DW"],
+                          subsection_models=["MFC-T930DW", "MFC-T935DW"])
+        self.assertEqual((r["applicable_models"], r["models_source"]), (["MFC-T930DW"], "table_cell_models"))
+
     def test_unlabeled_plain_is_document_default(self):
         r = assign_models(sec(None), None, "용지를 넣습니다.", INKJET)
         self.assertEqual((r["models_source"], r["applicable_models"]), ("document_default", INKJET))
@@ -132,6 +138,20 @@ class RealChunks(unittest.TestCase):
         row = [c for c in self.on_page("laser_ko", 627) if "단면 인쇄" in c["text"] and c["chunk_type"] == "table_row"][0]
         self.assertTrue(any("무선 LAN" in f for f in row["footnotes"]))
         self.assertFalse(any("ADF 모델만" in f for f in row["footnotes"]))  # 스캐너 표 각주가 섞이지 않음
+
+    def test_fax_and_usb_scope_ends_at_next_subsection(self):
+        for page, restricted, following in (
+            (460, "팩스 사양", "복사 사양"),
+            (461, "USB 플래시 드라이브 사양", "스캐너 사양"),
+        ):
+            with self.subTest(page=page):
+                chunks = self.on_page("inkjet_ko", page)
+                restricted_chunks = [c for c in chunks if c["subsection"] == restricted]
+                self.assertTrue(any(c["chunk_type"] == "table_row" for c in restricted_chunks))
+                self.assertTrue(all(c["applicable_models"] == ["MFC-T930DW"] for c in restricted_chunks))
+                self.assertTrue(all(c["models_source"] == "subsection_scope" for c in restricted_chunks))
+                self.assertTrue(any("DCP-T530DW" in c["applicable_models"] for c in chunks
+                                    if c["subsection"] == following))
 
 
 if __name__ == "__main__":
