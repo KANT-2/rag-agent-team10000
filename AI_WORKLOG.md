@@ -1061,12 +1061,12 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
 - `codex/api-v2`의 기존 작업을 `be2de76`으로 먼저 보존한 뒤, PR #5~#7이 반영된 최신 `origin/main`(`0f92d10`)을 병합했다.
 - 충돌은 `AI_WORKLOG.md`, `requirements.txt` 두 파일에서만 발생했다. 양쪽 작업 기록을 모두 보존하고, PR #7의 내부 생성 비교와 공식 API v2 경로가 함께 설치되도록 해결했다.
 - 현재 상태 문서를 최신화했다: `README.md`, `docs/START_HERE.md`, `docs/TEAM_TASK_GUIDE.md`, `docs/plan_and_roles.md`, `docs/requirements_checklist.md`, `AI_WORKLOG.md` 스냅샷.
-- `requirements.txt`에서 PyMuPDF `1.26.7`, OpenAI SDK `>=2,<3`과 API 서버 의존성을 고정했다. `requirements-ml.txt`의 중복된 OpenAI 하한은 제거했다.
+- `requirements.txt`에서 PyMuPDF `1.26.7`, OpenAI SDK `>=2,<3`과 API 서버 의존성을 고정했다. 현재 FastAPI/Starlette가 권장하는 테스트 클라이언트 `httpx2`를 깨끗한 환경에서 확인했고, `requirements-ml.txt`의 중복된 OpenAI 하한은 제거했다.
 - 공식 API v2 파일: `app/team_agent_api.py`, `configs/official.yaml`, `src/brag/official_pipeline.py`, `src/brag/openai_models.py`, `scripts/build_official_index.py`, `docs/team_agent_api_v2.md`, 관련 테스트.
 
 **검증과 실제 결과**
 
-- Python 3.12 Linux 컨테이너 전체 테스트: **99개 모두 통과**(1.843초).
+- Python 3.12 Linux 컨테이너에서 의존성을 새로 설치한 전체 테스트: **99개 모두 통과**(최종 1.821초).
 - 실제 로컬 HTTP 서버:
   - `GET /health` → `{"status":"ok"}`.
   - MFC-L2805DW 피크 소비 전력 질문 → HTTP 200, 답변 있음, `MAN-LASER-CVL2508`, PDF 622쪽.

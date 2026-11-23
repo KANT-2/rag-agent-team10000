@@ -8,4 +8,4 @@ openai>=2.0,<3     # 공식 생성/임베딩 모델 SDK
 fastapi>=0.115,<1  # RAG League Team Agent API
 uvicorn>=0.34,<1   # Team Agent ASGI 서버
 python-dotenv>=1.0,<2  # 로컬 .env 로드 (키 값은 로그에 출력하지 않음)
-httpx2>=2.16,<3    # FastAPI 계약 테스트 클라이언트
+httpx2>=2.16,<3    # FastAPI/Starlette 권장 계약 테스트 클라이언트
