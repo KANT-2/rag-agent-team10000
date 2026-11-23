@@ -1,3 +1,4 @@
+
 """RAG League Team Agent API v2 서버.
 
 실행:
@@ -21,7 +22,12 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 load_dotenv(ROOT / ".env", override=False)
 
-from brag.official_pipeline import CONFIG, answer, warmup  # noqa: E402
+from brag.official_pipeline import (  # noqa: E402
+    CONFIG,
+    OFFICIAL_DOCUMENT_IDS,
+    answer,
+    warmup,
+)
 from brag.tracing import Trace  # noqa: E402
 
 GENERATION_MODEL = CONFIG["generation"]["model"]
@@ -76,26 +82,81 @@ def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
+def _official_chunk_id(chunk_id: str) -> str:
+    """내부 청크 ID를 공식 평가용 청크 ID로 변환한다.
+
+    예시:
+        laser_ko:p0622:007
+        → MAN-LASER-CVL2508#p622#07
+
+        inkjet_ko:p0413:001
+        → MAN-INKJET-CVT830#p413#01
+
+    PDF 파싱, 청킹, 검색 결과의 원본 ID는 변경하지 않는다.
+    """
+    parts = chunk_id.split(":")
+
+    if len(parts) != 3:
+        raise ValueError(f"잘못된 청크 ID 형식: {chunk_id}")
+
+    document_alias, page, sequence = parts
+
+    if document_alias not in OFFICIAL_DOCUMENT_IDS:
+        raise ValueError(f"알 수 없는 문서 ID: {document_alias}")
+
+    if not page.startswith("p") or not page[1:].isdigit():
+        raise ValueError(f"잘못된 페이지 형식: {page}")
+
+    if not sequence.isdigit():
+        raise ValueError(f"잘못된 청크 순번: {sequence}")
+
+    official_document_id = OFFICIAL_DOCUMENT_IDS[document_alias]
+    pdf_page = int(page[1:])
+    chunk_number = int(sequence)
+
+    return f"{official_document_id}#p{pdf_page}#{chunk_number:02d}"
+
+
 def _build_response(result: dict, trace: Trace) -> InvokeResponse:
     snapshot = trace.snapshot()
     calls = snapshot["calls"]
+
     if any(call["model"] != GENERATION_MODEL for call in calls):
         raise ValueError("공식 생성 모델이 아닌 호출이 기록되었습니다")
+
     if any(not call["measured"] for call in calls):
         raise ValueError("추정 토큰은 공식 응답에 사용할 수 없습니다")
+
     input_tokens = sum(call["input_tokens"] for call in calls)
     output_tokens = sum(call["output_tokens"] for call in calls)
     cache_hit = bool(snapshot["cache_hit"])
+
     if cache_hit and calls:
         raise ValueError("cache_hit=true 인 응답에는 LLM 호출이 없어야 합니다")
+
     if not cache_hit and not calls:
         raise ValueError("cache_hit=false 인 정상 응답에는 실제 LLM usage가 필요합니다")
 
+    # 검색 결과를 Trace에서 가져온다.
     retrieval = snapshot["retrieval"] or {}
-    chunk_ids = [item["chunk_id"] for item in retrieval.get("final_ranking", [])][:20]
+
+    # Hit@5 수정:
+    # 내부 청크 ID를 공식 문서 ID가 포함된 형식으로 변환한다.
+    # 검색 순위와 검색 결과 자체는 변경하지 않는다.
+    chunk_ids = [
+        _official_chunk_id(item["chunk_id"])
+        for item in retrieval.get("final_ranking", [])
+    ][:20]
+
     response = InvokeResponse(
-        answer=result.get("answer") or "제공된 설명서에서 해당 정보를 확인할 수 없습니다.",
-        evidence=[Evidence.model_validate(item) for item in result.get("citations", [])[:5]],
+        answer=(
+            result.get("answer")
+            or "제공된 설명서에서 해당 정보를 확인할 수 없습니다."
+        ),
+        evidence=[
+            Evidence.model_validate(item)
+            for item in result.get("citations", [])[:5]
+        ],
         abstained=result.get("status") == "no_evidence",
         retrieved_chunk_ids=chunk_ids,
         usage=Usage(
@@ -107,24 +168,49 @@ def _build_response(result: dict, trace: Trace) -> InvokeResponse:
             cache_hit=cache_hit,
         ),
     )
-    payload = json.dumps(response.model_dump(), ensure_ascii=False).encode("utf-8")
+
+    payload = json.dumps(
+        response.model_dump(),
+        ensure_ascii=False,
+    ).encode("utf-8")
+
     if len(payload) > MAX_RESPONSE_BYTES:
         raise ValueError("응답이 64KB 제한을 초과했습니다")
+
     return response
 
 
 @app.post("/agent/invoke", response_model=InvokeResponse)
 async def invoke(request: InvokeRequest) -> InvokeResponse:
     trace = Trace()
+
     try:
         result = await asyncio.wait_for(
-            asyncio.to_thread(answer, {"question": request.question, "question_id": request.request_id}, trace),
+            asyncio.to_thread(
+                answer,
+                {
+                    "question": request.question,
+                    "question_id": request.request_id,
+                },
+                trace,
+            ),
             timeout=REQUEST_TIMEOUT_S,
         )
+
         return _build_response(result, trace)
+
     except asyncio.TimeoutError as exc:
-        raise HTTPException(status_code=504, detail="agent request timed out") from exc
+        raise HTTPException(
+            status_code=504,
+            detail="agent request timed out",
+        ) from exc
+
     except HTTPException:
         raise
-    except Exception as exc:  # 비밀·원문·내부 경로를 외부 응답에 노출하지 않는다.
-        raise HTTPException(status_code=500, detail="agent request failed") from exc
+
+    except Exception as exc:
+        # 비밀·원문·내부 경로를 외부 응답에 노출하지 않는다.
+        raise HTTPException(
+            status_code=500,
+            detail="agent request failed",
+        ) from exc

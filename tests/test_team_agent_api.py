@@ -1,4 +1,4 @@
-"""RAG League API v2 계약 테스트. 실제 모델 API를 호출하지 않는다."""
+﻿"""RAG League API v2 계약 테스트. 실제 모델 API를 호출하지 않는다."""
 import os
 import sys
 import unittest
@@ -58,7 +58,7 @@ class TeamAgentContract(unittest.TestCase):
         body = response.json()
         self.assertEqual(body["evidence"][0]["document_id"], "MAN-LASER-CVL2508")
         self.assertFalse(body["abstained"])
-        self.assertEqual(body["retrieved_chunk_ids"][0], "laser_ko:p0622:001")
+        self.assertEqual(body["retrieved_chunk_ids"][0], "MAN-LASER-CVL2508#p622#01")
         self.assertEqual(body["usage"], {
             "model": "gpt-6-luna",
             "input_tokens": 1234,
