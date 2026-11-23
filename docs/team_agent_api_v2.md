@@ -17,6 +17,12 @@
 - 설정 비교용 환경 변수 `BRAG_OFFICIAL_RETRIEVAL`(JSON)은 `retrieval` 값만 덮어쓴다. **운영 서버에서는 비워 둔다**
   (`warmup()` 결과에 `retrieval_override`가 보이면 덮어쓴 상태다).
 - 토큰: Responses API가 반환한 실제 생성 usage를 합산한다. 임의 추정하지 않는다.
+- 시간 제한(제안 브랜치 `proposal/1123-robustness-citation`): 요청 마감 = 시작 + 55초 - 3초. 생성 호출은 25초,
+  질문 임베딩은 10초까지만 기다린다. 네트워크·5xx 오류는 마감까지 10초 이상 남았을 때만 1회 다시 시도하고(사용량 합산),
+  질문 임베딩이 실패하면 그 질문은 BM25 신호만으로 검색한다. 마감이 지나면 새 유료 호출을 시작하지 않고 504로 답한다.
+- 선택: `BRAG_REQUIRE_OFFICIAL_INDEX=1`이면 저장된 공식 벡터 색인이 없을 때 서버 시작을 멈춘다(기본은 시작할 때 새로 만든다).
+- 응답 정리(같은 제안 브랜치, `src/brag/response_guard.py`): 거부(`abstained=true`) 응답에는 근거를 붙이지 않고,
+  인용 없는 답에는 답변 글을 가장 잘 뒷받침하는 근거를 붙인다. 응답 모델명이 날짜 붙은 스냅샷 이름이어도 공식 모델로 인정한다.
 - `cache_hit`: 현재 캐시 미구현이므로 항상 `false`다.
 - Evidence 문서 ID: `MAN-INKJET-CVT830`, `MAN-LASER-CVL2508`.
 
