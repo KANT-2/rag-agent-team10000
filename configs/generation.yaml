@@ -6,6 +6,11 @@ generator: none                 # none(근거만) | extractive(모델 없는 기
 # false 이면 API 생성기는 호출하지 않고 생성 오류로 기록한다.
 allow_external_api: true
 context_k: 4                    # 생성에 넣을 근거 수 (검색 최종 5개 중 앞에서부터)
+prompt_version: p1              # 시스템 프롬프트 버전 (src/brag/generate.py PROMPTS). 실험할 때는 BRAG_PROMPT_VERSION
+                                # p2: 미지원 판단도 '답'(answered)이라고 명시. 연습용 luna 87.0→88.0%, 부당 거부 2→1 (오차 범위, 기본값 유지)
+cache:                          # 답변 캐시 (src/brag/cache.py). A/B/C·모델 비교 실험에서는 꺼 둔다
+  enabled: false                # 켜기: true 또는 환경변수 BRAG_CACHE=1
+  path: .cache/answer_cache.jsonl   # Git 제외 폴더 (답변·근거 포함)
 openai:
   model: gpt-6-luna             # 지급받은 키로 쓸 수 있는 생성 모델은 이것 하나 (2026-11-23 models.list 실측)
   effort: low                   # 추론 강도 none|low|medium|high. 응답 지연(P95)·비용을 줄이려고 low 부터

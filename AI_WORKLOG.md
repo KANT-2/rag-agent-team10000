@@ -1013,3 +1013,25 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
 2. (안중섭) 사양표 ADF 행 적용 모델, PyMuPDF 버전 고정
 3. (장충만) 부당 거부를 줄이는 프롬프트 수정 → 연습용으로 비교. 캐싱 또는 리라이트 효과 측정은 이미 리라이트가 있음(검색 담당 기록 참고)
 4. (조영우 복귀 후) 채점 검증, 시험용 1회 채점
+
+### 2026-11-23 (저녁) — 장충만 + Claude · 프롬프트 p2, 답변 캐시 (PR #7 추가 커밋)
+
+**작업 내용과 변경 파일**
+- 프롬프트 버전 선택: `src/brag/generate.py`의 `PROMPTS`(p1, p2)와 `system_prompt()`, `configs/generation.yaml`의 `prompt_version`(기본 p1), `BRAG_PROMPT_VERSION`
+  - p1의 설정 해시는 예전 실행과 같다(실측: 저장된 run_meta의 pipeline_config와 일치).
+- 답변 캐시: `src/brag/cache.py`(새 파일), `answer.answer()`가 캐시를 거쳐 `_answer()`를 부른다.
+  - `configs/generation.yaml`의 `cache.enabled: false`(기본 꺼짐), `BRAG_CACHE=1`, `BRAG_CACHE_PATH`
+  - 끈 상태에서는 설정 해시가 바뀌지 않는다.
+- 테스트 3개 추가(프롬프트 버전, 캐시 적중·키, 기본 꺼짐)
+- `reports/1123_gen_model_compare.md`에 추가 실험 2개를 기록했다. 실행 보고서 4개(`reports/1123_C_gen_gpt-6-luna_p2`, `1123_C_luna_cache_cold`, `1123_C_luna_cache_warm`)를 추가했다.
+
+**검증 (실측)**
+- 전체 테스트 94개 중 92개 통과(실패 2개는 기존 `test_ingest`)
+- p2(gpt-6-luna, 같은 근거): Answer 87.0→88.0%, Evidence 95.3→96.6%, 부당 거부 2→1. 채점은 Claude 초안이다. 1문항 차이라 기본값은 p1을 유지한다.
+- 캐시(C + luna 전체, 50문항 두 번): P95 3,153 ms → 0.4 ms, 토큰 77,046 → 0, Hit@5 동일
+- 남은 부당 거부 `model_diff-004`는 검색 상위 5개에 LAN 사양 쪽(p627)이 없는 검색 문제다(양성용 참고).
+
+**다음 할 일**
+- (장충만) 채점표 3개의 Claude 초안 확인: luna p1, luna p2, Qwen
+- (팀) 기본 생성기를 `openai`(gpt-6-luna)로 바꿀지 결정. 지금 `generator: none`이라 화면 기본값은 근거만 표시한다.
+

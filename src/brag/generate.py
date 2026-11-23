@@ -33,6 +33,27 @@ SYSTEM_PROMPT = """당신은 Brother 프린터·복합기 기술지원 상담원
    각주에 적힌 조건(측정 기준, 예외)이 답에 영향을 주면 함께 적습니다.
 5. used_evidence 에는 답변에 실제로 쓴 근거 번호만 넣습니다."""
 
+# p2 (2026-11-23, 장충만): p1 의 부당 거부 대응. 연습용에서 gpt-6-luna 가 "미지원"이 정답인 질문 2개를
+# '근거 부족'으로 거부했다(model_diff-003·004). 미지원 판단도 '답'이라는 점과 그때의 status 를 명시한다.
+SYSTEM_PROMPT_P2 = SYSTEM_PROMPT.replace(
+    """3. 근거로 질문에 답할 수 없을 때만 status 를 "no_evidence" 로 하고, 매뉴얼에서 확인할 수 없다고 짧게 안내합니다.
+   근거가 질문의 일부에라도 답하면 status 는 "answered" 입니다. 답이 있는 질문을 거부하지 마세요.""",
+    """3. status 는 다음 기준으로 정합니다.
+   - "answered": 근거가 질문의 일부에라도 답할 때. 답이 있는 질문을 거부하지 마세요.
+   - 근거가 질문한 기능·사양을 다루는데 그 근거의 적용 모델에 질문 모델이 빠져 있다면, 그것은 근거 부족이 아니라
+     "해당 모델은 지원하지 않는다(해당 없음)"는 답입니다. 이때 status 는 "answered" 이고, 질문 모델이 빠진 그 근거를 인용합니다.
+   - "no_evidence": 근거가 질문한 기능·사양 자체를 다루지 않아 답할 수 없을 때만. 매뉴얼에서 확인할 수 없다고 짧게 안내합니다.""")
+assert SYSTEM_PROMPT_P2 != SYSTEM_PROMPT  # 치환 실패 방지
+PROMPTS = {"p1": SYSTEM_PROMPT, "p2": SYSTEM_PROMPT_P2}
+
+
+def system_prompt(version: str | None = None) -> str:
+    """프롬프트 버전별 시스템 프롬프트. 실험 기록(run_meta)의 prompt_version 과 같은 값을 쓴다."""
+    v = version or PROMPT_VERSION
+    if v not in PROMPTS:
+        raise ValueError(f"prompt_version 은 {sorted(PROMPTS)} 중 하나여야 합니다: {v}")
+    return PROMPTS[v]
+
 ANSWER_SCHEMA = {
     "type": "object",
     "properties": {
@@ -116,13 +137,14 @@ class ClaudeGenerator:
         self.fallbacks = fallbacks if model in FALLBACK_MODELS else None
         self.client = client or anthropic.Anthropic(timeout=timeout_s, max_retries=0)
         self.name = model
+        self.prompt_version = PROMPT_VERSION  # answer.py 가 설정(configs/generation.yaml)의 값으로 바꾼다
 
     def generate(self, question: str, contexts: list[dict], detected_models: list[str], trace: Trace) -> dict:
         a = self.anthropic
         kwargs = dict(
             model=self.model,
             max_tokens=self.max_tokens,
-            system=SYSTEM_PROMPT,
+            system=system_prompt(self.prompt_version),
             messages=[{"role": "user", "content": build_prompt(question, contexts, detected_models)}],
             output_config={"effort": self.effort, "format": {"type": "json_schema", "schema": ANSWER_SCHEMA}},
         )
@@ -178,6 +200,7 @@ class LocalHFGenerator:
     def __init__(self, model: str, max_new_tokens: int = 512, device: str | None = "cuda", dtype: str = "bfloat16"):
         self.model_id, self.max_new_tokens, self.device, self.dtype = model, max_new_tokens, device, dtype
         self.name = model
+        self.prompt_version = PROMPT_VERSION  # answer.py 가 설정(configs/generation.yaml)의 값으로 바꾼다
         self._tok = self._model = None
 
     def load(self):
@@ -193,7 +216,7 @@ class LocalHFGenerator:
         import torch
         try:
             self.load()
-            messages = [{"role": "system", "content": SYSTEM_PROMPT + LOCAL_JSON_RULE},
+            messages = [{"role": "system", "content": system_prompt(self.prompt_version) + LOCAL_JSON_RULE},
                         {"role": "user", "content": build_prompt(question, contexts, detected_models)}]
             ids = self._tok.apply_chat_template(messages, add_generation_prompt=True, return_tensors="pt",
                                                 return_dict=True).to(self._model.device)
@@ -229,12 +252,13 @@ class OpenAIGenerator:
         self.model, self.effort, self.max_output_tokens = model, effort, max_output_tokens
         self.client = client or sdk.OpenAI(timeout=timeout_s, max_retries=0)
         self.name = model
+        self.prompt_version = PROMPT_VERSION  # answer.py 가 설정(configs/generation.yaml)의 값으로 바꾼다
 
     def generate(self, question: str, contexts: list[dict], detected_models: list[str], trace: Trace) -> dict:
         o = self.openai
         kwargs = dict(
             model=self.model,
-            instructions=SYSTEM_PROMPT,
+            instructions=system_prompt(self.prompt_version),
             input=build_prompt(question, contexts, detected_models),
             max_output_tokens=self.max_output_tokens,
             text={"format": {"type": "json_schema", "name": "answer", "schema": ANSWER_SCHEMA, "strict": True}},
