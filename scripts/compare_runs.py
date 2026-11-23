@@ -5,7 +5,10 @@
     python scripts/compare_runs.py runs/1123_C_modelX runs/1123_C_modelY --group public_dev
 
 먼저 각 실행에 score_run.py 를 돌려 metrics.json 을 만들어야 한다.
-공정한 비교를 위해 같은 질문 파일(sha256)인지 확인하고, 다르면 경고한다.
+공정한 비교를 위해 다음을 확인하고, 다르면 경고한다.
+- 같은 질문 파일인지 (sha256)
+- 실제로 실행한 문항이 같은지 (run_meta.json 의 question_ids). 같은 파일이라도 --limit 등으로
+  일부만 돌렸으면 문항이 달라서 점수를 나란히 비교하면 안 된다.
 """
 from __future__ import annotations
 
@@ -21,6 +24,39 @@ def pct(v):
     return "—" if v is None else f"{v * 100:.1f}%"
 
 
+def question_warnings(metas: list[dict]) -> list[str]:
+    """실행 기록(run_meta)들이 같은 질문으로 돌았는지 확인해 경고 문장 목록을 돌려준다. 문제없으면 []."""
+    out = []
+    if len({m.get("questions_sha256") for m in metas}) > 1:
+        out.append("실행마다 질문 파일이 다릅니다 (sha256 불일치). 같은 질문으로 비교해야 공정합니다.")
+    no_ids = [m.get("run_id", "?") for m in metas if not m.get("question_ids")]
+    if no_ids:
+        out.append(f"문항 목록(question_ids)이 기록되지 않은 실행이 있어 문항 대조를 못 했습니다: {', '.join(no_ids)}")
+    with_ids = [m for m in metas if m.get("question_ids")]
+    if len(with_ids) < 2:
+        return out
+    base = with_ids[0]
+    base_ids = list(base["question_ids"])
+    for m in with_ids[1:]:
+        ids = list(m["question_ids"])
+        if ids == base_ids:
+            continue
+        ids_set, base_set = set(ids), set(base_ids)
+        only_base = [q for q in base_ids if q not in ids_set]
+        only_this = [q for q in ids if q not in base_set]
+        if only_base or only_this:
+            msg = (f"{m.get('run_id')} 는 {base.get('run_id')} 와 실행한 문항이 다릅니다 "
+                   f"({len(ids)}개 vs {len(base_ids)}개).")
+            if only_base:
+                msg += f" {base.get('run_id')}에만 있음: {', '.join(only_base[:5])}{' …' if len(only_base) > 5 else ''}."
+            if only_this:
+                msg += f" {m.get('run_id')}에만 있음: {', '.join(only_this[:5])}{' …' if len(only_this) > 5 else ''}."
+            out.append(msg + " 점수를 나란히 비교하면 안 됩니다.")
+        else:
+            out.append(f"{m.get('run_id')} 는 {base.get('run_id')} 와 문항은 같지만 실행 순서가 다릅니다.")
+    return out
+
+
 def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="replace")
@@ -29,7 +65,7 @@ def main() -> int:
     ap.add_argument("--group", default="all", help="all / public_dev / extended (기본 all)")
     args = ap.parse_args()
 
-    rows, qhashes = [], set()
+    rows, metas = [], []
     for d in args.run_dirs:
         d = d if d.is_absolute() else ROOT / d
         meta = json.loads((d / "run_meta.json").read_text(encoding="utf-8"))
@@ -42,7 +78,7 @@ def main() -> int:
         if s is None:
             print(f"{d.name}: 그룹 '{args.group}' 없음 (있는 그룹: {list(m['groups'])})")
             return 1
-        qhashes.add(meta.get("questions_sha256"))
+        metas.append(meta)
         k = m["k"]
         rows.append([meta["run_id"], meta["pipeline"], meta["config_hash"], pct(s["answer_accuracy"]),
                      pct(s["evidence_accuracy"]), pct(s[f"hit_at_{k}"]), str(s["latency"]["p95_ms"]),
@@ -54,8 +90,8 @@ def main() -> int:
     print("| " + " | ".join("---" for _ in head) + " |")
     for r in rows:
         print("| " + " | ".join(r) + " |")
-    if len(qhashes) > 1:
-        print("\n경고: 실행마다 질문 파일이 다릅니다 (sha256 불일치). 같은 질문으로 비교해야 공정합니다.")
+    for w in question_warnings(metas):
+        print(f"\n경고: {w}")
     print("\n'—' = 값 없음 또는 사람 채점 대기")
     return 0
 
