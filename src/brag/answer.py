@@ -37,6 +37,21 @@ from .retrieval import (BM25Retriever, Reranker, VectorRetriever, boost_by_model
 from .tracing import GenerationError, RetrievalError, Trace
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def _load_dotenv() -> bool:
+    """저장소 루트의 .env(API 키 등, 커밋 금지)를 환경변수로 읽는다. 이미 설정된 환경변수가 우선한다."""
+    path = ROOT / ".env"
+    if not path.exists():
+        return False
+    try:
+        from dotenv import load_dotenv
+    except ImportError:  # python-dotenv 미설치: 키는 환경변수로 직접 넣어야 한다
+        return False
+    return load_dotenv(path, override=False, encoding="utf-8")
+
+
+_load_dotenv()  # CONFIG 보다 먼저: .env 에 BRAG_* 실험 변수를 적어도 반영되게
 RETRIEVERS = {"bm25", "vector", "hybrid", "hybrid_rerank"}
 MISSING_MODELS_HELP = ("검색 모델(PyTorch·sentence-transformers)이 설치돼 있지 않습니다. README '검색 모델 설치'를 따르거나, "
                        "잠시 확인만 할 때는 환경변수 BRAG_RETRIEVER=bm25 로 실행하세요")
