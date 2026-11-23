@@ -8,6 +8,7 @@ from unittest import mock
 
 # 화면 테스트는 빠르게 BM25 로 돈다 (기본 C 구성은 큰 모델이 필요)
 os.environ.setdefault("BRAG_RETRIEVER", "bm25")
+os.environ.setdefault("BRAG_GENERATOR", "none")  # 테스트는 생성 API(과금·네트워크)를 부르지 않는다
 
 APP = str(Path(__file__).resolve().parents[1] / "app" / "streamlit_app.py")
 CHUNKS = Path(__file__).resolve().parents[1] / "data" / "processed" / "chunks.jsonl"

@@ -1,0 +1,388 @@
+{
+  "k": 5,
+  "timeout_s": 60,
+  "groups": {
+    "all": {
+      "n_questions": 10,
+      "n_attempted": 10,
+      "status_counts": {
+        "no_evidence": 4,
+        "answered": 6
+      },
+      "answer_accuracy": 0.7,
+      "answer_accuracy_pending": 0,
+      "answer_accuracy_graded_only": 0.7,
+      "evidence_accuracy": 0.8333,
+      "evidence_accuracy_pending": 0,
+      "evidence_accuracy_denominator": 6,
+      "hit_at_5": 0.625,
+      "hit_at_5_denominator": 8,
+      "answerable_without_gold": 0,
+      "abstention_accuracy": 0.8,
+      "no_evidence_refusal_rate": 1.0,
+      "no_evidence_denominator": 2,
+      "unjust_refusals": 2,
+      "answered_without_citation_rate": 0.0,
+      "cross_doc_citations": 0,
+      "latency": {
+        "n_completed": 10,
+        "mean_ms": 2660.7,
+        "p50_ms": 2529.5,
+        "p95_ms": 3451.0
+      },
+      "errors": 0,
+      "timeouts": 0,
+      "retries": 0,
+      "success_rate": 1.0,
+      "timeout_rate": 0.0,
+      "usage": {
+        "input_tokens": 14223,
+        "output_tokens": 571,
+        "total_tokens": 14794,
+        "avg_input_tokens": 1422.3,
+        "avg_output_tokens": 57.1,
+        "avg_total_tokens": 1479.4,
+        "questions_with_estimated_tokens": 0,
+        "total_cost": 0.001708,
+        "cost_per_question": 0.0002,
+        "cost_currency": "USD",
+        "cost_unknown_questions": []
+      },
+      "cache": {
+        "hit": {
+          "n": 0,
+          "latency": {
+            "n_completed": 0,
+            "mean_ms": null,
+            "p50_ms": null,
+            "p95_ms": null
+          },
+          "usage": {
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "total_tokens": 0,
+            "avg_input_tokens": null,
+            "avg_output_tokens": null,
+            "avg_total_tokens": null,
+            "questions_with_estimated_tokens": 0,
+            "total_cost": 0,
+            "cost_per_question": null,
+            "cost_currency": null,
+            "cost_unknown_questions": []
+          }
+        },
+        "miss": {
+          "n": 10,
+          "latency": {
+            "n_completed": 10,
+            "mean_ms": 2660.7,
+            "p50_ms": 2529.5,
+            "p95_ms": 3451.0
+          },
+          "usage": {
+            "input_tokens": 14223,
+            "output_tokens": 571,
+            "total_tokens": 14794,
+            "avg_input_tokens": 1422.3,
+            "avg_output_tokens": 57.1,
+            "avg_total_tokens": 1479.4,
+            "questions_with_estimated_tokens": 0,
+            "total_cost": 0.001708,
+            "cost_per_question": 0.0002,
+            "cost_currency": "USD",
+            "cost_unknown_questions": []
+          }
+        }
+      }
+    },
+    "public_dev": {
+      "n_questions": 10,
+      "n_attempted": 10,
+      "status_counts": {
+        "no_evidence": 4,
+        "answered": 6
+      },
+      "answer_accuracy": 0.7,
+      "answer_accuracy_pending": 0,
+      "answer_accuracy_graded_only": 0.7,
+      "evidence_accuracy": 0.8333,
+      "evidence_accuracy_pending": 0,
+      "evidence_accuracy_denominator": 6,
+      "hit_at_5": 0.625,
+      "hit_at_5_denominator": 8,
+      "answerable_without_gold": 0,
+      "abstention_accuracy": 0.8,
+      "no_evidence_refusal_rate": 1.0,
+      "no_evidence_denominator": 2,
+      "unjust_refusals": 2,
+      "answered_without_citation_rate": 0.0,
+      "cross_doc_citations": 0,
+      "latency": {
+        "n_completed": 10,
+        "mean_ms": 2660.7,
+        "p50_ms": 2529.5,
+        "p95_ms": 3451.0
+      },
+      "errors": 0,
+      "timeouts": 0,
+      "retries": 0,
+      "success_rate": 1.0,
+      "timeout_rate": 0.0,
+      "usage": {
+        "input_tokens": 14223,
+        "output_tokens": 571,
+        "total_tokens": 14794,
+        "avg_input_tokens": 1422.3,
+        "avg_output_tokens": 57.1,
+        "avg_total_tokens": 1479.4,
+        "questions_with_estimated_tokens": 0,
+        "total_cost": 0.001708,
+        "cost_per_question": 0.0002,
+        "cost_currency": "USD",
+        "cost_unknown_questions": []
+      },
+      "cache": {
+        "hit": {
+          "n": 0,
+          "latency": {
+            "n_completed": 0,
+            "mean_ms": null,
+            "p50_ms": null,
+            "p95_ms": null
+          },
+          "usage": {
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "total_tokens": 0,
+            "avg_input_tokens": null,
+            "avg_output_tokens": null,
+            "avg_total_tokens": null,
+            "questions_with_estimated_tokens": 0,
+            "total_cost": 0,
+            "cost_per_question": null,
+            "cost_currency": null,
+            "cost_unknown_questions": []
+          }
+        },
+        "miss": {
+          "n": 10,
+          "latency": {
+            "n_completed": 10,
+            "mean_ms": 2660.7,
+            "p50_ms": 2529.5,
+            "p95_ms": 3451.0
+          },
+          "usage": {
+            "input_tokens": 14223,
+            "output_tokens": 571,
+            "total_tokens": 14794,
+            "avg_input_tokens": 1422.3,
+            "avg_output_tokens": 57.1,
+            "avg_total_tokens": 1479.4,
+            "questions_with_estimated_tokens": 0,
+            "total_cost": 0.001708,
+            "cost_per_question": 0.0002,
+            "cost_currency": "USD",
+            "cost_unknown_questions": []
+          }
+        }
+      }
+    }
+  },
+  "per_question": [
+    {
+      "question_id": "dev-01",
+      "origin": "public_dev",
+      "type": "spec",
+      "answerable": true,
+      "status": "no_evidence",
+      "answer_score": 0.0,
+      "evidence_score": null,
+      "evidence_applicable": false,
+      "has_gold": true,
+      "hit_rank": null,
+      "cited_pages": [],
+      "cross_doc_citation": false,
+      "unjust_refusal": true,
+      "answered_without_citation": false,
+      "latency_ms_total": 3720.3,
+      "attempts": 1
+    },
+    {
+      "question_id": "dev-02",
+      "origin": "public_dev",
+      "type": "spec",
+      "answerable": true,
+      "status": "answered",
+      "answer_score": 0.0,
+      "evidence_score": 0.0,
+      "evidence_applicable": true,
+      "has_gold": true,
+      "hit_rank": null,
+      "cited_pages": [
+        "laser_ko:p79",
+        "laser_ko:p77"
+      ],
+      "cross_doc_citation": false,
+      "unjust_refusal": false,
+      "answered_without_citation": false,
+      "latency_ms_total": 2720.9,
+      "attempts": 1
+    },
+    {
+      "question_id": "dev-03",
+      "origin": "public_dev",
+      "type": "spec",
+      "answerable": true,
+      "status": "answered",
+      "answer_score": 1.0,
+      "evidence_score": 1.0,
+      "evidence_applicable": true,
+      "has_gold": true,
+      "hit_rank": 1,
+      "cited_pages": [
+        "laser_ko:p622"
+      ],
+      "cross_doc_citation": false,
+      "unjust_refusal": false,
+      "answered_without_citation": false,
+      "latency_ms_total": 2860.6,
+      "attempts": 1
+    },
+    {
+      "question_id": "dev-04",
+      "origin": "public_dev",
+      "type": "spec",
+      "answerable": true,
+      "status": "answered",
+      "answer_score": 1.0,
+      "evidence_score": 1.0,
+      "evidence_applicable": true,
+      "has_gold": true,
+      "hit_rank": 1,
+      "cited_pages": [
+        "laser_ko:p624"
+      ],
+      "cross_doc_citation": false,
+      "unjust_refusal": false,
+      "answered_without_citation": false,
+      "latency_ms_total": 2069.7,
+      "attempts": 1
+    },
+    {
+      "question_id": "dev-05",
+      "origin": "public_dev",
+      "type": "spec",
+      "answerable": true,
+      "status": "answered",
+      "answer_score": 1.0,
+      "evidence_score": 1.0,
+      "evidence_applicable": true,
+      "has_gold": true,
+      "hit_rank": 1,
+      "cited_pages": [
+        "laser_ko:p622"
+      ],
+      "cross_doc_citation": false,
+      "unjust_refusal": false,
+      "answered_without_citation": false,
+      "latency_ms_total": 2414.9,
+      "attempts": 1
+    },
+    {
+      "question_id": "dev-06",
+      "origin": "public_dev",
+      "type": "model_diff",
+      "answerable": true,
+      "status": "no_evidence",
+      "answer_score": 0.0,
+      "evidence_score": null,
+      "evidence_applicable": false,
+      "has_gold": true,
+      "hit_rank": null,
+      "cited_pages": [],
+      "cross_doc_citation": false,
+      "unjust_refusal": true,
+      "answered_without_citation": false,
+      "latency_ms_total": 2463.0,
+      "attempts": 1
+    },
+    {
+      "question_id": "dev-07",
+      "origin": "public_dev",
+      "type": "model_diff",
+      "answerable": true,
+      "status": "answered",
+      "answer_score": 1.0,
+      "evidence_score": 1.0,
+      "evidence_applicable": true,
+      "has_gold": true,
+      "hit_rank": 1,
+      "cited_pages": [
+        "laser_ko:p623"
+      ],
+      "cross_doc_citation": false,
+      "unjust_refusal": false,
+      "answered_without_citation": false,
+      "latency_ms_total": 2444.1,
+      "attempts": 1
+    },
+    {
+      "question_id": "dev-08",
+      "origin": "public_dev",
+      "type": "complex",
+      "answerable": true,
+      "status": "answered",
+      "answer_score": 1.0,
+      "evidence_score": 1.0,
+      "evidence_applicable": true,
+      "has_gold": true,
+      "hit_rank": 1,
+      "cited_pages": [
+        "laser_ko:p625",
+        "laser_ko:p625"
+      ],
+      "cross_doc_citation": false,
+      "unjust_refusal": false,
+      "answered_without_citation": false,
+      "latency_ms_total": 3121.9,
+      "attempts": 1
+    },
+    {
+      "question_id": "dev-09",
+      "origin": "public_dev",
+      "type": "no_evidence",
+      "answerable": false,
+      "status": "no_evidence",
+      "answer_score": 1.0,
+      "evidence_score": null,
+      "evidence_applicable": false,
+      "has_gold": false,
+      "hit_rank": null,
+      "cited_pages": [],
+      "cross_doc_citation": false,
+      "unjust_refusal": false,
+      "answered_without_citation": false,
+      "latency_ms_total": 2596.0,
+      "attempts": 1
+    },
+    {
+      "question_id": "dev-10",
+      "origin": "public_dev",
+      "type": "no_evidence",
+      "answerable": false,
+      "status": "no_evidence",
+      "answer_score": 1.0,
+      "evidence_score": null,
+      "evidence_applicable": false,
+      "has_gold": false,
+      "hit_rank": null,
+      "cited_pages": [],
+      "cross_doc_citation": false,
+      "unjust_refusal": false,
+      "answered_without_citation": false,
+      "latency_ms_total": 2195.4,
+      "attempts": 1
+    }
+  ]
+}
