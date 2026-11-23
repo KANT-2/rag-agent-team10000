@@ -21,6 +21,7 @@ import json
 import math
 from collections import Counter, defaultdict
 from pathlib import Path
+from typing import Callable
 
 from .textproc import tokenize
 
@@ -41,8 +42,12 @@ class BM25Retriever:
     idf(t) = ln(1 + (N − df + 0.5) / (df + 0.5))   (음수가 나오지 않는 Lucene 방식)
     """
 
-    def __init__(self, chunks: list[dict], k1: float = 1.2, b: float = 0.75):
+    def __init__(self, chunks: list[dict], k1: float = 1.2, b: float = 0.75,
+                 query_tokenizer: Callable[[str], list[str]] | None = None):
+        """query_tokenizer 를 주지 않으면 질문도 조각과 같은 textproc.tokenize 로 자른다(기존과 같음).
+        주면 질문 쪽만 그 함수로 자른다(2026-11-23, 공식 경로의 textproc.query_tokens)."""
         self.chunks, self.k1, self.b = chunks, k1, b
+        self.query_tokenizer = query_tokenizer or tokenize
         self.postings: dict[str, list[tuple[int, int]]] = defaultdict(list)
         self.doc_len = []
         for i, c in enumerate(chunks):
@@ -59,7 +64,7 @@ class BM25Retriever:
         """상위 k개. doc_ids 를 주면 그 PDF 안에서만 찾는다. models 는 여기서 쓰지 않는다(가산점은 boost_by_models)."""
         allowed = set(doc_ids or [])
         scores: dict[int, float] = defaultdict(float)
-        for t in set(tokenize(query)):
+        for t in set(self.query_tokenizer(query)):
             idf = self.idf.get(t)
             if idf is None:
                 continue
@@ -205,9 +210,15 @@ class VectorRetriever:
 
     def search(self, query: str, models: list[str] | None = None, k: int = 50,
                doc_ids: list[str] | None = None) -> list[dict]:
+        return self.search_many([query], k=k, doc_ids=doc_ids)[0]
+
+    def search_many(self, queries: list[str], k: int = 50, doc_ids: list[str] | None = None) -> list[list[dict]]:
+        """질의 여러 개를 임베딩 호출 한 번으로 찾는다(공식 경로의 원문·모델명 뺀 질의: API 왕복 2번 → 1번)."""
+        return [self._rank(q, k, doc_ids) for q in self.encode(list(queries))] if queries else []
+
+    def _rank(self, q, k: int, doc_ids: list[str] | None) -> list[dict]:
         import numpy as np
 
-        q = self.encode([query])[0]
         sims = self.matrix @ q
         if doc_ids:
             sims = np.where(np.isin(self.doc_of, doc_ids), sims, -np.inf)

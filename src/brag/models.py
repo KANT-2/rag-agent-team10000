@@ -20,7 +20,15 @@ import yaml
 SOURCES = Path(__file__).resolve().parents[2] / "configs" / "sources.yaml"
 
 # 전체 표기: DCP-T830DW, MFC L2885DW, hl-l2464dw, DCPT830DW, MFC-L2880DWXL
-_FULL = re.compile(r"(?<![A-Za-z0-9])(DCP|MFC|HL)[\s\-_]*([TL])[\s\-_]*(\d{3,4})[\s\-_]*([A-Z]{0,4})(?![A-Za-z0-9])", re.I)
+# 시리즈 문자는 T/L 외(J·B 등, 예: MFC-J4540DW)와 없는 경우(HL-1210W)도 잡는다 → 대상이 아니면 unknown 으로 돌려준다.
+_FULL = re.compile(r"(?<![A-Za-z0-9])(DCP|MFC|HL)[\s\-_]*([A-Z]?)[\s\-_]*(\d{3,4})[\s\-_]*([A-Z]{0,4})(?![A-Za-z0-9])", re.I)
+
+
+def _full_matches(text: str):
+    """전체 표기 후보. 시리즈 문자도 접미사도 없으면('DCP 250매') 모델명으로 보지 않는다."""
+    return [m for m in _FULL.finditer(text or "") if m[2] or m[4]]
+
+
 # 줄인 표기: T830, t830dw, L2805, L2880DWXL  (한글 조사가 바로 붙어도 인식: "T830에서")
 _SHORT = re.compile(r"(?<![A-Za-z0-9\-])([TL])[\s\-]?(\d{3,4})(DW|DWXL)?(?![A-Za-z0-9])", re.I)
 
@@ -53,6 +61,8 @@ def _index() -> dict[str, list[str]]:
 
 def canonical(prefix: str | None, letter: str, digits: str, suffix: str | None) -> list[str]:
     """인식한 조각으로 알려진 모델명을 찾는다. 접미사(DW/DWXL)가 없으면 같은 번호의 모델을 모두 후보로 돌려준다."""
+    if not letter:
+        return []
     cands = _index().get(_key(letter, digits), [])
     if prefix:
         cands = [m for m in cands if m.startswith(prefix.upper() + "-")]
@@ -60,6 +70,10 @@ def canonical(prefix: str | None, letter: str, digits: str, suffix: str | None) 
         exact = [m for m in cands if m.endswith(f"{digits}{suffix.upper()}")]
         if exact:
             return exact
+        # 접미사를 적었는데 정확히 맞는 모델이 없으면(예: DCP-T830DWXL) 다른 모델로 바꾸지 않는다.
+        # 잘린 표기(DCP-T830D → DW)만 허용한다: 적은 접미사로 시작하는 후보가 하나일 때.
+        tail = [m for m in cands if m.split(digits, 1)[-1].startswith(suffix.upper())]
+        return tail if len(tail) == 1 else []
     elif len(cands) > 1:
         # 'L2880' 처럼 접미사가 없고 후보가 여럿이면, 가장 짧은 이름(기본형)을 우선한다
         base = [m for m in cands if m.endswith(f"{digits}DW")]
@@ -80,19 +94,21 @@ def detect_models(text: str) -> dict[str, list[str]]:
     unknown: list[str] = []
     spans: list[tuple[int, int]] = []
 
-    for m in _FULL.finditer(text or ""):
+    for m in _full_matches(text):
         spans.append(m.span())
         names = canonical(m[1], m[2], m[3], m[4] or None)
         if names:
             found.extend(names)
         else:
-            unknown.append(f"{m[1].upper()}-{m[2].upper()}{m[3]}{(m[4] or '').upper()}")
+            unknown.append(f"{m[1].upper()}-{(m[2] or '').upper()}{m[3]}{(m[4] or '').upper()}")
     for m in _SHORT.finditer(text or ""):
         if any(s <= m.start() < e for s, e in spans):
             continue  # 이미 전체 표기로 잡은 부분
         names = canonical(None, m[1], m[2], m[3] or None)
         if names:
             found.extend(names)
+        elif m[3] and _index().get(_key(m[1], m[2])):
+            unknown.append(f"{m[1].upper()}{m[2]}{m[3].upper()}")  # 'T830DWXL': 번호는 있으나 접미사가 다름
         # 줄인 표기에서 못 찾은 것(예: 'T100')은 모델이 아닐 가능성이 커서 unknown 에 넣지 않는다
 
     seen: set[str] = set()
@@ -105,6 +121,8 @@ def detect_models(text: str) -> dict[str, list[str]]:
 
 
 _PARTICLE = re.compile(r"^(에서는|에서도|에서|에는|에도|에|의|은|는|이|가|로|으로|와|과|을|를|도)(?=\s|$|[?!.,])")
+# 조사 바로 뒤에 다음 모델명이 붙은 경우: "HL-L2464DW와MFC-L2805DW"
+_PARTICLE_GLUED = re.compile(r"^(와|과|랑|및|하고)(?=[A-Za-z])")
 
 
 def strip_models(text: str) -> str:
@@ -113,18 +131,22 @@ def strip_models(text: str) -> str:
     "HL-L2464DW에 유선 LAN 있나요?" → "유선 LAN 있나요?"
     모델명은 검색어에서만 빼고, 문서 제한·생성에는 detect_models() 결과를 그대로 쓴다.
     """
-    spans = [m.span() for m in _FULL.finditer(text or "")]
+    spans = [m.span() for m in _full_matches(text)]
     for m in _SHORT.finditer(text or ""):
         if not any(s <= m.start() < e for s, e in spans) and canonical(None, m[1], m[2], m[3] or None):
             spans.append(m.span())
     out, pos = [], 0
     for s, e in sorted(spans):
+        if s < pos:
+            continue
         out.append(text[pos:s])
         rest = text[e:]
-        p = _PARTICLE.match(rest)
+        p = _PARTICLE.match(rest) or _PARTICLE_GLUED.match(rest)
         pos = e + (p.end() if p else 0)
     out.append(text[pos:])
-    return re.sub(r"\s+", " ", "".join(out)).strip()
+    # 모델 사이 구분 기호("T830DW/T835DW", "T530·T730")가 남지 않게 한다
+    cleaned = re.sub(r"(^|\s)[/·,]+(?=\s|$)", " ", "".join(out))
+    return re.sub(r"\s+", " ", cleaned).strip()
 
 
 def document_for(model: str) -> str | None:
