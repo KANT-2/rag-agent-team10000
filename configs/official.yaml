@@ -19,6 +19,28 @@ retrieval:
   context_k: 4
   route_by_document: true
   strip_models: true
+  # 사양 질문에서는 긴 모델 목록보다 표의 행 제목(인쇄 방법, 소비 전력, LAN 등)을
+  # 별도 BM25 신호로 사용한다. 사용법 질문에는 적용하지 않는다.
+  spec_section_markers: ["사양"]
+  spec_label_weight: 2.0
+  spec_intent_terms:
+    - "방식의 프린터"
+    - "프린터 유형"
+    - "인쇄 방법"
+    - "소비 전력"
+    - "중량"
+    - "무게"
+    - "온도 범위"
+    - "허용 온도"
+    - "너비"
+    - "해상도"
+    - "메모리"
+    - "용량"
+    - "인쇄 속도"
+    - "스캔 속도"
+    - "유선 LAN"
+    - "이더넷"
+    - "지원하는 모델"
 server:
   request_timeout_s: 55
   max_response_bytes: 65536
