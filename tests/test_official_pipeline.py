@@ -51,6 +51,8 @@ class OfficialSpecRetrieval(unittest.TestCase):
         pair = {"primary": "original", "alternative": "fallback", "subject": subject}
         contexts = [{"chunk_id": "original"}, {"chunk_id": "fallback"}]
         self.assertEqual(_complete_alternative_citation(contexts, [2], "다용도 용지함이 없습니다.", pair), [2, 1])
+        self.assertEqual(_complete_alternative_citation(contexts, [2], "다용도 용지함이 지원되지 않습니다.", pair), [2, 1])
+        self.assertEqual(_complete_alternative_citation(contexts, [2], "다용도 용지함이 없지는 않습니다.", pair), [2])
         self.assertEqual(_complete_alternative_citation(contexts, [2], "다용도 용지함이 장착됩니다.", pair), [2])
         self.assertEqual(_complete_alternative_citation(contexts[1:], [1], "다용도 용지함이 없습니다.", pair), [1])
 

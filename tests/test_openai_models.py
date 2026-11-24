@@ -95,6 +95,20 @@ class OpenAIModels(unittest.TestCase):
         self.assertEqual(result["used_evidence"], [1])
         self.assertEqual(trace.calls[0]["input_tokens"], 160)
 
+    def test_immediate_action_question_starts_with_the_required_wait(self):
+        response = SimpleNamespace(
+            status="completed", model="gpt-6-luna",
+            output_text=json.dumps({"status": "answered",
+                                    "answer": "네. 약 1분 기다린 뒤 보고서를 다시 인쇄하세요.",
+                                    "used_evidence": [1]}),
+            usage=SimpleNamespace(input_tokens=160, output_tokens=25),
+        )
+        client = SimpleNamespace(responses=SimpleNamespace(create=lambda **kwargs: response))
+        generator = OpenAIResponseGenerator("gpt-6-luna", client=client, sdk=SDK)
+        result = generator.generate("바로 다시 뽑아도 되나요?", [{"text": "1분 기다린 뒤 다시 인쇄"}], [], Trace())
+        self.assertEqual(result["answer"], "약 1분 기다린 뒤 보고서를 다시 인쇄하세요.")
+        self.assertEqual(result["used_evidence"], [1])
+
     def test_prompt_marks_absent_models_only_for_explicit_row_scope(self):
         base = {"text": "명시적으로 지원하는 기종", "applicable_models": ["기종 A", "기종 B"],
                 "models_source": "document_default"}

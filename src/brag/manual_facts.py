@@ -13,6 +13,13 @@ from .support_scope import explicit_feature_scope
 VALUE_QUESTION = r"(?:얼마(?:예요|인가요|입니까|야)?|몇\s*(?:kg|mb|gb)(?:인가요|입니까|예요|야)?|(?:알려\s*주(?:세요|실래요)|궁금(?:해요|합니다))|(?:무엇|뭐)(?:인가요|입니까|예요|야)?)"
 YES_NO = r"(?:하나요|합니까|해요|하나|해|됩니까|되나요|되나|되요|돼요|있나요|있습니까|있어요|있나)"
 LAN_NAME = r"(?:유선\s*lan(?:\s*\(이더넷\))?|이더넷(?:\s*\(유선\s*lan\))?|랜선(?:\s*\(유선\s*lan\))?)"
+FAX_RECEIVE = re.compile(
+    r"팩스(?:를)?\s*(?:(?:받을|수신할)\s*수\s*" + YES_NO
+    + r"|수신(?:이)?\s*가능(?:한가요|합니까|해요))"
+    r"(?:[?？]\s*(?:제품의\s*)?수신\s*모드(?:는|를)?\s*(?:어디서|어디에서)\s*"
+    r"(?:설정|변경|바꾸)(?:하나요|합니까|해요|나요|세요))?"
+)
+NO_DCP_FAX = re.compile(r"DCP\s*모델(?:은|에는)\s*팩스\s*기능(?:을|이)\s*지원(?:하지|되지)\s*않")
 PATTERNS = (
     ("printer_type", re.compile(r"(?:어떤\s*방식의\s*프린터(?:인가요|입니까|예요|야)|프린터\s*(?:유형|종류)(?:은|는|이|가)?\s*" + VALUE_QUESTION + ")")),
     ("print_method", re.compile(r"인쇄\s*(?:방식|방법|기술)(?:은|는|이|가|을|를)?\s*" + VALUE_QUESTION)),
@@ -104,10 +111,24 @@ def _fact(field: str, model: str, question: str, chunk: dict) -> ManualFact | No
 def find_manual_fact(question: str, model: str, chunks: Iterable[dict]) -> ManualFact | None:
     """질문 전체가 단일 항목에 해당하고 같은 문서의 지원되는 표 값이 일치할 때만 답변한다."""
     text = strip_models(question).casefold().rstrip(" ?？.。!")
+    document = document_for(model)
+    if model.startswith("DCP-") and FAX_RECEIVE.fullmatch(text):
+        rows = [chunk for chunk in chunks if chunk.get("document_id") == document]
+        scopes = [(chunk, explicit_feature_scope(chunk)) for chunk in rows
+                  if chunk.get("section_title") == "팩스 수신"]
+        if (len(scopes) == 1 and scopes[0][1] and model not in scopes[0][1]
+                and any(NO_DCP_FAX.search(chunk["text"]) for chunk in rows)):
+            chunk, scope = scopes[0]
+            context = {**chunk, "text": f"{chunk['text']}\n원문 관련 모델: {', '.join(sorted(scope))}"}
+            answer = f"{model} 모델은 팩스 수신을 지원하지 않습니다."
+            if "수신 모드" in text:
+                answer += " 따라서 팩스 수신 모드도 설정할 수 없습니다."
+            return ManualFact(context, "미지원", answer)
+        return None
+
     field = next((name for name, pattern in PATTERNS if pattern.fullmatch(text)), None)
     if field is None:
         return None
-    document = document_for(model)
     matches: dict[str, ManualFact] = {}
     for chunk in chunks:
         if chunk.get("document_id") != document:

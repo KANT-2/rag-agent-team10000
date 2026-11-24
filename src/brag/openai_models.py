@@ -19,12 +19,15 @@ TRAILING_REFERENCE = re.compile(
     r"[ \t]*(?:\[근거\s+\d+(?:\s*[,·]\s*\d+)*\]|\(근거\s+\d+(?:\s*[,·]\s*\d+)*\)|【\d+】)"
     r"(?=[ \t]*(?:[.,!?。]|$))", re.MULTILINE,
 )
+IMMEDIATE_REQUEST = re.compile(r"(?:바로|즉시|곧바로)[^?？\n]{0,40}(?:[아어해]도\s*되|할\s*수\s*있)")
+WAIT_BEFORE_ACTION = re.compile(r"\d+\s*(?:초|분|시간)(?:\s*정도)?\s*(?:기다린|대기한)\s*(?:뒤|후|다음)")
+LEADING_YES = re.compile(r"^(?:네|예)[.,]\s*")
 
 OFFICIAL_SYSTEM_PROMPT = """당신은 Brother 프린터·복합기 기술지원 상담원입니다.
 1. [근거]에 있는 사실만 한국어로 답합니다. 표의 공통 행은 기본 적용 모델에 해당합니다. 행 앞의 [적용 모델]이나 셀의 괄호 속 모델 제한은 그 행에만 적용합니다.
 2. 기능에 명시된 적용 목록을 우선합니다. 질문 기종이 그 목록에 없으면 '미지원'이라고 답합니다. 조건이 붙은 설정 메뉴나 운영 체제 요구 사항만으로 기기의 기능 지원을 판단하지 않습니다. 없는 기능의 메뉴를 요청하면 해당 메뉴를 사용할 수 없다고 설명합니다.
 3. 요청한 항목을 하나라도 실제로 답했거나 미지원이 확인되면 "answered"입니다. 대체 방법과 원래 기능의 지원 여부에는 각각 근거를 연결합니다. 요청한 정보가 모두 확인되지 않으면 관련 안내가 있더라도 "no_evidence"와 빈 used_evidence를 반환합니다. 근거 번호는 used_evidence에만 넣습니다.
-4. 질문에 필요한 정보만 답합니다. 요청한 동작 및 측정 항목을 표 제목·행 이름과 대조하고, 급지 가능 길이와 실제 스캔 길이처럼 다른 수치를 구분합니다. 절차의 핵심 메뉴와 실행 버튼을 포함하고, 조작 대상이나 방향이 모호한 세부 내용은 확인되는 동작까지만 안내합니다."""
+4. 질문에 필요한 정보만 답합니다. 요청한 동작과 측정 항목을 표 제목·행 이름과 대조하고, 급지 가능 길이와 실제 스캔 길이처럼 다른 수치를 구분합니다. 답변은 실제 결론이나 첫 조치로 시작합니다. 절차를 설명할 때는 질문에 해당하는 마지막 메뉴나 실행 버튼까지 표시합니다. 조작 대상과 방향이 모호하면 확인되는 동작까지만 안내합니다."""
 MANUAL_FACT_SYSTEM_PROMPT = (
     "Brother 설명서의 근거로 질문에 답합니다. 초안이 근거와 일치하면 해당 문장만 "
     '반환하고 status는 "answered", used_evidence는 [1]로 설정합니다. '
@@ -156,6 +159,9 @@ class OpenAIResponseGenerator:
             raise GenerationError("OpenAI 응답에 출력 텍스트가 없습니다(거절 또는 불완전 응답 가능)")
         parsed = parse_output(output_text, len(contexts))
         answer = TRAILING_REFERENCE.sub("", parsed["answer"]).strip()
+        if (parsed["status"] == "answered" and IMMEDIATE_REQUEST.search(question)
+                and WAIT_BEFORE_ACTION.search(answer) and not re.search(r"[?？]\s*\S", question)):
+            answer = LEADING_YES.sub("", answer)
         if not answer:
             parsed.update(status="no_evidence", answer=DEFAULT_NO_EVIDENCE_ANSWER, used_evidence=[])
             parsed["issues"].append("inline_evidence_only")

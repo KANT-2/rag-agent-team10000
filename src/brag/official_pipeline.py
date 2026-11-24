@@ -377,7 +377,11 @@ def _complete_alternative_citation(contexts: list[dict], used: list[int], answer
     subject = pair.get("subject")
     if not subject:
         return used
-    negative = rf"{re.escape(subject)}[은는이가을를]?\s*(?:없|미지원|지원하지|사용할 수 없|불가|아니라)"
+    negative = (
+        rf"{re.escape(subject)}[은는이가을를]?\s*(?:"
+        r"없(?:습니다|어요|다)|미지원|지원(?:하지|되지)\s*않(?:습니다|아요|는다)|"
+        r"사용할 수 없(?:습니다|어요|다)|불가|아니라)"
+    )
     if not re.search(negative, answer.casefold().replace("**", "")):
         return used
     numbers = {cid: number for number, context in enumerate(contexts, 1)

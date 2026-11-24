@@ -31,6 +31,17 @@ class ManualFacts(unittest.TestCase):
                 self.assertIn("비품 포함", fact.answer)
         self.assertIsNone(find_manual_fact("MFC-L2805DW 무게는 얼마인가요?", "MFC-L2805DW", [row]))
 
+    def test_missing_fax_mode_requires_a_documented_device_category_exclusion(self):
+        scope = {"document_id": "inkjet_ko", "section_title": "팩스 수신", "text": "수신 모드 설정",
+                 "models_source": "section_related_models", "applicable_models": ["MFC-T930DW"]}
+        prohibition = {"document_id": "inkjet_ko", "text": "DCP 모델에는 팩스 기능이 지원되지 않습니다."}
+        question = "DCP-T830DW로 팩스를 받을 수 있나요? 수신 모드는 어디서 설정하나요?"
+        fact = find_manual_fact(question, "DCP-T830DW", [scope, prohibition])
+        self.assertIn("수신 모드도 설정할 수 없습니다", fact.answer)
+        self.assertIn("원문 관련 모델: MFC-T930DW", fact.chunk["text"])
+        self.assertIsNone(find_manual_fact(question, "DCP-T830DW", [scope]))
+        self.assertIsNone(find_manual_fact("MFC-T930DW로 팩스를 받을 수 있나요?", "MFC-T930DW", [scope, prohibition]))
+
     def test_lan_requires_explicit_model_scope_and_same_manual(self):
         row = specification("LAN", "10Base-T/100Base-TX", models=["MFC-L2805DW"],
                             source="table_cell_models", subsection="인터페이스 사양")
