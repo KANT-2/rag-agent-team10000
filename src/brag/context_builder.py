@@ -72,6 +72,26 @@ def named_table_rows(page_chunks: list[dict], anchor: dict, question: str) -> li
     return [cid for cid, names in rows if any(counts[name] == 1 and name in folded_question for name in names)]
 
 
+def alternative_table_rows(page_chunks: list[dict], anchor: dict, question: str, targets: list[str]) -> list[str]:
+    """대체 방법을 묻는 질문에서 같은 표의 다른 방법과 해당 제약 값을 찾는다."""
+    anchor_cells = tuple((anchor.get("cells") or {}).values())
+    if len(anchor_cells) < 4 or len(targets) != 1:
+        return []
+    rows = []
+    for chunk in page_chunks:
+        cells = tuple((chunk.get("cells") or {}).values())
+        if (len(cells) == len(anchor_cells) and _group(chunk) == _group(anchor)
+                and cells[:2] != anchor_cells[:2] and targets[0] in chunk.get("applicable_models", ())):
+            rows.append((chunk["chunk_id"], cells))
+    for cid, cells in rows:
+        options = [item.strip() for item in (cells[-1] or "").split(",")]
+        if not any(len(option.split()) >= 2 and option in question for option in options):
+            continue
+        limits = [key for key, values in rows if values[:2] == cells[:2] and values[-2] == anchor_cells[-2]]
+        return list(dict.fromkeys([cid, *limits]))
+    return []
+
+
 def page_of(chunk: dict) -> tuple[str, int]:
     return (chunk["document_id"], int(chunk["page_pdf"]))
 

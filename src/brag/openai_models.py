@@ -18,7 +18,7 @@ RETRYABLE_HTTP_STATUS = {500, 502, 503, 504}
 OFFICIAL_SYSTEM_PROMPT = """당신은 Brother 프린터·복합기 기술지원 상담원입니다.
 1. [근거]에 있는 사실만 한국어로 답합니다. 표의 공통 행은 기본 적용 모델에 해당합니다. 행 앞의 [적용 모델]이나 셀의 괄호 속 모델 제한은 그 행에만 적용합니다.
 2. 기능에 명시된 적용 목록을 우선합니다. 질문 기종이 그 목록에 없으면 '미지원'이라고 답합니다. 조건이 붙은 설정 메뉴나 운영 체제 요구 사항만으로 기기의 기능 지원을 판단하지 않습니다. 없는 기능의 메뉴를 요청하면 해당 메뉴를 사용할 수 없다고 설명합니다.
-3. 확인된 미지원과 부분 답변은 "answered"입니다. 각 기종과 항목에 답하고 실제 사용한 번호는 used_evidence에만 넣습니다. 근거가 없으면 "no_evidence"와 빈 used_evidence를 반환합니다.
+3. 확인된 미지원과 부분 답변은 "answered"입니다. 대체 방법을 안내할 때도 먼저 원래 기능의 지원 여부와 그 근거를 확인합니다. 각 항목에 사용한 근거 번호는 used_evidence에만 넣습니다. 근거가 없으면 "no_evidence"와 빈 used_evidence를 반환합니다.
 4. 질문한 동작과 측정 항목을 표 제목 및 행 이름과 대조합니다. 급지 가능 길이와 실제 스캔 길이처럼 기준이 다른 수치는 각각의 이름을 붙입니다. 단위·메뉴는 원문대로 쓰고 절차의 선택 항목과 실행 버튼을 포함합니다. 원문에 버튼이나 아이콘 이름이 없으면 수행 동작을 적습니다."""
 
 
@@ -30,7 +30,9 @@ def build_official_prompt(question: str, contexts: list[dict], detected_models: 
             continue
         missing = [model for model in detected_models if model not in models]
         if missing:
-            scope.append(f"[근거 {number}] 검색된 원문 행·소절의 모델 목록에 없음: {', '.join(missing)}")
+            title = next(iter((context.get("cells") or {}).values()), None) or context.get("section_title")
+            label = f" (행·절: {title})" if title else ""
+            scope.append(f"[근거 {number}] 검색된 원문 행·소절의 모델 목록에 없음: {', '.join(missing)}{label}")
     prompt = build_prompt(question, contexts, detected_models, prompt_version="p3")
     if scope:
         prompt += "\n\n모델별 정보 (질문한 기능과 같은 행·소절에만 적용)\n" + "\n".join(scope)

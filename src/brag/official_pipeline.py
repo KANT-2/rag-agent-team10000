@@ -16,7 +16,8 @@ from pathlib import Path
 
 import yaml
 
-from .context_builder import PageIndex, build_page_contexts, diversify_pages, named_table_rows, page_hits, page_of, scoped_table_rows
+from .context_builder import (PageIndex, alternative_table_rows, build_page_contexts, diversify_pages,
+                              named_table_rows, page_hits, page_of, scoped_table_rows)
 from .models import detect_models, documents_for, strip_models
 from .openai_models import OpenAIEmbedder, OpenAIResponseGenerator
 from .retrieval import BM25Retriever, VectorRetriever, load_chunks, rrf_fuse
@@ -428,6 +429,7 @@ def retrieve(question: str, found: dict, trace: Trace) -> list[dict]:
     final = [dict(item) for item in ranked[:cfg["final_k"]]]
     procedure_model = found["targets"][0] if len(found["targets"]) == 1 and _is_procedure_question(question) else None
     exact_values = set(EXACT_MANUAL_VALUE.findall(rewritten or question))
+    asks_for_alternative = parts and re.search(r"안\s*(?:되|돼)면|불가하면|못하면|없으면", parts[-1])
     for rank, item in enumerate(final, 1):
         item["rank_before"] = item["rank"]
         item["rank"] = rank
@@ -448,6 +450,11 @@ def retrieve(question: str, found: dict, trace: Trace) -> list[dict]:
                 named = named_table_rows(page_chunks, chunk, question)
                 item["page_hits"] = list(dict.fromkeys(named + item["page_hits"]))
                 item["required_context_hits"] = min(3, len(set(named) | {item["chunk_id"]}))
+                if asks_for_alternative:
+                    options = alternative_table_rows(page_chunks, chunk, question, found["targets"])
+                    if options:
+                        item["page_hits"] = list(dict.fromkeys(options + item["page_hits"]))
+                        item["required_context_hits"] = len(set(options + named) | {item["chunk_id"]})
         if (procedure_model and chunk.get("chunk_type") == "text") or exact_values:
             page_chunks = _page_index().pages[page]
             procedure = _same_page_procedure(chunk, page_chunks, procedure_model) if procedure_model else None

@@ -8,7 +8,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from brag import official_pipeline as op  # noqa: E402
-from brag.context_builder import (PageIndex, build_page_contexts, diversify_pages, page_hits,  # noqa: E402
+from brag.context_builder import (PageIndex, alternative_table_rows, build_page_contexts, diversify_pages, page_hits,  # noqa: E402
                                   page_of)
 from brag.retrieval import BM25Retriever  # noqa: E402
 from brag.tracing import Trace  # noqa: E402
@@ -73,6 +73,18 @@ class DiversifyPages(unittest.TestCase):
 class PageContexts(unittest.TestCase):
     def setUp(self):
         self.index = PageIndex(CHUNKS)
+
+    def test_alternative_table_rows_keep_the_media_and_same_input_limit(self):
+        def spec(cid, route, tray, name, value):
+            return row(cid, 625, value, sub="인쇄 용지 사양") | {
+                "cells": dict(zip(("route", "tray", "name", "value"), (route, tray, name, value)))}
+
+        duplex = spec("duplex", "양면", "자동 양면 인쇄", "용지 무게", "60 - 105 g/m2")
+        media = spec("media", "용지 입력", "수동 급지 슬롯", "용지 유형", "일반 용지, 두꺼운 용지")
+        weight = spec("weight", "용지 입력", "수동 급지 슬롯", "용지 무게", "60 - 230 g/m2")
+        other = spec("other", "용지 입력", "용지함", "용지 무게", "60 - 163 g/m2")
+        rows = alternative_table_rows([other, media, weight, duplex], duplex, "두꺼운 용지는?", [ALL[0]])
+        self.assertEqual(rows, ["media", "weight"])
 
     def test_block_is_single_page_and_keeps_anchor_citation_fields(self):
         final = [{"chunk_id": "laser_ko:p0625:019", "page_hits": ["laser_ko:p0625:019", "laser_ko:p0625:020"]},
