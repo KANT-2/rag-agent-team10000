@@ -100,10 +100,24 @@ class OpenAIResponseGenerator:
                 raise RetryableError(f"OpenAI 생성 서버 오류 {exc.status_code}", stage="generation") from exc
             raise GenerationError(f"OpenAI 생성 API 오류 {exc.status_code}") from exc
 
-        usage = response.usage
-        input_tokens = int(getattr(usage, "input_tokens", 0) or 0)
-        output_tokens = int(getattr(usage, "output_tokens", 0) or 0)
-        served_model = getattr(response, "model", self.model)
+        usage = getattr(response, "usage", None)
+        if usage is None:
+            raise GenerationError("OpenAI response usage is missing")
+
+        input_tokens = getattr(usage, "input_tokens", None)
+        output_tokens = getattr(usage, "output_tokens", None)
+
+        for name, value in (
+            ("input_tokens", input_tokens),
+            ("output_tokens", output_tokens),
+        ):
+            if type(value) is not int or value < 0:
+                raise GenerationError(f"Invalid OpenAI usage: {name}")
+
+        served_model = getattr(response, "model", None)
+        if not isinstance(served_model, str) or not served_model.strip():
+            raise GenerationError("OpenAI response model is missing")
+
         trace.add_call(served_model, input_tokens, output_tokens, purpose="generation", measured=True)
 
         if getattr(response, "status", "completed") != "completed":
