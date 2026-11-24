@@ -248,6 +248,54 @@ def _prioritize_menu_steps(fused: list[dict], by_id: dict, question: str, target
         item["rank"] = rank
 
 
+def _action_words(text: str) -> tuple[str, ...]:
+    words = (re.sub(r"(?:하십시오|하세요|합니다|[을를])$", "", term)
+             for term in re.findall(r"[가-힣A-Za-z0-9]+", text.casefold()))
+    return tuple(word for word in words if len(word) >= 2)
+
+
+@lru_cache(maxsize=1)
+def _procedure_index() -> list[tuple[tuple[str, ...], dict]]:
+    """정확한 조치명으로 연결할 수 있는 번호 매긴 절차만 모은다."""
+    entries = []
+    for chunk in _chunks()[0]:
+        if chunk.get("chunk_type") != "text" or len(NUMBERED_STEP.findall(chunk["text"])) < 2:
+            continue
+        title = _action_words(chunk.get("section_title") or "")
+        if len(title) >= 3:
+            entries.append((title, chunk))
+    return entries
+
+
+def _linked_procedures(fused: list[dict], by_id: dict, question: str,
+                       targets: list[str], limit: int) -> list[dict]:
+    if limit <= 0 or len(targets) != 1 or not _is_procedure_question(question):
+        return []
+    labels = _menu_labels(question)
+    if not labels:
+        return []
+    model = targets[0]
+    matches = []
+    seen = set()
+    for item in fused[:20]:
+        source = by_id[item["chunk_id"]]
+        fields = source.get("cells") or {}
+        if model not in source.get("applicable_models", ()) or not labels & _menu_labels(fields.get("오류 메시지") or ""):
+            continue
+        action = _action_words(fields.get("조치") or "")
+        for title, procedure in _procedure_index():
+            page = page_of(procedure)
+            if page in seen or page[0] != source["document_id"] or model not in procedure.get("applicable_models", ()):
+                continue
+            words = iter(action)
+            if all(word in words for word in title):
+                seen.add(page)
+                matches.append(procedure)
+                if len(matches) >= limit:
+                    return matches
+    return matches
+
+
 def retrieve(question: str, found: dict, trace: Trace) -> list[dict]:
     cfg = CONFIG["retrieval"]
     try:
@@ -294,6 +342,13 @@ def retrieve(question: str, found: dict, trace: Trace) -> list[dict]:
     # 앞에 두고 나머지는 순서를 지킨 채 뒤로 미룬다. 각 쪽의 첫 청크 순서는 그대로라 쪽 단위 적중은 줄지 않는다.
     ranked = diversify_pages(fused, by_id, cfg.get("max_chunks_per_page", 0))
     hits = page_hits(fused, by_id, cfg.get("context_hit_depth", 50))
+    procedures = _linked_procedures(fused, by_id, question, found["targets"], cfg.get("related_procedure_k", 0))
+    if procedures:
+        linked_pages = {page_of(procedure) for procedure in procedures}
+        ranked = [item for item in ranked if page_of(by_id[item["chunk_id"]]) not in linked_pages]
+        linked = [{"chunk_id": procedure["chunk_id"], "rank": None, "score": None,
+                   "related_procedure": True} for procedure in procedures]
+        ranked[2:2] = linked
     final = [dict(item) for item in ranked[:cfg["final_k"]]]
     for rank, item in enumerate(final, 1):
         item["rank_before"] = item["rank"]
@@ -311,6 +366,7 @@ def retrieve(question: str, found: dict, trace: Trace) -> list[dict]:
         "query_rewrite": {"original": question, "rewritten": rewritten} if rewritten else None,
         "spec_intent": spec_intent,
         "spec_label_weight": spec_weight,
+        "related_procedure_ids": [procedure["chunk_id"] for procedure in procedures],
         "vector_fallback": vector_error is not None,
         "max_chunks_per_page": cfg.get("max_chunks_per_page", 0),
         "candidates": rankings | {"fused": fused},

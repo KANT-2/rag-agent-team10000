@@ -169,6 +169,36 @@ class EmbeddingFallback(unittest.TestCase):
 
 
 class ControlPanelProcedureRetrieval(unittest.TestCase):
+    def test_error_remedy_links_to_matching_model_steps(self):
+        from unittest.mock import Mock, patch
+
+        from brag import official_pipeline as op
+        from brag.models import detect_models
+        from brag.tracing import Trace
+
+        common = {"document_id": "laser_ko", "applicable_models": ["DCP-L2640DW"]}
+        source = {**common, "chunk_id": "notice", "page_pdf": 1, "chunk_type": "table_row",
+                  "text": "원인과 조치", "cells": {"오류 메시지": "[유지 보수]", "조치": "용지 사용 카운터를 초기화하십시오."}}
+        procedure = {**common, "chunk_id": "steps", "page_pdf": 21, "chunk_type": "text",
+                     "text": "1. 카운터를 선택합니다.\n2. 확인을 누릅니다."}
+        other = {**procedure, "chunk_id": "other", "page_pdf": 20, "applicable_models": ["MFC-L2885DW"]}
+        by_id = {chunk["chunk_id"]: chunk for chunk in (source, procedure, other)}
+        bm25 = Mock()
+        bm25.search.return_value = [{"chunk_id": "notice", "rank": 1}]
+        vector = Mock()
+        vector.search_many.side_effect = lambda queries, **kwargs: [[] for _ in queries]
+        title = ("용지", "카운터", "초기화")
+        with patch.object(op, "_chunks", return_value=(list(by_id.values()), by_id)), \
+                patch.object(op, "_bm25", return_value=bm25), \
+                patch.object(op, "_vector", return_value=vector), \
+                patch.object(op, "_spec_label_weight", return_value=0), \
+                patch.object(op, "_procedure_index", return_value=[(title, other), (title, procedure)]):
+            question = "DCP-L2640DW에서 [유지 보수] 메시지가 뜨면 어떻게 조치합니까?"
+            trace = Trace()
+            ranked = op.retrieve(question, detect_models(question), trace)
+            self.assertEqual([r["chunk_id"] for r in ranked], ["notice", "steps"])
+            self.assertEqual(trace.retrieval["related_procedure_ids"], ["steps"])
+
     def test_prioritizes_numbered_instructions_for_the_requested_model(self):
         from unittest.mock import Mock, patch
 

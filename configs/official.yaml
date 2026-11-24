@@ -60,6 +60,8 @@ retrieval:
   bm25_query_normalize: true
   # 설정 방법을 물으면 같은 기종의 번호 매긴 단계에서 질문의 메뉴 이름을 직접 찾은 청크를 올린다.
   procedure_step_boost: 0.25
+  # 오류 표의 조치가 매뉴얼의 단계형 절을 가리키면 같은 기종의 절차를 함께 검색한다.
+  related_procedure_k: 2
   spec_intent_terms:
     - "방식의 프린터"
     - "프린터 유형"
