@@ -121,6 +121,19 @@ class OpenAIModels(unittest.TestCase):
         self.assertIn("[근거 1] 검색된 원문 행·소절의 모델 목록에 없음: 기종 B", prompt)
         self.assertNotIn("[근거 2] 검색된 원문 행·소절의 모델 목록에 없음", prompt)
 
+    def test_compact_prompt_omits_repeated_guidance_and_preserves_references(self):
+        contexts = [
+            {"document_id": "inkjet_ko", "page_pdf": 71, "context_chunk_ids": ["inkjet:p71:01"],
+             "section_path": ["복사"], "text": "첫 표 행과 각주", "title": "긴 설명서 제목"},
+            {"document_id": "laser_ko", "page_pdf": 92, "context_chunk_ids": ["laser:p92:01"],
+             "section_path": ["인쇄"], "text": "두 번째 절차와 예외", "title": "긴 설명서 제목"},
+        ]
+        prompt = build_official_prompt("비교해 주세요.", contexts, [], compact=True)
+        self.assertEqual(prompt.count("페이지 묶음은"), 1)
+        self.assertNotIn("긴 설명서 제목", prompt)
+        self.assertIn("[근거 1] 잉크젯 PDF 71 복사\n첫 표 행과 각주", prompt)
+        self.assertIn("[근거 2] 레이저 PDF 92 인쇄\n두 번째 절차와 예외", prompt)
+
     def test_confirmed_subquestion_keeps_its_evidence_and_the_remaining_question(self):
         contexts = [{"text": "유선 LAN 범위", "confirmed_fact": "이 모델은 유선 LAN을 지원하지 않습니다."},
                     {"text": "Wi-Fi > WPS"}]

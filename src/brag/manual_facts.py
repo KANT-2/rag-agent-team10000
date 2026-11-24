@@ -36,6 +36,15 @@ TRAY_CAPACITY_QUESTION = re.compile(
     r"(?:넣나요|넣을\s*수\s*있(?:나요|습니까)|들어가나요|인가요|입니까)"
 )
 TRAY_CAPACITY_CELL = re.compile(r"최대\s*(\d+)\s*매,\s*(\d+)\s*gsm\s*일반\s*용지")
+PRINT_RESOLUTION_QUESTION = re.compile(
+    r"(?:최대\s*)?인쇄\s*해상도(?:는|가|를)?\s*(?:최대\s*)?"
+    r"(?:얼마|몇\s*dpi)(?:까지)?\s*(?:지원해|지원하나요|지원합니까|인가요|입니까|야|예요)?"
+)
+SLEEP_POWER_QUESTION = re.compile(
+    r"절전\s*모드(?:일\s*때|에서|의)?\s*(?:평균\s*)?소비\s*전력(?:은|이)?\s*" + VALUE_QUESTION
+)
+RESOLUTION_CELL = re.compile(r"(\d+)\s*[x×]\s*(\d+)\s*dpi(?:\s*이하)?", re.IGNORECASE)
+POWER_CELL = re.compile(r"(?:약\s*)?\d+(?:\.\d+)?\s*W")
 PATTERNS = (
     ("printer_type", re.compile(r"(?:어떤\s*방식의\s*프린터(?:인가요|입니까|예요|야)|프린터\s*(?:유형|종류)(?:은|는|이|가)?\s*" + VALUE_QUESTION + ")")),
     ("print_method", re.compile(r"인쇄\s*(?:방식|방법|기술)(?:은|는|이|가|을|를)?\s*" + VALUE_QUESTION)),
@@ -50,6 +59,10 @@ COMPARISONS = (
     )),
     ("weight", re.compile(
         r"(?:(?:본체|제품)\s*)?(?:무게|중량)(?:\s*\(비품\s*포함\))?(?:은|는|이|가)?\s*"
+        r"각각\s*" + VALUE_QUESTION
+    )),
+    ("memory", re.compile(
+        r"(?:비교하면\s*)?(?:표준\s*)?메모리(?:\s*용량)?(?:은|는|이|가)?\s*"
         r"각각\s*" + VALUE_QUESTION
     )),
     ("display_kr", re.compile(
@@ -198,10 +211,41 @@ def _tray_capacity_fact(request: re.Match[str], model: str, document: str, chunk
     return next(iter(matches.values())) if len(matches) == 1 else None
 
 
+def _specification_value(question: str, model: str, document: str, chunks: Iterable[dict]) -> ManualFact | None:
+    resolution = PRINT_RESOLUTION_QUESTION.fullmatch(question)
+    if not resolution and not SLEEP_POWER_QUESTION.fullmatch(question):
+        return None
+    matches: dict[str, ManualFact] = {}
+    for chunk in chunks:
+        if (chunk.get("document_id") != document or chunk.get("chunk_type") != "table_row"
+                or model not in (chunk.get("applicable_models") or ())
+                or chunk.get("models_source") == "unresolved"):
+            continue
+        cells = [" ".join(value.split()) for value in (chunk.get("cells") or {}).values()]
+        if len(cells) != 3:
+            continue
+        label, qualifier, raw = cells
+        if resolution and chunk.get("subsection") == "프린터 사양" and label in {"해상도", "Resolution(해상도)"}:
+            match = RESOLUTION_CELL.fullmatch(raw)
+            if match and not qualifier:
+                value = f"{match[1]} × {match[2]} dpi"
+                matches.setdefault(value, ManualFact(chunk, value, f"최대 {value}입니다."))
+        elif (not resolution and chunk.get("subsection") == "일반 사양" and label == "소비 전력 (평균)"
+              and re.fullmatch(r"절전(?:\s+\d+)?", qualifier) and POWER_CELL.fullmatch(raw)):
+            notes = " ".join(line.split(")", 1)[-1].strip() for line in chunk["text"].splitlines() if line.startswith("주"))
+            answer = f"절전 모드의 평균 소비 전력은 {raw}입니다."
+            if notes:
+                answer += f" {notes}"
+            matches.setdefault(raw, ManualFact(chunk, raw, answer))
+    return next(iter(matches.values())) if len(matches) == 1 else None
+
+
 def find_manual_fact(question: str, model: str, chunks: Iterable[dict]) -> ManualFact | None:
     """질문 전체가 단일 항목에 해당하고 같은 문서의 지원되는 표 값이 일치할 때만 답변한다."""
-    text = strip_models(question).casefold().rstrip(" ?？.。!")
+    text = re.sub(r"^brother\s+", "", strip_models(question).casefold()).rstrip(" ?？.。!")
     document = document_for(model)
+    if document and (fact := _specification_value(text, model, document, chunks)):
+        return fact
     tray_request = TRAY_CAPACITY_QUESTION.fullmatch(text)
     if document and tray_request:
         return _tray_capacity_fact(tray_request, model, document, chunks)
