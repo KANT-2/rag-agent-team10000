@@ -52,6 +52,12 @@ class OfficialAnswerRouting(unittest.TestCase):
         _, retrieve, _ = self._run("잉크젯 복합기의 무게는 얼마인가요?")
         retrieve.assert_called_once()
 
+    def test_spec_unit_phrases_still_search(self):
+        for text in ["MFC 1200 dpi 해상도는?", "HL 600 DPI 인쇄가 되나요?"]:
+            with self.subTest(text=text):
+                _, retrieve, _ = self._run(text)
+                retrieve.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()
@@ -112,9 +118,10 @@ class RetrievalOverride(unittest.TestCase):
         import os
         import subprocess
         root = Path(__file__).resolve().parents[1]
-        env = dict(os.environ, BRAG_OFFICIAL_RETRIEVAL=value)
+        env = dict(os.environ, BRAG_OFFICIAL_RETRIEVAL=value, PYTHONIOENCODING="utf-8")
         code = "import sys; sys.path.insert(0, 'src'); from brag import official_pipeline as op; print(op.CONFIG['retrieval']['context_k'])"
-        return subprocess.run([sys.executable, "-c", code], cwd=root, env=env, capture_output=True, text=True)
+        return subprocess.run([sys.executable, "-c", code], cwd=root, env=env, capture_output=True,
+                              text=True, encoding="utf-8", errors="replace")
 
     def test_known_key_overrides_config(self):
         out = self._import_with('{"context_k": 3}')
@@ -125,3 +132,17 @@ class RetrievalOverride(unittest.TestCase):
         out = self._import_with('{"context_kk": 3}')
         self.assertNotEqual(out.returncode, 0)
         self.assertIn("context_kk", out.stderr)
+
+    def test_invalid_values_fail_loudly(self):
+        cases = [
+            ("[]", "JSON 객체"),
+            ('{"context_k": 0}', "context_k"),
+            ('{"context_k": 6}', "final_k"),
+            ('{"context_mode": "wide"}', "context_mode"),
+            ('{"context_k": true}', "context_k"),
+        ]
+        for value, message in cases:
+            with self.subTest(value=value):
+                out = self._import_with(value)
+                self.assertNotEqual(out.returncode, 0, out.stdout)
+                self.assertIn(message, out.stderr)

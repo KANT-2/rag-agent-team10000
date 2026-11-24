@@ -11,7 +11,8 @@
 - 임베딩 모델: `text-embedding-3-small`.
 - 검색: BM25 + OpenAI Vector를 RRF로 결합하고 질문 모델의 PDF로 제한한다. 절차 질문이 아니면 사양 표 행 제목 신호를 더한다.
   같은 PDF 쪽 청크는 쪽마다 하나만 상위에 두고(`max_chunks_per_page`), 상위 5개 쪽마다 같은 쪽의 행·안내문·각주를 묶은 근거를
-  생성 모델에 넘긴다(`context_mode: page`). 인용·`retrieved_chunk_ids`는 청크 단위 그대로다.
+  생성 모델에 넘긴다(`context_mode: page`). 한 쪽 묶음을 답에 사용하면 직접 검색된 행과 앞쪽에서 가져온
+  적용 범위 안내를 각각 원본 청크·PDF 쪽의 Evidence로 반환한다. `retrieved_chunk_ids`는 검색 청크 단위 그대로다.
 - 대상 10개 모델 없이 미등록·범위 밖 모델명만 있는 질문은 검색 없이 거부한다.
 - 키 없이 검색·근거 단계만 점검: `python scripts/check_retrieval_offline.py` (벡터 채널 끔, 생성 호출 없음).
 - 설정 비교용 환경 변수 `BRAG_OFFICIAL_RETRIEVAL`(JSON)은 `retrieval` 값만 덮어쓴다. **운영 서버에서는 비워 둔다**

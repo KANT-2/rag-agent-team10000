@@ -9,8 +9,8 @@
   검색에 걸린 청크(최대 max_hits_per_page 개)를 중심으로 page_chars 글자까지 넓힌다. 표 행이
   걸리면 같은 표의 안내문·각주(짧은 text 청크)를 먼저 넣는다. 적용 모델이 다른 행에는
   "[적용 모델: …]" 표시를 붙여 모델 구분 근거가 사라지지 않게 한다.
-  반환 값은 앵커 청크를 복사해 text·applicable_models·models_source 만 바꾼 dict 이므로
-  generate.build_prompt() 와 official_pipeline._citation() 을 그대로 쓸 수 있다(인용 = 앵커 쪽).
+  반환 값은 앵커 청크를 복사하되, 생성 본문에 실제로 넣은 검색 hit·앞쪽 범위 안내의 청크 ID를
+  citation_chunk_ids 에 별도로 보존한다. 공식 evidence 는 이 목록을 펼쳐 실제 원본 쪽을 추적한다.
 
 청크 파일(chunks.jsonl)은 바꾸지 않는다. 질의 시점에 같은 쪽 청크를 다시 모으는 방식이다.
 설정: configs/official.yaml 의 max_chunks_per_page, context_mode, context_page_chars,
@@ -118,7 +118,11 @@ def _cost(c: dict) -> int:
 
 
 def select_members(hit_ids: list[str], page_chunks: list[dict], page_chars: int, notes_chars: int = 300) -> list[dict]:
-    """hit 청크는 항상 넣고, 표 행 hit 의 안내문·각주, 그다음 가까운 청크 순으로 page_chars 까지 넣는다."""
+    """hit 청크는 항상 넣고, 표 행 hit 의 안내문·각주, 그다음 가까운 청크를 넣는다.
+
+    page_chars 는 이웃 청크를 추가하는 소프트 목표다. 검색 hit 자체는 근거 손실을 막기 위해 목표를
+    초과해도 유지되며, 렌더링 시 붙는 제목·범위 태그와 앞쪽 페이지 안내문도 이 값에 포함되지 않는다.
+    """
     by_id = {c["chunk_id"]: c for c in page_chunks}
     order = {c["chunk_id"]: i for i, c in enumerate(page_chunks)}
     hits = [h for h in dict.fromkeys(hit_ids) if h in by_id]
@@ -240,5 +244,11 @@ def build_page_contexts(final: list[dict], by_id: dict, index: PageIndex, page_c
             "applicable_models": list(header),
             "models_source": source,
             "context_chunk_ids": [c["chunk_id"] for c in members] + [c["chunk_id"] for c in carried],
+            # 모델이 실제로 선택한 페이지 묶음을 공식 evidence 로 펼칠 때, 검색으로 직접 선택된 행과
+            # 다른 쪽에서 가져온 적용 범위 안내를 원본 청크·쪽 그대로 남긴다. 이웃 청크 전체를 evidence 로
+            # 내보내 응답이 과도하게 커지는 것은 피한다.
+            "citation_chunk_ids": list(dict.fromkeys(
+                hits[:max_hits_per_page] + [c["chunk_id"] for c in carried]
+            )),
         })
     return contexts

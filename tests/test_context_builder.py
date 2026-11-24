@@ -103,9 +103,26 @@ class PageContexts(unittest.TestCase):
     def test_scope_note_is_carried_to_the_next_page_of_the_same_table(self):
         ctx = build_page_contexts([{"chunk_id": "laser_ko:p0626:001"}], BY_ID, self.index)[0]
         self.assertTrue(ctx["text"].startswith("(PDF 625쪽에서 이어지는 표의 안내) 이 기능은 MFC 모델에서 사용할 수 있습니다."))
-        self.assertEqual(ctx["page_pdf"], 626)  # 인용 쪽은 그대로 앵커 쪽
+        self.assertEqual(ctx["page_pdf"], 626)
+        self.assertEqual(ctx["citation_chunk_ids"], ["laser_ko:p0626:001", "laser_ko:p0625:013"])
         off = build_page_contexts([{"chunk_id": "laser_ko:p0626:001"}], BY_ID, self.index, carry_scope_notes=False)[0]
         self.assertNotIn("MFC 모델에서", off["text"])
+
+    def test_explicit_and_default_scope_are_distinguished(self):
+        chunks = [
+            row("laser_ko:p0700:001", 700, "기본값 행 | 값", source="document_default"),
+            row("laser_ko:p0700:002", 700, "명시 행 | 값", models=["MFC-L2885DW"],
+                source="table_cell_models"),
+        ]
+        by_id = {c["chunk_id"]: c for c in chunks}
+        ctx = build_page_contexts(
+            [{"chunk_id": chunks[0]["chunk_id"], "page_hits": [c["chunk_id"] for c in chunks]}],
+            by_id, PageIndex(chunks), page_chars=800,
+        )[0]
+        self.assertIn("[범위 근거: 문서 기본값 (document_default)]", ctx["text"])
+        self.assertIn("[범위 근거: 원문 명시 (table_cell_models)]", ctx["text"])
+        self.assertIn("[적용 모델: MFC-L2885DW] 명시 행", ctx["text"])
+        self.assertNotIn("[적용 모델: HL-L2464DW] 기본값 행", ctx["text"])
 
     def test_page_hits_follow_original_order(self):
         fused = [{"chunk_id": c} for c in ["laser_ko:p0625:020", "laser_ko:p0626:001", "laser_ko:p0625:016"]]
@@ -151,8 +168,11 @@ class OfficialAnswerWithPageContexts(unittest.TestCase):
         self.assertEqual(len({c["page_pdf"] for c in gen.contexts}), n_pages)
         self.assertEqual(result["citations"][0]["pdf_page"], gen.contexts[0]["page_pdf"])
         self.assertEqual(result["citations"][0]["chunk_id"], final[0]["chunk_id"])
+        self.assertEqual([c["chunk_id"] for c in result["citations"]], gen.contexts[0]["citation_chunk_ids"])
         self.assertEqual(trace.retrieval["final_context_ids"], [c["chunk_id"] for c in gen.contexts])
         self.assertTrue(all(len(ids) >= 1 for ids in trace.retrieval["context_chunk_ids"]))
+        self.assertEqual(trace.retrieval["citation_chunk_ids"],
+                         [c["citation_chunk_ids"] for c in gen.contexts])
 
 
 if __name__ == "__main__":

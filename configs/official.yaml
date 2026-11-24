@@ -21,7 +21,8 @@ retrieval:
   # Hit@5 는 쪽 단위다. 같은 PDF 쪽 청크는 쪽마다 이 개수만 상위에 둔다(나머지는 순서 유지한 채 뒤로). 0 = 끔.
   max_chunks_per_page: 1
   # page: 쪽마다 근거 1개 — 검색 hit(최대 context_hits_per_page 개)를 중심으로 같은 쪽의 표 행·안내문·각주를
-  #       context_page_chars 글자까지 읽는 순서로 넣는다. 적용 모델이 다른 행에는 [적용 모델: …] 표시.
+  #       context_page_chars 소프트 목표까지 읽는 순서로 넣는다. 직접 hit·범위 태그·이어지는 안내는 이 값을
+  #       넘을 수 있다. 적용 모델이 다른 행에는 [적용 모델: …] 표시.
   # chunk: 청크 그대로(이전 방식).
   context_mode: page
   context_page_chars: 1600
