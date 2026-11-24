@@ -258,12 +258,33 @@ def page_hits(fused: list[dict], by_id: dict, depth: int = 50) -> dict[tuple[str
     return hits
 
 
+def continuation_chunks(anchor: dict, key: tuple[str, int], index: "PageIndex", limit_chars: int) -> list[dict]:
+    """근거 쪽의 절이 다음 쪽 첫 부분으로 이어지면(같은 절 경로) 그 이어지는 청크를 limit_chars 까지 돌려준다.
+    여러 쪽에 걸친 절차·표에서 뒤쪽 단계가 빠지는 일을 막는다."""
+    if limit_chars <= 0:
+        return []
+    doc, page = key
+    section = tuple(anchor.get("section_path") or [])
+    out, used = [], 0
+    for c in index.pages.get((doc, page + 1), []):
+        if tuple(c.get("section_path") or []) != section:
+            break  # 다음 쪽이 다른 절로 시작하거나 같은 절이 끝나면 멈춘다
+        if out and used + _cost(c) > limit_chars:
+            break
+        out.append(c)
+        used += _cost(c)
+    return out
+
+
 def build_page_contexts(final: list[dict], by_id: dict, index: PageIndex, page_chars: int = 800,
                         max_hits_per_page: int = 3, notes_chars: int = 300,
-                        carry_scope_notes: bool = True, keep_hit_groups: bool = False) -> list[dict]:
+                        carry_scope_notes: bool = True, keep_hit_groups: bool = False,
+                        continuation_chars: int = 0, top_pages: int = 0, top_page_chars: int = 0) -> list[dict]:
     """final 의 순서대로 쪽마다 근거 하나. item["page_hits"](같은 쪽의 다른 검색 hit)가 있으면 함께
-    중심으로 삼는다. 같은 쪽이 final 에 여러 번 있으면 처음 것 하나로 합친다."""
+    중심으로 삼는다. 같은 쪽이 final 에 여러 번 있으면 처음 것 하나로 합친다.
+    continuation_chars > 0 이면 같은 절이 다음 쪽으로 이어질 때 그 앞부분을 덧붙인다(다음 쪽이 따로 근거로 오지 않을 때만)."""
     contexts, done = [], set()
+    final_pages = {page_of(by_id[item["chunk_id"]]) for item in final}
     for item in final:
         anchor = by_id[item["chunk_id"]]
         key = page_of(anchor)
@@ -273,7 +294,9 @@ def build_page_contexts(final: list[dict], by_id: dict, index: PageIndex, page_c
         hits = [anchor["chunk_id"]] + [h for h in item.get("page_hits") or [] if h != anchor["chunk_id"]]
         hit_limit = max(max_hits_per_page, item.get("required_context_hits", 0))
         selected_hits = hits[:hit_limit]
-        members = select_members(selected_hits, index.pages[key], page_chars, notes_chars)
+        # 상위 top_pages 개 쪽은 top_page_chars 까지 깊게(절차 뒷단계·각주가 잘리지 않게), 나머지는 page_chars 로 얕게.
+        budget = top_page_chars if top_pages and len(contexts) < top_pages and top_page_chars > page_chars else page_chars
+        members = select_members(selected_hits, index.pages[key], budget, notes_chars)
         if keep_hit_groups:
             hit_groups = {_group(c) for c in members if c["chunk_id"] in selected_hits}
             if hit_groups:
@@ -283,6 +306,12 @@ def build_page_contexts(final: list[dict], by_id: dict, index: PageIndex, page_c
         if carried:
             lead = [f"(PDF {c['page_pdf']}쪽에서 이어지는 표의 안내) {_body(c)}" for c in carried]
             text = "\n".join(dict.fromkeys(lead)) + "\n" + text
+        following = []
+        if (key[0], key[1] + 1) not in final_pages:
+            following = continuation_chunks(anchor, key, index, continuation_chars)
+        if following:
+            text += f"\n(같은 절이 PDF {key[1] + 1}쪽으로 이어짐) " + " ".join(_body(c) for c in following)
+            carried = carried + following
         contexts.append({
             **anchor,
             "text": text,

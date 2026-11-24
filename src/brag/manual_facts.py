@@ -29,10 +29,18 @@ ADDRESS_BOOK_QUESTION = re.compile(
 MENU_CHAIN = re.compile(r"^\s*\d+\.\s*(\[[^\]\r\n]+\](?:\s*>\s*\[[^\]\r\n]+\]){2,})", re.MULTILINE)
 MODEL_VALUE_GROUP = re.compile(r"\s*\(([A-Z0-9/ -]+)\)\s*(.+)")
 DISPLAY_IN_KOREA = re.compile(r"\(한국의 경우\)\s*(.+?)(?:\s*\(한국 제외\)|$)")
+TRAY_CAPACITY_QUESTION = re.compile(
+    r"(?:다용도\s*용지함을\s*제외한\s*)?(?P<tray>기본|표준|다용도)\s*용지함(?:에는|에|은|는)?\s*"
+    r"(?:(?P<weight>\d+)\s*(?:gsm|g\s*/\s*m[²2])\s*)?(?:일반\s*용지(?:를)?\s*)?"
+    r"(?:최대\s*)?몇\s*(?:장|매)(?:까지)?\s*"
+    r"(?:넣나요|넣을\s*수\s*있(?:나요|습니까)|들어가나요|인가요|입니까)"
+)
+TRAY_CAPACITY_CELL = re.compile(r"최대\s*(\d+)\s*매,\s*(\d+)\s*gsm\s*일반\s*용지")
 PATTERNS = (
     ("printer_type", re.compile(r"(?:어떤\s*방식의\s*프린터(?:인가요|입니까|예요|야)|프린터\s*(?:유형|종류)(?:은|는|이|가)?\s*" + VALUE_QUESTION + ")")),
     ("print_method", re.compile(r"인쇄\s*(?:방식|방법|기술)(?:은|는|이|가|을|를)?\s*" + VALUE_QUESTION)),
-    ("weight", re.compile(r"(?:(?:본체|제품)\s*)?(?:무게|중량)(?:\s*\(비품\s*포함\))?(?:은|는|이|가|을|를)?\s*" + VALUE_QUESTION)),
+    ("weight", re.compile(r"(?:비품(?:을)?\s*포함한\s*)?(?:(?:본체|제품)\s*)?(?:무게|중량)"
+                          r"(?:\s*\(비품\s*포함\))?(?:은|는|이|가|을|를|도)?\s*" + VALUE_QUESTION)),
     ("memory", re.compile(r"(?:(?:기본|표준)\s*)?메모리(?:\s*용량)?(?:은|는|이|가|을|를)?\s*" + VALUE_QUESTION)),
     ("wired_lan", re.compile(LAN_NAME + r"(?:은|는|이|가|을|를|으로|로)?\s*(?:(?:공유기|라우터)에\s*)?(?:지원\s*" + YES_NO + r"|연결\s*(?:할\s*수\s*)?" + YES_NO + r"|(?:포트\s*)?" + YES_NO + ")")),
 )
@@ -165,10 +173,38 @@ def _address_book_fact(model: str, document: str, chunks: Iterable[dict]) -> Man
     return next(iter(matches.values())) if len(matches) == 1 else None
 
 
+def _tray_capacity_fact(request: re.Match[str], model: str, document: str, chunks: Iterable[dict]) -> ManualFact | None:
+    multipurpose = request["tray"] == "다용도"
+    tray_label = "다용도 용지함" if multipurpose else "용지함"
+    display_label = tray_label if multipurpose else "기본 용지함"
+    matches: dict[tuple[str, str], ManualFact] = {}
+    for chunk in chunks:
+        if (chunk.get("document_id") != document or chunk.get("chunk_type") != "table_row"
+                or chunk.get("subsection") != "인쇄 용지 사양" or model not in (chunk.get("applicable_models") or ())):
+            continue
+        cells = list((chunk.get("cells") or {}).values())
+        if len(cells) != 4 or cells[0] != "용지 입력":
+            continue
+        row_tray = re.sub(r"\s*\([^)]*\)\s*$", "", cells[1])
+        row_tray = re.sub(r"\s+\d+$", "", row_tray)
+        if row_tray != tray_label or not re.fullmatch(r"최대 용지용량(?:\s+\d+)?", cells[2]):
+            continue
+        limit = TRAY_CAPACITY_CELL.fullmatch(" ".join(cells[3].split()))
+        if limit is None or request["weight"] not in {None, limit[2]}:
+            continue
+        count, weight = limit.groups()
+        answer = f"{model}의 {display_label}에는 {weight} g/m² 일반 용지를 최대 {count}매 넣을 수 있습니다."
+        matches.setdefault((count, weight), ManualFact(chunk, f"{count}매", answer))
+    return next(iter(matches.values())) if len(matches) == 1 else None
+
+
 def find_manual_fact(question: str, model: str, chunks: Iterable[dict]) -> ManualFact | None:
     """질문 전체가 단일 항목에 해당하고 같은 문서의 지원되는 표 값이 일치할 때만 답변한다."""
     text = strip_models(question).casefold().rstrip(" ?？.。!")
     document = document_for(model)
+    tray_request = TRAY_CAPACITY_QUESTION.fullmatch(text)
+    if document and tray_request:
+        return _tray_capacity_fact(tray_request, model, document, chunks)
     if document and ADDRESS_BOOK_QUESTION.fullmatch(text):
         return _address_book_fact(model, document, chunks)
     if model.startswith("DCP-") and FAX_RECEIVE.fullmatch(text):
