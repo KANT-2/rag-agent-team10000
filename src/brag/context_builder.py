@@ -187,6 +187,8 @@ def build_page_contexts(final: list[dict], by_id: dict, index: PageIndex, page_c
             "text": text,
             "applicable_models": list(header),
             "models_source": source,
+            "anchor_applicable_models": anchor.get("applicable_models", []),
+            "anchor_models_source": anchor.get("models_source"),
             "context_chunk_ids": [c["chunk_id"] for c in members] + [c["chunk_id"] for c in carried],
         })
     return contexts

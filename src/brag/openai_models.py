@@ -13,16 +13,29 @@ from .tracing import GenerationError, RetrievalError, RetryableError, Trace
 
 
 RETRYABLE_HTTP_STATUS = {500, 502, 503, 504}
+ROW_SCOPE_SOURCES = {"table_cell_models", "subsection_scope", "adf_usage_section"}
 
 OFFICIAL_SYSTEM_PROMPT = """당신은 Brother 프린터·복합기 기술지원 상담원입니다.
 1. [근거]에 있는 사실만 한국어로 답합니다. 질문 기종과 근거의 모델을 대조합니다. 한 쪽에 모델별 행이 섞이면 줄 앞의 [적용 모델] 표시가 머리말보다 우선합니다.
-2. 지원 여부는 같은 기능을 다루는 모델별 사양표나 명시된 목록을 따릅니다. 조건이 붙은 설정 메뉴나 추정한 공통 목록만으로 지원 여부를 단정하지 않습니다. 원문에 지원 기종이 명시돼 있고 질문 기종이 빠지면 '미지원'으로 답하고 해당 근거를 인용합니다.
-3. 미지원이 확인되거나 질문 일부에라도 답할 수 있으면 status는 "answered"입니다. 확인된 항목부터 답하고 실제 사용한 근거 번호를 used_evidence에 넣습니다. 답할 근거가 없으면 "no_evidence"와 빈 used_evidence를 반환합니다.
-4. 결론부터 간결하게 답합니다. 수치·단위·메뉴를 그대로 쓰고 답에 필요한 각주·예외를 포함합니다. 절차의 필수 단계와 마지막 확인 동작을 원문 순서대로 씁니다."""
+2. 지원 여부는 바로 그 기능의 명시된 적용 목록이 우선입니다. 질문 기종이 그 목록에 없으면 '미지원'이라고 답하고 그 근거를 인용합니다. 조건이 붙은 설정 메뉴는 지원 증거로 쓰지 마세요. 지원 목록과 설정 메뉴가 충돌하면 반드시 목록을 따릅니다. 공통 모델 표시는 지원 조건을 확정하지 않습니다.
+3. 확인된 미지원과 부분 답변은 "answered"입니다. 질문한 기종과 항목을 각각 답하고 실제 쓴 번호를 used_evidence에 넣습니다. 답할 근거가 없으면 "no_evidence"와 빈 used_evidence를 반환합니다.
+4. 필요한 사실부터 간결하게 답합니다. 수치·단위·메뉴와 조건은 원문대로 쓰고, 기준이나 모드에 따라 다른 수치는 각각 이름을 붙여 구분합니다. 절차는 실제 수행 순서와 확인 동작을 안내합니다."""
 
 
 def build_official_prompt(question: str, contexts: list[dict], detected_models: list[str]) -> str:
-    return build_prompt(question, contexts, detected_models, prompt_version="p3")
+    scope = []
+    for number, context in enumerate(contexts, 1):
+        source = context.get("anchor_models_source", context.get("models_source"))
+        if source not in ROW_SCOPE_SOURCES:
+            continue
+        models = set(context.get("anchor_applicable_models", context.get("applicable_models")) or [])
+        missing = [model for model in detected_models if model not in models]
+        if missing:
+            scope.append(f"[근거 {number}] 검색된 원문 행·소절의 모델 목록에 없음: {', '.join(missing)}")
+    prompt = build_prompt(question, contexts, detected_models, prompt_version="p3")
+    if scope:
+        prompt += "\n\n모델별 정보 (질문한 기능과 같은 행·소절에만 적용)\n" + "\n".join(scope)
+    return prompt
 
 
 class OpenAIEmbedder:

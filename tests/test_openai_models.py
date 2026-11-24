@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from brag.openai_models import OpenAIEmbedder, OpenAIResponseGenerator  # noqa: E402
+from brag.openai_models import OpenAIEmbedder, OpenAIResponseGenerator, build_official_prompt  # noqa: E402
 from brag.tracing import GenerationError, Trace  # noqa: E402
 
 
@@ -76,6 +76,14 @@ class OpenAIModels(unittest.TestCase):
                 with self.assertRaises(GenerationError):
                     OpenAIResponseGenerator("gpt-6-luna", client=client, sdk=SDK).generate("몇 매?", [], [], trace)
                 self.assertEqual(trace.calls, [])
+
+    def test_prompt_marks_absent_models_only_for_explicit_row_scope(self):
+        base = {"text": "명시적으로 지원하는 기종", "applicable_models": ["기종 A", "기종 B"],
+                "models_source": "document_default"}
+        row = {**base, "anchor_models_source": "table_cell_models", "anchor_applicable_models": ["기종 A"]}
+        prompt = build_official_prompt("기능을 지원하나요?", [row, base], ["기종 A", "기종 B"])
+        self.assertIn("[근거 1] 검색된 원문 행·소절의 모델 목록에 없음: 기종 B", prompt)
+        self.assertNotIn("[근거 2] 검색된 원문 행·소절의 모델 목록에 없음", prompt)
 
     def test_generation_stays_inside_remaining_request_budget(self):
         from unittest.mock import Mock, patch
