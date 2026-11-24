@@ -29,6 +29,8 @@ class SupportScope(unittest.TestCase):
         question = "유선 LAN 연결을 지원합니까?"
         self.assertIsNone(supported_scope_exclusion(question, "기종 B", [evidence]))
         evidence["section_title"] = "인터페이스 사양"
+        self.assertIsNone(supported_scope_exclusion(question, "기종 B", [evidence]))
+        evidence["section_title"] = "유선 LAN 인터페이스 사양"
         self.assertEqual(supported_scope_exclusion(question, "기종 B", [evidence]), (1, "LAN"))
         positive = {**evidence, "applicable_models": ["기종 B"]}
         self.assertIsNone(supported_scope_exclusion(question, "기종 B", [evidence, positive]))
