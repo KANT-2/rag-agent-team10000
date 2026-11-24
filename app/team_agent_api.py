@@ -28,6 +28,7 @@ from brag.official_pipeline import (  # noqa: E402
     answer,
     warmup,
 )
+from brag.request_budget import request_budget  # noqa: E402
 from brag.tracing import Trace  # noqa: E402
 
 GENERATION_MODEL = CONFIG["generation"]["model"]
@@ -188,17 +189,18 @@ async def invoke(request: InvokeRequest) -> InvokeResponse:
     trace = Trace()
 
     try:
-        result = await asyncio.wait_for(
-            asyncio.to_thread(
-                answer,
-                {
-                    "question": request.question,
-                    "question_id": request.request_id,
-                },
-                trace,
-            ),
-            timeout=REQUEST_TIMEOUT_S,
-        )
+        with request_budget(REQUEST_TIMEOUT_S):
+            result = await asyncio.wait_for(
+                asyncio.to_thread(
+                    answer,
+                    {
+                        "question": request.question,
+                        "question_id": request.request_id,
+                    },
+                    trace,
+                ),
+                timeout=REQUEST_TIMEOUT_S,
+            )
 
         return _build_response(result, trace)
 

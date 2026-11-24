@@ -101,5 +101,18 @@ class TeamAgentContract(unittest.TestCase):
         self.assertEqual(body["evidence"], [])
 
 
+    def test_request_deadline_returns_504(self):
+        with patch(
+            "app.team_agent_api.answer",
+            side_effect=TimeoutError("Deadline exceeded"),
+        ):
+            with TestClient(app) as client:
+                response = client.post(
+                    "/agent/invoke",
+                    json={"question": "test", "request_id": "timeout-1"},
+                )
+        self.assertEqual(response.status_code, 504)
+
+
 if __name__ == "__main__":
     unittest.main()

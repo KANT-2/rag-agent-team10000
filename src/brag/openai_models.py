@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Iterable
 
 from .generate import ANSWER_SCHEMA, SYSTEM_PROMPT, build_prompt, parse_output
+from .request_budget import request_timeout_kwargs
 from .tracing import GenerationError, RetrievalError, RetryableError, Trace
 
 
@@ -30,6 +31,7 @@ class OpenAIEmbedder:
         self.sdk = sdk
         self.model = model
         self.batch_size = batch_size
+        self.timeout_s = timeout_s
         self.client = client or sdk.OpenAI(timeout=timeout_s, max_retries=0)
 
     def _batch(self, texts: list[str]) -> Iterable[list[str]]:
@@ -48,6 +50,7 @@ class OpenAIEmbedder:
                     model=self.model,
                     input=batch,
                     encoding_format="float",
+                    **request_timeout_kwargs(self.timeout_s),
                 )
             except (self.sdk.APITimeoutError, self.sdk.APIConnectionError) as exc:
                 raise RetryableError(f"OpenAI 임베딩 연결 오류: {exc}", stage="retrieval") from exc
@@ -73,6 +76,7 @@ class OpenAIResponseGenerator:
         self.model = self.name = model
         self.reasoning_effort = reasoning_effort
         self.max_output_tokens = max_output_tokens
+        self.timeout_s = timeout_s
         self.client = client or sdk.OpenAI(timeout=timeout_s, max_retries=0)
 
     def generate(self, question: str, contexts: list[dict], detected_models: list[str], trace: Trace) -> dict:
@@ -84,6 +88,7 @@ class OpenAIResponseGenerator:
                 reasoning={"effort": self.reasoning_effort},
                 max_output_tokens=self.max_output_tokens,
                 store=False,
+                **request_timeout_kwargs(self.timeout_s),
                 text={
                     "format": {
                         "type": "json_schema",
