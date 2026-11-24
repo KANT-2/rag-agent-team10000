@@ -85,6 +85,14 @@ class OpenAIModels(unittest.TestCase):
         self.assertIn("[근거 1] 검색된 원문 행·소절의 모델 목록에 없음: 기종 B", prompt)
         self.assertNotIn("[근거 2] 검색된 원문 행·소절의 모델 목록에 없음", prompt)
 
+    def test_explicit_feature_section_and_shared_menu_have_different_scope(self):
+        feature = {"text": "직접 스캔 절차", "section_title": "문서 직접 스캔",
+                   "models_source": "section_related_models", "applicable_models": ["기종 A"]}
+        menu = {**feature, "section_title": "설정 테이블 (공통 메뉴)"}
+        prompt = build_official_prompt("직접 스캔을 지원합니까?", [feature, menu], ["기종 B"])
+        self.assertIn("[근거 1] 검색된 원문 행·소절의 모델 목록에 없음: 기종 B", prompt)
+        self.assertNotIn("[근거 2] 검색된 원문 행·소절의 모델 목록에 없음", prompt)
+
     def test_generation_stays_inside_remaining_request_budget(self):
         from unittest.mock import Mock, patch
 
