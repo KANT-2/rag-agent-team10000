@@ -1,0 +1,118 @@
+"""Short official answer contexts for unambiguous facts in the ranked manual pages."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterable
+from dataclasses import dataclass
+
+from .models import detect_models, document_for, strip_models
+from .support_scope import explicit_feature_scope
+
+
+VALUE_QUESTION = r"(?:얼마(?:예요|인가요|입니까|야)?|몇\s*(?:kg|mb|gb)(?:인가요|입니까|예요|야)?|(?:알려\s*주(?:세요|실래요)|궁금(?:해요|합니다))|(?:무엇|뭐)(?:인가요|입니까|예요|야)?)"
+YES_NO = r"(?:하나요|합니까|해요|하나|해|됩니까|되나요|되나|되요|돼요|있나요|있습니까|있어요|있나)"
+LAN_NAME = r"(?:유선\s*lan(?:\s*\(이더넷\))?|이더넷(?:\s*\(유선\s*lan\))?|랜선(?:\s*\(유선\s*lan\))?)"
+PATTERNS = (
+    ("printer_type", re.compile(r"(?:어떤\s*방식의\s*프린터(?:인가요|입니까|예요|야)|프린터\s*(?:유형|종류)(?:은|는|이|가)?\s*" + VALUE_QUESTION + ")")),
+    ("print_method", re.compile(r"인쇄\s*(?:방식|방법|기술)(?:은|는|이|가|을|를)?\s*" + VALUE_QUESTION)),
+    ("weight", re.compile(r"(?:(?:본체|제품)\s*)?(?:무게|중량)(?:\s*\(비품\s*포함\))?(?:은|는|이|가|을|를)?\s*" + VALUE_QUESTION)),
+    ("memory", re.compile(r"(?:(?:기본|표준)\s*)?메모리(?:\s*용량)?(?:은|는|이|가|을|를)?\s*" + VALUE_QUESTION)),
+    ("wired_lan", re.compile(LAN_NAME + r"(?:은|는|이|가|을|를|으로|로)?\s*(?:(?:공유기|라우터)에\s*)?(?:지원\s*" + YES_NO + r"|연결\s*(?:할\s*수\s*)?" + YES_NO + r"|(?:포트\s*)?" + YES_NO + ")")),
+)
+ROW_LABELS = {
+    "printer_type": {"프린터 유형"},
+    "print_method": {"인쇄 방법"},
+    "weight": {"무게", "중량(비품 포함)"},
+    "memory": {"메모리 용량"},
+}
+NUMBER_CELL = {
+    "weight": re.compile(r"(\d+(?:\.\d+)?)\s*(kg)", re.IGNORECASE),
+    "memory": re.compile(r"(\d+(?:\.\d+)?)\s*(MB|GB)", re.IGNORECASE),
+}
+
+
+@dataclass(frozen=True)
+class ManualFact:
+    chunk: dict
+    value: str
+    answer: str
+
+
+def _number_from_cell(value: str, model: str, field: str) -> str | None:
+    pattern = NUMBER_CELL[field]
+    plain = pattern.fullmatch(value)
+    if plain:
+        groups = [plain]
+    else:
+        groups = []
+        for group in value.split("•"):
+            if model not in detect_models(group)["targets"]:
+                continue
+            match = pattern.search(group)
+            if match is None or group[match.end():].strip():
+                return None
+            groups.append(match)
+    values = {(match[1], match[2].upper() if field == "memory" else "kg") for match in groups}
+    if len(values) != 1:
+        return None
+    number, unit = next(iter(values))
+    return f"{number} {unit}"
+
+
+def _fact(field: str, model: str, question: str, chunk: dict) -> ManualFact | None:
+    cells = [" ".join(cell.split()) for cell in (chunk.get("cells") or {}).values() if cell and cell.strip()]
+    if chunk.get("chunk_type") != "table_row" or len(cells) < 2:
+        return None
+    label, raw = cells[0], cells[-1]
+    if field == "wired_lan":
+        if chunk.get("subsection") != "인터페이스 사양" or not re.fullmatch(r"LAN(?:\s*\([^)]*\))?", label):
+            return None
+        scope = explicit_feature_scope(chunk)
+        if not scope:
+            return None
+        supported = model in scope
+        value = "지원" if supported else "미지원"
+        verb = "지원합니다" if supported else "지원하지 않습니다"
+        return ManualFact(chunk, value, f"{model} 모델은 유선 LAN(이더넷)을 {verb}.")
+
+    if chunk.get("subsection") != "일반 사양" or label not in ROW_LABELS[field]:
+        return None
+    if model not in (chunk.get("applicable_models") or ()):
+        return None
+    if field == "weight" and "비품" in question and "비품" not in label:
+        return None
+    if field == "memory" and cells[1:-1] != ["표준"]:
+        return None
+    if field in NUMBER_CELL:
+        value = _number_from_cell(raw, model, field)
+        if value is None:
+            return None
+        required_unit = re.search(r"몇\s*(mb|gb)", question)
+        if required_unit and not value.casefold().endswith(required_unit[1]):
+            return None
+    else:
+        if chunk.get("models_source") != "document_default" or not re.fullmatch(r"[가-힣 ]{2,48}", raw):
+            return None
+        value = raw
+    subject = {"weight": "본체 무게는", "memory": "표준 메모리는",
+               "printer_type": "프린터 유형은", "print_method": "인쇄 방식은"}[field]
+    condition = " (비품 포함)" if field == "weight" and "비품" in label else ""
+    return ManualFact(chunk, value, f"{model}의 {subject} {value}입니다.{condition}")
+
+
+def find_manual_fact(question: str, model: str, chunks: Iterable[dict]) -> ManualFact | None:
+    """질문 전체가 단일 항목에 해당하고 같은 문서의 지원되는 표 값이 일치할 때만 답변한다."""
+    text = strip_models(question).casefold().rstrip(" ?？.。!")
+    field = next((name for name, pattern in PATTERNS if pattern.fullmatch(text)), None)
+    if field is None:
+        return None
+    document = document_for(model)
+    matches: dict[str, ManualFact] = {}
+    for chunk in chunks:
+        if chunk.get("document_id") != document:
+            continue
+        fact = _fact(field, model, text, chunk)
+        if fact is not None:
+            matches.setdefault(fact.value, fact)
+    return next(iter(matches.values())) if len(matches) == 1 else None

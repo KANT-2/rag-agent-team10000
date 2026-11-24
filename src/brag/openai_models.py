@@ -25,6 +25,11 @@ OFFICIAL_SYSTEM_PROMPT = """당신은 Brother 프린터·복합기 기술지원 
 2. 기능에 명시된 적용 목록을 우선합니다. 질문 기종이 그 목록에 없으면 '미지원'이라고 답합니다. 조건이 붙은 설정 메뉴나 운영 체제 요구 사항만으로 기기의 기능 지원을 판단하지 않습니다. 없는 기능의 메뉴를 요청하면 해당 메뉴를 사용할 수 없다고 설명합니다.
 3. 요청한 항목을 하나라도 실제로 답했거나 미지원이 확인되면 "answered"입니다. 대체 방법과 원래 기능의 지원 여부에는 각각 근거를 연결합니다. 요청한 정보가 모두 확인되지 않으면 관련 안내가 있더라도 "no_evidence"와 빈 used_evidence를 반환합니다. 근거 번호는 used_evidence에만 넣습니다.
 4. 질문에 필요한 정보만 답합니다. 요청한 동작 및 측정 항목을 표 제목·행 이름과 대조하고, 급지 가능 길이와 실제 스캔 길이처럼 다른 수치를 구분합니다. 절차의 핵심 메뉴와 실행 버튼을 포함하고, 조작 대상이나 방향이 모호한 세부 내용은 확인되는 동작까지만 안내합니다."""
+MANUAL_FACT_SYSTEM_PROMPT = (
+    "Brother 설명서의 근거로 질문에 답합니다. 초안이 근거와 일치하면 해당 문장만 "
+    '반환하고 status는 "answered", used_evidence는 [1]로 설정합니다. '
+    '원문으로 확인할 수 없으면 "no_evidence"와 빈 근거를 반환합니다.'
+)
 
 
 def build_official_prompt(question: str, contexts: list[dict], detected_models: list[str]) -> str:
@@ -102,12 +107,19 @@ class OpenAIResponseGenerator:
         self.client = client or sdk.OpenAI(timeout=timeout_s, max_retries=0)
 
     def generate(self, question: str, contexts: list[dict], detected_models: list[str], trace: Trace) -> dict:
-        prompt = build_official_prompt(question, contexts, detected_models)
+        prepared = contexts[0].get("prepared_answer") if len(contexts) == 1 else None
+        if prepared:
+            context = contexts[0]
+            prompt = f"질문: {question}\n[근거 1] {context['text']}\n답변 초안: {prepared}"
+            instructions = MANUAL_FACT_SYSTEM_PROMPT
+        else:
+            prompt = build_official_prompt(question, contexts, detected_models)
+            instructions = OFFICIAL_SYSTEM_PROMPT
         timeout = trace.call_timeout(self.timeout_s)
         try:
             response = self.client.responses.create(
                 model=self.model,
-                instructions=OFFICIAL_SYSTEM_PROMPT,
+                instructions=instructions,
                 input=prompt,
                 reasoning={"effort": self.reasoning_effort},
                 max_output_tokens=self.max_output_tokens,

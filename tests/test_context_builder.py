@@ -74,6 +74,20 @@ class PageContexts(unittest.TestCase):
     def setUp(self):
         self.index = PageIndex(CHUNKS)
 
+    def test_only_neighbors_of_the_selected_groups_are_kept(self):
+        anchor = row("laser_ko:p0625:001", 625, "속도 | 30매", sub="인쇄 사양")
+        sibling = note("laser_ko:p0625:002", 625, "단면 기준", sub="인쇄 사양")
+        unrelated = row("laser_ko:p0625:003", 625, "중량 | 7 kg", sub="일반 사양")
+        chunks = [anchor, sibling, unrelated]
+        by_id = {chunk["chunk_id"]: chunk for chunk in chunks}
+        final = [{"chunk_id": anchor["chunk_id"]}]
+        context = build_page_contexts(final, by_id, PageIndex(chunks), keep_hit_groups=True)[0]
+        self.assertIn("단면 기준", context["text"])
+        self.assertNotIn("중량", context["text"])
+        final[0]["page_hits"] = [unrelated["chunk_id"]]
+        context = build_page_contexts(final, by_id, PageIndex(chunks), keep_hit_groups=True)[0]
+        self.assertIn("중량", context["text"])
+
     def test_alternative_table_rows_keep_the_media_and_same_input_limit(self):
         def spec(cid, route, tray, name, value):
             return row(cid, 625, value, sub="인쇄 용지 사양") | {

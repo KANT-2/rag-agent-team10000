@@ -78,6 +78,23 @@ class OpenAIModels(unittest.TestCase):
                     OpenAIResponseGenerator("gpt-6-luna", client=client, sdk=SDK).generate("몇 매?", [], [], trace)
                 self.assertEqual(trace.calls, [])
 
+    def test_prepared_fact_sends_only_its_evidence_and_records_measured_usage(self):
+        seen = []
+        response = SimpleNamespace(
+            status="completed", model="gpt-6-luna",
+            output_text=json.dumps({"status": "answered", "answer": "표준 메모리는 128 MB입니다.", "used_evidence": [1]}),
+            usage=SimpleNamespace(input_tokens=160, output_tokens=25),
+        )
+        client = SimpleNamespace(responses=SimpleNamespace(create=lambda **kwargs: seen.append(kwargs) or response))
+        trace = Trace()
+        evidence = [{"text": "메모리 용량 | 표준 | 128 MB", "prepared_answer": "표준 메모리는 128 MB입니다."}]
+        result = OpenAIResponseGenerator("gpt-6-luna", client=client, sdk=SDK).generate("메모리는요?", evidence, [], trace)
+        self.assertIn(evidence[0]["text"], seen[0]["input"])
+        self.assertIn(evidence[0]["prepared_answer"], seen[0]["input"])
+        self.assertNotIn("조건이 붙은 설정 메뉴", seen[0]["instructions"])
+        self.assertEqual(result["used_evidence"], [1])
+        self.assertEqual(trace.calls[0]["input_tokens"], 160)
+
     def test_prompt_marks_absent_models_only_for_explicit_row_scope(self):
         base = {"text": "명시적으로 지원하는 기종", "applicable_models": ["기종 A", "기종 B"],
                 "models_source": "document_default"}

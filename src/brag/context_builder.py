@@ -235,7 +235,7 @@ def page_hits(fused: list[dict], by_id: dict, depth: int = 50) -> dict[tuple[str
 
 def build_page_contexts(final: list[dict], by_id: dict, index: PageIndex, page_chars: int = 800,
                         max_hits_per_page: int = 3, notes_chars: int = 300,
-                        carry_scope_notes: bool = True) -> list[dict]:
+                        carry_scope_notes: bool = True, keep_hit_groups: bool = False) -> list[dict]:
     """final 의 순서대로 쪽마다 근거 하나. item["page_hits"](같은 쪽의 다른 검색 hit)가 있으면 함께
     중심으로 삼는다. 같은 쪽이 final 에 여러 번 있으면 처음 것 하나로 합친다."""
     contexts, done = [], set()
@@ -249,6 +249,10 @@ def build_page_contexts(final: list[dict], by_id: dict, index: PageIndex, page_c
         hit_limit = max(max_hits_per_page, item.get("required_context_hits", 0))
         selected_hits = hits[:hit_limit]
         members = select_members(selected_hits, index.pages[key], page_chars, notes_chars)
+        if keep_hit_groups:
+            hit_groups = {_group(c) for c in members if c["chunk_id"] in selected_hits}
+            if hit_groups:
+                members = [c for c in members if _group(c) in hit_groups]
         text, header, source = render_members(members)
         carried = carried_scope_notes(selected_hits, key, index, by_id) if carry_scope_notes else []
         if carried:

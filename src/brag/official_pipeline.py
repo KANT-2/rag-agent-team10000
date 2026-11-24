@@ -18,6 +18,7 @@ import yaml
 
 from .context_builder import (PageIndex, alternative_table_rows, build_page_contexts, diversify_pages,
                               named_table_rows, page_hits, page_of, scoped_table_rows)
+from .manual_facts import find_manual_fact
 from .models import detect_models, documents_for, strip_models
 from .openai_models import OpenAIEmbedder, OpenAIResponseGenerator
 from .retrieval import BM25Retriever, VectorRetriever, load_chunks, rrf_fuse
@@ -563,6 +564,7 @@ def _contexts(final: list[dict], by_id: dict) -> list[dict]:
             page_chars=cfg.get("context_page_chars", 800),
             max_hits_per_page=cfg.get("context_hits_per_page", 3),
             carry_scope_notes=cfg.get("context_carry_scope_notes", True),
+            keep_hit_groups=cfg.get("context_keep_hit_groups", False),
         )
     return [by_id[item["chunk_id"]] for item in selected]
 
@@ -604,12 +606,26 @@ def answer(question: dict, trace: Trace) -> dict:
         }
 
     _, by_id = _chunks()
-    contexts = _contexts(final, by_id)
+    fact = None
+    if (CONFIG["retrieval"].get("structured_spec_context") and len(found["targets"]) == 1
+            and not (found["unknown"] or found["out_of_scope"])):
+        pages = dict.fromkeys(page_of(by_id[item["chunk_id"]]) for item in final)
+        index = _page_index()
+        evidence = (chunk for page in pages for chunk in index.pages[page])
+        fact = find_manual_fact(text, found["targets"][0], evidence)
+    contexts = [{**fact.chunk, "prepared_answer": fact.answer}] if fact else _contexts(final, by_id)
     if trace.retrieval is not None:
         trace.retrieval["final_context_ids"] = [c["chunk_id"] for c in contexts]
         trace.retrieval["context_chunk_ids"] = [c.get("context_chunk_ids", [c["chunk_id"]]) for c in contexts]
+        trace.retrieval["answer_route"] = "manual_fact" if fact else "rag"
     generated = _generator().generate(text, contexts, found["targets"], trace)
-    if len(found["targets"]) == 1:
+    if fact:
+        if generated["status"] != "answered" or generated["answer"] != fact.answer or generated["used_evidence"] != [1]:
+            generated.update(
+                status="answered", answer=fact.answer, used_evidence=[1],
+                issues=[*generated.get("issues", []), "manual_fact_restored"],
+            )
+    elif len(found["targets"]) == 1:
         model = found["targets"][0]
         exclusion = supported_scope_exclusion(strip_models(text), model, contexts)
         if exclusion is not None:
