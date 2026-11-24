@@ -1,14 +1,15 @@
 """공식 OpenAI 어댑터 테스트. 실제 API를 호출하지 않는다."""
 import json
 import sys
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from brag.openai_models import OpenAIEmbedder, OpenAIResponseGenerator  # noqa: E402
-from brag.tracing import Trace  # noqa: E402
+from brag.openai_models import OpenAIEmbedder, OpenAIResponseGenerator, build_official_prompt  # noqa: E402
+from brag.tracing import GenerationError, Trace  # noqa: E402
 
 
 class FakeTimeout(Exception):
@@ -43,7 +44,7 @@ class OpenAIModels(unittest.TestCase):
         self.assertTrue(all(call["model"] == "text-embedding-3-small" for call in calls))
 
     def test_generation_records_actual_usage(self):
-        payload = {"status": "answered", "answer": "20매입니다.", "used_evidence": [1]}
+        payload = {"status": "answered", "answer": "20매입니다. [근거 2]", "used_evidence": [1]}
         response = SimpleNamespace(
             status="completed",
             model="gpt-6-luna",
@@ -57,11 +58,101 @@ class OpenAIModels(unittest.TestCase):
                     "applicable_models": [], "models_source": "document_default", "text": "최대 20매"}]
         result = OpenAIResponseGenerator("gpt-6-luna", client=client, sdk=SDK).generate("몇 매?", context, [], trace)
         self.assertEqual(result["answer"], "20매입니다.")
+        self.assertEqual(result["used_evidence"], [1])
         self.assertEqual(trace.calls[0]["input_tokens"], 120)
         self.assertEqual(trace.calls[0]["output_tokens"], 30)
         self.assertEqual(seen[0]["text"]["format"]["type"], "json_schema")
         self.assertEqual(seen[0]["reasoning"]["effort"], "low")
         self.assertIn("조건이 붙은 설정 메뉴", seen[0]["instructions"])
+
+    def test_usage_must_contain_real_counts(self):
+        payload = {"status": "answered", "answer": "20매입니다.", "used_evidence": [1]}
+        for usage in (None, SimpleNamespace(input_tokens=120),
+                      SimpleNamespace(input_tokens=0, output_tokens=0),
+                      SimpleNamespace(input_tokens=120, output_tokens=True)):
+            with self.subTest(usage=usage):
+                response = SimpleNamespace(status="completed", model="gpt-6-luna", output_text=json.dumps(payload), usage=usage)
+                client = SimpleNamespace(responses=SimpleNamespace(create=lambda **kwargs: response))
+                trace = Trace()
+                with self.assertRaises(GenerationError):
+                    OpenAIResponseGenerator("gpt-6-luna", client=client, sdk=SDK).generate("몇 매?", [], [], trace)
+                self.assertEqual(trace.calls, [])
+
+    def test_prepared_fact_sends_only_its_evidence_and_records_measured_usage(self):
+        seen = []
+        response = SimpleNamespace(
+            status="completed", model="gpt-6-luna",
+            output_text=json.dumps({"status": "answered", "answer": "표준 메모리는 128 MB입니다.", "used_evidence": [1]}),
+            usage=SimpleNamespace(input_tokens=160, output_tokens=25),
+        )
+        client = SimpleNamespace(responses=SimpleNamespace(create=lambda **kwargs: seen.append(kwargs) or response))
+        trace = Trace()
+        evidence = [{"text": "메모리 용량 | 표준 | 128 MB", "prepared_answer": "표준 메모리는 128 MB입니다."}]
+        result = OpenAIResponseGenerator("gpt-6-luna", client=client, sdk=SDK).generate("메모리는요?", evidence, [], trace)
+        self.assertIn(evidence[0]["text"], seen[0]["input"])
+        self.assertIn(evidence[0]["prepared_answer"], seen[0]["input"])
+        self.assertNotIn("조건이 붙은 설정 메뉴", seen[0]["instructions"])
+        self.assertEqual(result["used_evidence"], [1])
+        self.assertEqual(trace.calls[0]["input_tokens"], 160)
+
+    def test_immediate_action_question_starts_with_the_required_wait(self):
+        response = SimpleNamespace(
+            status="completed", model="gpt-6-luna",
+            output_text=json.dumps({"status": "answered",
+                                    "answer": "네. 약 1분 기다린 뒤 보고서를 다시 인쇄하세요.",
+                                    "used_evidence": [1]}),
+            usage=SimpleNamespace(input_tokens=160, output_tokens=25),
+        )
+        client = SimpleNamespace(responses=SimpleNamespace(create=lambda **kwargs: response))
+        generator = OpenAIResponseGenerator("gpt-6-luna", client=client, sdk=SDK)
+        for wait in ("기다린 뒤", "기다렸다가", "대기했다가", "후에"):
+            with self.subTest(wait=wait):
+                answer = f"약 1분 {wait} 보고서를 다시 인쇄하세요."
+                response.output_text = json.dumps({"status": "answered", "answer": f"네. {answer}", "used_evidence": [1]})
+                result = generator.generate("바로 다시 뽑아도 되나요?", [{"text": answer}], [], Trace())
+                self.assertEqual(result["answer"], answer)
+                self.assertEqual(result["used_evidence"], [1])
+
+    def test_prompt_marks_absent_models_only_for_explicit_row_scope(self):
+        base = {"text": "명시적으로 지원하는 기종", "applicable_models": ["기종 A", "기종 B"],
+                "models_source": "document_default"}
+        row = {**base, "anchor_models_source": "table_cell_models", "anchor_applicable_models": ["기종 A"]}
+        prompt = build_official_prompt("기능을 지원하나요?", [row, base], ["기종 A", "기종 B"])
+        self.assertIn("[근거 1] 검색된 원문 행·소절의 모델 목록에 없음: 기종 B", prompt)
+        self.assertNotIn("[근거 2] 검색된 원문 행·소절의 모델 목록에 없음", prompt)
+
+    def test_confirmed_subquestion_keeps_its_evidence_and_the_remaining_question(self):
+        contexts = [{"text": "유선 LAN 범위", "confirmed_fact": "이 모델은 유선 LAN을 지원하지 않습니다."},
+                    {"text": "Wi-Fi > WPS"}]
+        prompt = build_official_prompt("랜선 연결이 되나요? WPS 메뉴도 알려주세요.", contexts, ["기종 A"])
+        self.assertIn("[근거 1] 이 모델은 유선 LAN을 지원하지 않습니다.", prompt)
+        self.assertIn("WPS 메뉴도 알려주세요", prompt)
+        self.assertIn("Wi-Fi > WPS", prompt)
+
+    def test_explicit_feature_section_and_shared_menu_have_different_scope(self):
+        feature = {"text": "직접 스캔 절차", "section_title": "문서 직접 스캔",
+                   "models_source": "section_related_models", "applicable_models": ["기종 A"]}
+        menu = {**feature, "section_title": "설정 테이블 (공통 메뉴)"}
+        prompt = build_official_prompt("직접 스캔을 지원합니까?", [feature, menu], ["기종 B"])
+        self.assertIn("[근거 1] 검색된 원문 행·소절의 모델 목록에 없음: 기종 B", prompt)
+        self.assertNotIn("[근거 2] 검색된 원문 행·소절의 모델 목록에 없음", prompt)
+
+    def test_generation_stays_inside_remaining_request_budget(self):
+        from unittest.mock import Mock, patch
+
+        create = Mock(return_value=SimpleNamespace(
+            status="completed", model="gpt-6-luna",
+            output_text='{"status":"no_evidence","answer":"근거를 찾을 수 없습니다.","used_evidence":[]}',
+            usage=SimpleNamespace(input_tokens=100, output_tokens=10),
+        ))
+        client = SimpleNamespace(responses=SimpleNamespace(create=create))
+        generator = OpenAIResponseGenerator("gpt-6-luna", timeout_s=45, client=client, sdk=SDK)
+        with patch.object(time, "monotonic", return_value=10):
+            generator.generate("질문", [], [], Trace(deadline=12))
+            self.assertEqual(create.call_args.kwargs["timeout"], 2)
+            with self.assertRaises(TimeoutError):
+                generator.generate("질문", [], [], Trace(deadline=9))
+        self.assertEqual(create.call_count, 1)
 
 
 if __name__ == "__main__":

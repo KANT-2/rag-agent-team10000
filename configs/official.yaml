@@ -9,6 +9,7 @@ embedding:
   model: text-embedding-3-small
   batch_size: 128
   cache_dir: indexes
+  query_timeout_s: 12
 retrieval:
   # 별도 시험용에서 B Hybrid가 C 재정렬보다 1문항 높고 약 400ms 빨랐던 결과를 시작점으로 사용한다.
   bm25_k1: 1.2
@@ -16,13 +17,57 @@ retrieval:
   per_retriever_k: 50
   rrf_k: 60
   final_k: 5
-  context_k: 4
+  # 생성 모델에 주는 근거 수. context_mode=page 이면 final 의 쪽마다 근거 1개(최대 이 수).
+  context_k: 5
+  # Hit@5 는 쪽 단위다. 같은 PDF 쪽 청크는 쪽마다 이 개수만 상위에 둔다(나머지는 순서 유지한 채 뒤로). 0 = 끔.
+  max_chunks_per_page: 1
+  # page: 쪽마다 근거 1개 — 검색 hit(최대 context_hits_per_page 개)를 중심으로 같은 쪽의 표 행·안내문·각주를
+  #       context_page_chars 글자까지 읽는 순서로 넣는다. 적용 모델이 다른 행에는 [적용 모델: …] 표시.
+  # chunk: 청크 그대로(이전 방식).
+  context_mode: page
+  context_page_chars: 650
+  context_hits_per_page: 2
+  context_hit_depth: 50
+  # 표가 다음 쪽으로 이어질 때 앞쪽 표 머리의 범위 안내문(예: '이 기능은 MFC 모델에서 사용할 수 있습니다.')을 함께 넣는다.
+  context_carry_scope_notes: true
+  # 원문에 명확한 단일 사양·기능 지원 여부는 해당 근거와 답변 초안으로 생성한다.
+  structured_spec_context: true
+  # 검색에 걸린 청크와 같은 절·소제목에 속하는 인접 근거만 남긴다.
+  context_keep_hit_groups: true
   route_by_document: true
   strip_models: true
   # 사양 질문에서는 긴 모델 목록보다 표의 행 제목(인쇄 방법, 소비 전력, LAN 등)을
   # 별도 BM25 신호로 사용한다. 사용법 질문에는 적용하지 않는다.
-  spec_section_markers: ["사양"]
+  # 레이저 설명서의 소모품 표는 절 이름이 '부록 > 비품'(630~631쪽)이라 '사양' 표식에 걸리지 않는다(잉크젯은 '부록 > 소모품 사양').
+  # 절 경로는 공백으로 이어 붙여 비교하므로 '부록 비품'은 부록의 비품 표만 고른다(유지보수 장의 '비품 교체'는 제외).
+  spec_section_markers: ["사양", "부록 비품"]
   spec_label_weight: 2.0
+  # 사양 용어 목록에 없는 사양 질문(주소록·습도·ADF 매수 등)도 행 제목 신호를 받도록, 절차 질문(아래 패턴)이
+  # 아니면 같은 2.0 을 준다. 절차 질문은 spec_label_procedure_weight(0.0 = 끔).
+  # spec_label_default_weight 를 0.0 으로 두면 기존처럼 사양 용어가 있을 때만 켠다.
+  # (2026-11-23 BM25 쪽 실측 근거. 벡터 포함 공식 하이브리드는 미실행)
+  spec_label_default_weight: 2.0
+  spec_label_procedure_weight: 0.0
+  spec_procedure_patterns:
+    - '어떻게(?!\s*(되|돼|다르|다른|다릅|달라|차이))'   # '어떻게 되나요'(값), '어떻게 다른가요'(비교)는 제외
+    - '방법'
+    - '하려면'
+    - '절차|순서'
+    - '원인'
+    - '\[[^\]]+\]'                                     # LCD 메시지·메뉴 이름 [ ... ]
+    - '어디(에|서|로)'
+    - '(메시지|오류|에러)(가|는|를|이)?\s*(나|뜨|떠|떴|표시|계속|사라지)'
+    - '(설정|변경|해결|조치|교체|청소|등록|해제)(해야|하나요|하면|합니까|하려면)'
+  # 행 제목 신호는 표의 행만 색인한다(주석 문장 제외).
+  spec_rows_only: true
+  # 질문 쪽만 조사·어미·질문 틀 bigram을 뺀다(색인은 그대로). false 이면 기존 토큰화.
+  bm25_query_normalize: true
+  # 설정 방법을 물으면 같은 기종의 번호 매긴 단계에서 질문의 메뉴 이름을 직접 찾은 청크를 올린다.
+  procedure_step_boost: 0.25
+  # 오류 표의 조치가 매뉴얼의 단계형 절을 가리키면 같은 기종의 절차를 함께 검색한다.
+  related_procedure_k: 2
+  # 문장으로 나뉜 복합 질문은 문장별 BM25 후보를 보태 한 부분의 근거가 밀리는 일을 줄인다.
+  compound_part_weight: 0.65
   spec_intent_terms:
     - "방식의 프린터"
     - "프린터 유형"

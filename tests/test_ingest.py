@@ -53,6 +53,11 @@ class TextHelpers(unittest.TestCase):
 
 
 class ModelAssignment(unittest.TestCase):
+    def test_out_of_scope_group_records_reason(self):
+        result = assign_models(sec(), ["MFC-T935DW"], "본문", INKJET)
+        self.assertEqual(result["applicable_models"], [])
+        self.assertEqual(result.get("excluded_reason"), "out_of_scope_models_only")
+
     def test_section_related_models_keep_only_targets(self):
         r = assign_models(sec(["DCP-T830DW", "DCP-T835DW", "MFC-T930DW", "MFC-T935DW"]), None, "본문", INKJET)
         self.assertEqual(r["applicable_models"], ["DCP-T830DW", "DCP-T835DW", "MFC-T930DW"])
