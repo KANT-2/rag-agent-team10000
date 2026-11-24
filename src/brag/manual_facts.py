@@ -27,6 +27,8 @@ ADDRESS_BOOK_QUESTION = re.compile(
     r"누르(?:나요|면 되나요|니까)"
 )
 MENU_CHAIN = re.compile(r"^\s*\d+\.\s*(\[[^\]\r\n]+\](?:\s*>\s*\[[^\]\r\n]+\]){2,})", re.MULTILINE)
+MODEL_VALUE_GROUP = re.compile(r"\s*\(([A-Z0-9/ -]+)\)\s*(.+)")
+DISPLAY_IN_KOREA = re.compile(r"\(한국의 경우\)\s*(.+?)(?:\s*\(한국 제외\)|$)")
 PATTERNS = (
     ("printer_type", re.compile(r"(?:어떤\s*방식의\s*프린터(?:인가요|입니까|예요|야)|프린터\s*(?:유형|종류)(?:은|는|이|가)?\s*" + VALUE_QUESTION + ")")),
     ("print_method", re.compile(r"인쇄\s*(?:방식|방법|기술)(?:은|는|이|가|을|를)?\s*" + VALUE_QUESTION)),
@@ -42,12 +44,17 @@ COMPARISONS = (
         r"(?:(?:본체|제품)\s*)?(?:무게|중량)(?:\s*\(비품\s*포함\))?(?:은|는|이|가)?\s*"
         r"각각\s*" + VALUE_QUESTION
     )),
+    ("display_kr", re.compile(
+        r"한국\s*(?:사양|기준)(?:에서|으로|의)?\s*(?:lcd|액정 디스플레이)\s*"
+        r"(?:형식|종류)(?:을|를)?\s*비교(?:해\s*주세요|해\s*줘|해\s*주실래요)"
+    )),
 )
 ROW_LABELS = {
     "printer_type": {"프린터 유형"},
     "print_method": {"인쇄 방법"},
     "weight": {"무게", "중량(비품 포함)"},
     "memory": {"메모리 용량"},
+    "display_kr": {"액정 디스플레이(LCD)"},
 }
 NUMBER_CELL = {
     "weight": re.compile(r"(\d+(?:\.\d+)?)\s*(kg)", re.IGNORECASE),
@@ -83,6 +90,22 @@ def _number_from_cell(value: str, model: str, field: str) -> str | None:
     return f"{number} {unit}"
 
 
+def _korean_display_from_cell(value: str, model: str) -> str | None:
+    values = set()
+    for group in value.split("•"):
+        match = MODEL_VALUE_GROUP.fullmatch(group.strip())
+        if match is None or model not in {name.strip() for name in match[1].split("/")}:
+            continue
+        display = match[2]
+        if "한국" in display:
+            localized = DISPLAY_IN_KOREA.match(display)
+            if localized is None:
+                return None
+            display = localized[1]
+        values.add(re.sub(r"(?<=LCD)\s+\d+$", "", display.strip()))
+    return next(iter(values)) if len(values) == 1 else None
+
+
 def _fact(field: str, model: str, question: str, chunk: dict) -> ManualFact | None:
     cells = [" ".join(cell.split()) for cell in (chunk.get("cells") or {}).values() if cell and cell.strip()]
     if chunk.get("chunk_type") != "table_row" or len(cells) < 2:
@@ -105,9 +128,13 @@ def _fact(field: str, model: str, question: str, chunk: dict) -> ManualFact | No
         return None
     if field == "weight" and "비품" in question and "비품" not in label:
         return None
-    if field == "memory" and cells[1:-1] != ["표준"]:
+    if field in {"memory", "display_kr"} and cells[1:-1] != ["표준"]:
         return None
-    if field in NUMBER_CELL:
+    if field == "display_kr":
+        value = _korean_display_from_cell(raw, model)
+        if value is None:
+            return None
+    elif field in NUMBER_CELL:
         value = _number_from_cell(raw, model, field)
         if value is None:
             return None
@@ -119,7 +146,8 @@ def _fact(field: str, model: str, question: str, chunk: dict) -> ManualFact | No
             return None
         value = raw
     subject = {"weight": "본체 무게는", "memory": "표준 메모리는",
-               "printer_type": "프린터 유형은", "print_method": "인쇄 방식은"}[field]
+               "printer_type": "프린터 유형은", "print_method": "인쇄 방식은",
+               "display_kr": "한국 사양 LCD는"}[field]
     condition = " (비품 포함)" if field == "weight" and "비품" in label else ""
     return ManualFact(chunk, value, f"{model}의 {subject} {value}입니다.{condition}")
 

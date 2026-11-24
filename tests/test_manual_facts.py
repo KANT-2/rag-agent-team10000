@@ -84,3 +84,19 @@ class ManualFacts(unittest.TestCase):
                          "팩스 메모리 전송은 몇 페이지인가요?", "메모리 증설 방법을 알려주세요."):
             with self.subTest(question=question):
                 self.assertIsNone(find_manual_fact(f"{model} {question}", model, [row]))
+
+    def test_regional_display_comparison_keeps_every_value_for_the_requested_country(self):
+        models = ["HL-L2464DW", "MFC-L2805DW"]
+        row = specification("액정 디스플레이(LCD)",
+                            "• (HL-L2464DW/DCP-L2640DW) (한국의 경우) 10자 x 2줄 / 20자 x 2줄 "
+                            "(한국 제외) 16자 x 2줄 • (MFC-L2805DW) TFT 컬러 LCD 1",
+                            middle="표준")
+        question = "한국 기준으로 HL-L2464DW와 MFC-L2805DW의 LCD 종류를 비교해 주세요."
+        fact = find_manual_comparison(question, models, [row])
+        self.assertEqual(fact.value, "10자 x 2줄 / 20자 x 2줄 / TFT 컬러 LCD")
+        self.assertNotIn("16자", fact.answer)
+        self.assertIsNone(find_manual_comparison(question.replace("한국", "일본"), models, [row]))
+        ambiguous = specification("액정 디스플레이(LCD)",
+                                  "• (HL-L2464DW) (한국 제외) 16자 x 2줄 • (MFC-L2805DW) TFT 컬러 LCD",
+                                  middle="표준")
+        self.assertIsNone(find_manual_comparison(question, models, [ambiguous]))
