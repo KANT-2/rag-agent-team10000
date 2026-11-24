@@ -445,6 +445,7 @@ def _answer(question: dict, trace: Trace, generator: str | None = None, shared_r
     out = gen.generate(text, contexts, found["targets"], trace)
     meta["generator_model"] = out.get("served_model", gen.name)
     meta["used_evidence"] = out["used_evidence"]
+    meta["answer_issues"] = out.get("issues", [])
     cites = [citation(contexts[i - 1]) for i in out["used_evidence"]]
     if out["status"] == "no_evidence":
         return {"status": "no_evidence", "answer": out["answer"], "citations": cites, "meta": meta}

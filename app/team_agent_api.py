@@ -148,16 +148,19 @@ def _build_response(result: dict, trace: Trace) -> InvokeResponse:
         for item in retrieval.get("final_ranking", [])
     ][:20]
 
+    # 답 문장이 비어 기본 안내 문구를 쓰는 경우는 거부로 표시하고, 그 거부 문구에는 인용을 붙이지 않는다
+    # (generate.parse_output 의 empty_answer 정책과 같음. 명시적 no_evidence 의 부정 근거 인용은 그대로 둔다)
+    empty_answer = not (result.get("answer") or "").strip()
     response = InvokeResponse(
         answer=(
-            result.get("answer")
-            or "제공된 설명서에서 해당 정보를 확인할 수 없습니다."
+            "제공된 설명서에서 해당 정보를 확인할 수 없습니다."
+            if empty_answer else result["answer"]
         ),
-        evidence=[
+        evidence=[] if empty_answer else [
             Evidence.model_validate(item)
             for item in result.get("citations", [])[:5]
         ],
-        abstained=result.get("status") == "no_evidence",
+        abstained=result.get("status") == "no_evidence" or empty_answer,
         retrieved_chunk_ids=chunk_ids,
         usage=Usage(
             model=GENERATION_MODEL,
