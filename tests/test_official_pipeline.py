@@ -110,6 +110,34 @@ class OfficialAnswerRouting(unittest.TestCase):
         self.assertFalse(_asks_for_current_router_password("공유기의 현재 무선 비밀번호를 어디에서 확인하나요?"))
         self.assertFalse(_asks_for_current_router_password("공유기의 기본 무선 비밀번호는 무엇인가요?"))
 
+    def test_current_device_ip_is_refused_without_manual_citations(self):
+        for text in (
+            "지금 프린터에 설정된 IP 주소는 몇 번인가요?",
+            "현재 연결된 복합기의 IPv6 주소를 숫자만 알려 주세요.",
+            "프린터에 배정된 실제 IPv4 주소 값은 무엇인가요?",
+            "내 DCP-T830DW에 지금 잡힌 아이피가 뭐죠?",
+        ):
+            with self.subTest(text=text):
+                result, retrieve, generator = self._run(text)
+                self.assertEqual(result["status"], "no_evidence")
+                self.assertEqual(result["citations"], [])
+                self.assertIn("실제 IP 주소", result["answer"])
+                retrieve.assert_not_called()
+                generator.generate.assert_called_once()
+
+    def test_ip_manual_guidance_and_compound_questions_still_search(self):
+        for text in (
+            "지금 IP 주소를 메뉴 어디에서 확인하나요?",
+            "공장 초기 IP 주소는 무엇인가요?",
+            "현재 IP가 0.0.0.0이면 어떻게 하나요?",
+            "DHCP로 할당한 초기 IP 주소 예시는 무엇인가요?",
+            "현재 무선 연결 방법과 임시 IP 주소를 알려 주세요.",
+            "무게는? 그리고 현재 IP는 뭔가요?",
+        ):
+            with self.subTest(text=text):
+                _, retrieve, _ = self._run(text)
+                retrieve.assert_called_once()
+
     def test_unknown_model_only_abstains_without_retrieval(self):
         for text in ["MFC-J4540DW의 무게는?", "DCP-T830DWXL의 무게는?", "HL-L2350DW 무게는?"]:
             out, retrieve, fake = self._run(text)

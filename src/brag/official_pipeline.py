@@ -93,6 +93,20 @@ MENU_TITLE_COMMON = {"메뉴", "방법", "설정", "순서", "단계", "사용",
 EXACT_MANUAL_VALUE = re.compile(r"(?<![\w.])(?:\d+(?:\.\d+){2,}|[A-Z]{2,5}-[A-Z]?\d{2,6})(?![A-Za-z0-9.])")
 ROUTER_PASSWORD = re.compile(r"(?:공유기|라우터).*?(?:비밀번호|비번|암호|네트워크\s*키)", re.IGNORECASE)
 PASSWORD_GUIDANCE = re.compile(r"기본|초기|어디|찾는|변경|재설정|설정\s*(?:법|방법)|바꾸|어떻게\s*확인")
+LIVE_SETTING = re.compile(r"현재|지금|실제|(?:할당|배정)\s*(?:된|받은|한)")
+IP_VALUE_REQUEST = re.compile(
+    r"(?<![A-Za-z0-9])(?:ip(?:v[46])?|아이피)(?![A-Za-z0-9])\s*(?:주소)?\s*(?:값)?\s*"
+    r"(?:은|는|이|가|을|를)?\s*(?:혹시\s*)?(?:숫자만\s*)?"
+    r"(?:무엇(?:인가요|입니까|이죠)?|뭐(?:예요|죠|야|인가요)?|"
+    r"몇\s*번(?:이에요|인가요|입니까|이죠)?|얼마(?:예요|인가요|입니까)?|"
+    r"알려\s*주(?:세요|실래요)|알려\s*줘|궁금(?:해요|합니다)|어떻게\s*되(?:나요|죠))"
+    r"[?？.!。\s]*$",
+    re.IGNORECASE,
+)
+IP_MANUAL_REQUEST = re.compile(
+    r"기본|초기|공장|예시|예제|설명서(?:에|의)|매뉴얼(?:에|의)|어디|방법|절차|순서|경로|변경|"
+    r"재설정|바꾸|어떻게\s*확인|[?？]\s*\S|(?:그리고|또한|및|각각|함께)\s"
+)
 
 
 @lru_cache(maxsize=1)
@@ -666,6 +680,12 @@ def _asks_for_current_router_password(question: str) -> bool:
                 and not _compound_parts(question))
 
 
+def _asks_for_current_device_ip(question: str) -> bool:
+    """매뉴얼에 없는 현재 주소값만 요구하는 질문을 구별한다."""
+    return bool(IP_VALUE_REQUEST.search(question) and LIVE_SETTING.search(question)
+                and not IP_MANUAL_REQUEST.search(question) and not _compound_parts(question))
+
+
 def answer(question: dict, trace: Trace) -> dict:
     text = question["question"]
     found = detect_models(text)
@@ -676,6 +696,8 @@ def answer(question: dict, trace: Trace) -> dict:
         refusal = "요청한 제품은 이번 평가 대상 10개 모델에 포함되지 않습니다."
     elif _asks_for_current_router_password(text):
         refusal = "현재 공유기에 설정된 실제 무선 비밀번호는 제공된 설명서에서 확인할 수 없습니다."
+    elif _asks_for_current_device_ip(text):
+        refusal = "기기에 현재 할당된 실제 IP 주소는 제공된 설명서에서 확인할 수 없습니다."
     if refusal:
         generated = _generator().generate(text, [], found["targets"], trace)
         return {
