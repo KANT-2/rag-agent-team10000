@@ -62,6 +62,28 @@ class SupportScopeRegression(unittest.TestCase):
             "기종 B", [context],
         ), (1, "FTP로 스캔"))
 
+    def test_same_operation_with_multiple_protocols_not_overridden(self):
+        context = {
+            "section_title": "FTP로 스캔",
+            "models_source": "section_related_models",
+            "applicable_models": ["기종 A"],
+        }
+        self.assertIsNone(supported_scope_exclusion(
+            "FTP 스캔과 SMB 스캔이 가능한가요?",
+            "기종 B", [context],
+        ))
+
+    def test_same_operation_with_compact_protocol_list_not_overridden(self):
+        context = {
+            "section_title": "FTP로 스캔",
+            "models_source": "section_related_models",
+            "applicable_models": ["기종 A"],
+        }
+        self.assertIsNone(supported_scope_exclusion(
+            "FTP와 SMB로 스캔할 수 있나요?",
+            "기종 B", [context],
+        ))
+
     def test_table_connection_type_mismatch(self):
         context = {
             "section_title": "유선 LAN 인터페이스 사양",
@@ -85,3 +107,37 @@ class SupportScopeRegression(unittest.TestCase):
             "유선 LAN 연결을 지원합니까?",
             "기종 B", [context],
         ), (1, "LAN"))
+
+    def test_unspecified_table_connection_type_not_overridden(self):
+        context = {
+            "section_title": "인터페이스 사양",
+            "models_source": "section_related_models",
+            "applicable_models": ["기종 A"],
+            "cells": {"label": "LAN"},
+        }
+        self.assertIsNone(supported_scope_exclusion(
+            "무선 LAN 연결을 지원합니까?",
+            "기종 B", [context],
+        ))
+
+    def test_fax_direction_is_one_operation(self):
+        context = {
+            "section_title": "Windows용 PC-FAX 송신",
+            "models_source": "section_related_models",
+            "applicable_models": ["기종 A"],
+        }
+        self.assertEqual(supported_scope_exclusion(
+            "PC-FAX로 팩스 송신할 수 있나요?",
+            "기종 B", [context],
+        ), (1, "Windows용 PC-FAX 송신"))
+
+    def test_multiple_fax_directions_not_overridden(self):
+        context = {
+            "section_title": "Windows용 PC-FAX 송신",
+            "models_source": "section_related_models",
+            "applicable_models": ["기종 A"],
+        }
+        self.assertIsNone(supported_scope_exclusion(
+            "PC-FAX로 팩스 송신과 수신을 할 수 있나요?",
+            "기종 B", [context],
+        ))

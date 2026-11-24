@@ -8,7 +8,8 @@ CODE = re.compile(r"[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*")
 UPPER_PREFIX = re.compile(r"^[A-Z]{2,}-")
 AVAILABILITY = re.compile(r"지원|가능|할\s*수\s*있|쓰나요|있나요|있습니까|되나요|됩니까")
 OTHER_INTENT = re.compile(r"어떻게|어디|방법|절차|각각|비교|설정값|몇\s*장|얼마")
-OPERATIONS = ("인쇄", "스캔", "팩스", "복사", "인증", "송신", "수신")
+OPERATIONS = ("인쇄", "스캔", "복사", "인증")
+FEATURE_JOIN = re.compile(r"와|과|및|또는|혹은|[/·,]")
 
 
 def explicit_feature_scope(context: dict) -> set[str] | None:
@@ -26,8 +27,36 @@ def _acronyms(text: str) -> set[str]:
 
 def _same_operation(codes: set[str], section: str, operations: set[str]) -> bool:
     return any(term in section for term in operations) or (
-        "팩스" in operations and any(code.endswith("-fax") for code in codes)
+        any(term.startswith("팩스") for term in operations)
+        and any(code.endswith("-fax") for code in codes)
     )
+
+
+def _operation_intents(text: str) -> set[str]:
+    """Group words that describe one operation, such as ``팩스 송신``."""
+    operations = {term for term in OPERATIONS if term in text}
+    if "팩스" in text:
+        directions = {term for term in ("송신", "수신") if term in text}
+        operations.update(f"팩스 {term}" for term in directions)
+        if not directions:
+            operations.add("팩스")
+    else:
+        operations.update(term for term in ("송신", "수신") if term in text)
+    return operations
+
+
+def _has_joined_feature_codes(text: str, codes: set[str]) -> bool:
+    """Detect separately joined protocol/features without treating every conjunction as ambiguous."""
+    matches = [
+        match for match in CODE.finditer(text)
+        if match.group(0).casefold() in codes
+    ]
+    for left, right in zip(matches, matches[1:]):
+        if left.group(0).casefold() == right.group(0).casefold():
+            continue
+        if FEATURE_JOIN.search(text[left.end():right.start()]):
+            return True
+    return False
 
 
 FEATURE_QUALIFIERS = {
@@ -66,6 +95,8 @@ def _feature_qualifiers_match(question: str, section: str) -> bool:
             if re.search(pattern, question, re.IGNORECASE)
         }
 
+        if requested and not expected:
+            return False
         if not expected:
             continue
 
@@ -87,7 +118,9 @@ def supported_scope_exclusion(question: str, model: str, contexts: list[dict]) -
     codes = _acronyms(question)
     if not codes:
         return None
-    operations = {term for term in OPERATIONS if term in question}
+    if _has_joined_feature_codes(question, codes):
+        return None
+    operations = _operation_intents(question)
     if len(operations) > 1:
         return None
     evidence = None
