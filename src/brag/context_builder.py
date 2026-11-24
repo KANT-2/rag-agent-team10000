@@ -53,6 +53,25 @@ def scoped_table_rows(page_chunks: list[dict], hits: list[str], targets: list[st
     return [cid for _, _, cid in sorted(matches)] if len(matches) >= 2 else []
 
 
+def named_table_rows(page_chunks: list[dict], anchor: dict, question: str) -> list[str]:
+    """머리글을 공유하는 표에서 질문에 직접 나온 항목 이름이 있는 행을 찾는다."""
+    anchor_cells = anchor.get("cells") or {}
+    group = next(iter(anchor_cells.values()), None)
+    if not group:
+        return []
+    rows = []
+    for chunk in page_chunks:
+        values = list((chunk.get("cells") or {}).values())
+        if not values or values[0] != group:
+            continue
+        names = {word.casefold() for cell in values[1:] if cell and len(cell) <= 24
+                 for word in re.findall(r"[가-힣A-Za-z]{2,}", cell)}
+        rows.append((chunk["chunk_id"], names))
+    counts = Counter(name for _, names in rows for name in names)
+    folded_question = question.casefold()
+    return [cid for cid, names in rows if any(counts[name] == 1 and name in folded_question for name in names)]
+
+
 def page_of(chunk: dict) -> tuple[str, int]:
     return (chunk["document_id"], int(chunk["page_pdf"]))
 
@@ -203,9 +222,11 @@ def build_page_contexts(final: list[dict], by_id: dict, index: PageIndex, page_c
             continue
         done.add(key)
         hits = [anchor["chunk_id"]] + [h for h in item.get("page_hits") or [] if h != anchor["chunk_id"]]
-        members = select_members(hits[:max_hits_per_page], index.pages[key], page_chars, notes_chars)
+        hit_limit = max(max_hits_per_page, item.get("required_context_hits", 0))
+        selected_hits = hits[:hit_limit]
+        members = select_members(selected_hits, index.pages[key], page_chars, notes_chars)
         text, header, source = render_members(members)
-        carried = carried_scope_notes(hits[:max_hits_per_page], key, index, by_id) if carry_scope_notes else []
+        carried = carried_scope_notes(selected_hits, key, index, by_id) if carry_scope_notes else []
         if carried:
             lead = [f"(PDF {c['page_pdf']}쪽에서 이어지는 표의 안내) {_body(c)}" for c in carried]
             text = "\n".join(dict.fromkeys(lead)) + "\n" + text

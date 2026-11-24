@@ -174,6 +174,18 @@ class ScopedTableRows(unittest.TestCase):
                                      ["MFC-L2805DW"], "한국에서 산 모델의 소모품을 알려 주세요.")
         self.assertEqual(selected, ["regional", "standard"])
 
+    def test_named_rows_come_from_the_same_table_group(self):
+        from brag.context_builder import named_table_rows
+
+        rows = [
+            {"chunk_id": "paper", "cells": {"group": "급지 슬롯", "item": "일반 용지"}},
+            {"chunk_id": "photo", "cells": {"group": "급지 슬롯", "item": "광택지 2, Photo 2"}},
+            {"chunk_id": "thick", "cells": {"group": "급지 슬롯", "item": "두꺼운 용지"}},
+            {"chunk_id": "other", "cells": {"group": "다른 용지함", "item": "광택지 2, Photo 2"}},
+        ]
+        found = named_table_rows(rows, rows[0], "급지 슬롯에 광택지를 몇 장까지 넣나요?")
+        self.assertEqual(found, ["photo"])
+
 
 if __name__ == "__main__":
     unittest.main()

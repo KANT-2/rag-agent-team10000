@@ -16,7 +16,7 @@ from pathlib import Path
 
 import yaml
 
-from .context_builder import PageIndex, build_page_contexts, diversify_pages, page_hits, page_of, scoped_table_rows
+from .context_builder import PageIndex, build_page_contexts, diversify_pages, named_table_rows, page_hits, page_of, scoped_table_rows
 from .models import detect_models, documents_for, strip_models
 from .openai_models import OpenAIEmbedder, OpenAIResponseGenerator
 from .retrieval import BM25Retriever, VectorRetriever, load_chunks, rrf_fuse
@@ -297,9 +297,35 @@ def _linked_procedures(fused: list[dict], by_id: dict, question: str,
 
 
 def _compound_parts(question: str) -> list[str]:
-    parts = [part.strip() for part in re.split(r"[?？]|\s+(?:그리고|또한)\s+", question)]
+    split = r"[?？]|\s+(?:그리고|또한)\s+|[와과]\s+(?=[^?？]*(?:각각|비교))"
+    parts = [part.strip() for part in re.split(split, question)]
     parts = [part for part in parts if len(part.split()) >= 3]
     return parts[:3] if len(parts) > 1 else []
+
+
+def _alternate_procedure(fused: list[dict], by_id: dict, parts: list[str], targets: list[str]) -> dict | None:
+    """첫 기능이 적용되지 않을 때, 같은 장의 해당 모델 조작 절을 찾는다."""
+    if len(targets) != 1 or len(parts) < 2 or not _is_procedure_question(parts[-1]):
+        return None
+    if not re.search(r"지원|가능|있나|있습|되나|됩니", parts[0]):
+        return None
+    model = targets[0]
+    query_terms = set(query_tokens(parts[-1]))
+    for row in fused[:5]:
+        source = by_id[row["chunk_id"]]
+        path = source.get("section_path") or []
+        applies = source.get("applicable_models") or []
+        if len(path) < 3 or source.get("models_source") != "section_related_models" or not applies or model in applies:
+            continue
+        alternatives = [chunk for _, chunk in _procedure_index()
+                        if chunk["document_id"] == source["document_id"]
+                        and model in chunk.get("applicable_models", ())
+                        and chunk.get("section_path", [])[:-1] == path[:-1]
+                        and chunk.get("section_path") != path]
+        if alternatives:
+            return max(alternatives, key=lambda c: (len(query_terms & set(tokenize(c["text"]))),
+                                                    -len(c["applicable_models"])))
+    return None
 
 
 def retrieve(question: str, found: dict, trace: Trace) -> list[dict]:
@@ -344,8 +370,10 @@ def retrieve(question: str, found: dict, trace: Trace) -> list[dict]:
     weights = {"bm25_spec_labels": spec_weight} if spec_weight > 0 else {}
     part_weight = cfg.get("compound_part_weight", 0)
     part_rankings = []
+    parts = []
     if part_weight > 0:
-        for index, part in enumerate(_compound_parts(rewritten or question)):
+        parts = _compound_parts(rewritten or question)
+        for index, part in enumerate(parts):
             key = f"bm25_part_{index + 1}"
             rankings[key] = bm25.search(part, k=cfg["per_retriever_k"], doc_ids=documents)
             part_rankings.append(rankings[key])
@@ -363,6 +391,9 @@ def retrieve(question: str, found: dict, trace: Trace) -> list[dict]:
             first_for_each_part = [pages[page][0] for pages in part_page_hits if page in pages]
             hits[page] = list(dict.fromkeys(first_for_each_part + candidates))
     procedures = _linked_procedures(fused, by_id, question, found["targets"], cfg.get("related_procedure_k", 0))
+    alternate = _alternate_procedure(fused, by_id, parts, found["targets"])
+    if alternate and page_of(alternate) not in {page_of(procedure) for procedure in procedures}:
+        procedures.append(alternate)
     if procedures:
         linked_pages = {page_of(procedure) for procedure in procedures}
         ranked = [item for item in ranked if page_of(by_id[item["chunk_id"]]) not in linked_pages]
@@ -380,10 +411,16 @@ def retrieve(question: str, found: dict, trace: Trace) -> list[dict]:
         page = page_of(chunk)
         item["page_hits"] = hits.get(page, [item["chunk_id"]])
         if part_rankings and chunk.get("chunk_type") == "table_row":
-            scoped = scoped_table_rows(_page_index().pages[page], item["page_hits"], found["targets"], question)
+            page_chunks = _page_index().pages[page]
+            scoped = scoped_table_rows(page_chunks, item["page_hits"], found["targets"], question)
             if scoped:
                 item["context_anchor_id"] = scoped[0]
                 item["page_hits"] = scoped
+                item["required_context_hits"] = min(3, len(scoped))
+            else:
+                named = named_table_rows(page_chunks, chunk, question)
+                item["page_hits"] = list(dict.fromkeys(named + item["page_hits"]))
+                item["required_context_hits"] = min(3, len(set(named) | {item["chunk_id"]}))
 
     trace.retrieval = {
         "retriever": "official_hybrid_openai+route" if documents else "official_hybrid_openai",
