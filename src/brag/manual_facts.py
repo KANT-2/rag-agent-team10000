@@ -27,6 +27,15 @@ PATTERNS = (
     ("memory", re.compile(r"(?:(?:기본|표준)\s*)?메모리(?:\s*용량)?(?:은|는|이|가|을|를)?\s*" + VALUE_QUESTION)),
     ("wired_lan", re.compile(LAN_NAME + r"(?:은|는|이|가|을|를|으로|로)?\s*(?:(?:공유기|라우터)에\s*)?(?:지원\s*" + YES_NO + r"|연결\s*(?:할\s*수\s*)?" + YES_NO + r"|(?:포트\s*)?" + YES_NO + ")")),
 )
+COMPARISONS = (
+    ("wired_lan", re.compile(
+        r"(?:중\s*)?" + LAN_NAME + r"(?:을|를)?\s*지원하는\s*모델(?:은|이)?\s*" + VALUE_QUESTION
+    )),
+    ("weight", re.compile(
+        r"(?:(?:본체|제품)\s*)?(?:무게|중량)(?:\s*\(비품\s*포함\))?(?:은|는|이|가)?\s*"
+        r"각각\s*" + VALUE_QUESTION
+    )),
+)
 ROW_LABELS = {
     "printer_type": {"프린터 유형"},
     "print_method": {"인쇄 방법"},
@@ -136,4 +145,23 @@ def find_manual_fact(question: str, model: str, chunks: Iterable[dict]) -> Manua
         fact = _fact(field, model, text, chunk)
         if fact is not None:
             matches.setdefault(fact.value, fact)
+    return next(iter(matches.values())) if len(matches) == 1 else None
+
+
+def find_manual_comparison(question: str, models: list[str], chunks: Iterable[dict]) -> ManualFact | None:
+    """두 기종의 같은 항목을 원문 표의 한 행에서 각각 확인할 수 있을 때만 비교한다."""
+    text = strip_models(question).casefold().rstrip(" ?？.。!")
+    field = next((name for name, pattern in COMPARISONS if pattern.fullmatch(text)), None)
+    documents = {document_for(model) for model in models}
+    if field is None or len(models) != 2 or None in documents or len(documents) != 1:
+        return None
+    matches: dict[tuple[str, ...], ManualFact] = {}
+    for chunk in chunks:
+        if chunk.get("document_id") not in documents:
+            continue
+        facts = [fact for model in models if (fact := _fact(field, model, text, chunk)) is not None]
+        if len(facts) == len(models):
+            key = tuple(fact.value for fact in facts)
+            answer = " ".join(fact.answer for fact in facts)
+            matches.setdefault(key, ManualFact(chunk, " / ".join(key), answer))
     return next(iter(matches.values())) if len(matches) == 1 else None

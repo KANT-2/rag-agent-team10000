@@ -4,7 +4,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from brag.manual_facts import find_manual_fact
+from brag.manual_facts import find_manual_comparison, find_manual_fact
 
 
 MODELS = ["HL-L2464DW", "DCP-L2640DW", "MFC-L2805DW"]
@@ -50,6 +50,19 @@ class ManualFacts(unittest.TestCase):
         self.assertIsNone(find_manual_fact("HL-L2464DW 유선 LAN 지원하나요?", "HL-L2464DW",
                                            [{**row, "models_source": "document_default"}]))
         self.assertIsNone(find_manual_fact("DCP-T830DW 유선 LAN 지원하나요?", "DCP-T830DW", [row]))
+
+    def test_comparison_requires_one_row_that_supports_both_facts(self):
+        models = ["HL-L2464DW", "DCP-L2640DW"]
+        row = specification("중량(비품 포함)", "• (HL-L2464DW) 10.1 kg • (DCP-L2640DW) 11.4 kg")
+        question = "HL-L2464DW와 DCP-L2640DW 본체 중량은 각각 얼마입니까?"
+        fact = find_manual_comparison(question, models, [row])
+        self.assertEqual(fact.value, "10.1 kg / 11.4 kg")
+        self.assertIsNone(find_manual_comparison(question + " LAN 연결도 되나요?", models, [row]))
+        self.assertIsNone(find_manual_comparison(question, [models[0], "DCP-T830DW"], [row]))
+        wired = specification("LAN", "10Base-T/100Base-TX", models=["DCP-L2640DW"],
+                              source="table_cell_models", subsection="인터페이스 사양")
+        question = "HL-L2464DW와 DCP-L2640DW 중 유선 LAN을 지원하는 모델은 무엇입니까?"
+        self.assertEqual(find_manual_comparison(question, models, [wired]).value, "미지원 / 지원")
 
     def test_ambiguous_rows_and_non_scalar_requests_keep_the_existing_path(self):
         row = specification("메모리 용량", "128 MB", middle="표준", source="document_default")

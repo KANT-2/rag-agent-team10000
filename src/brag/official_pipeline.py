@@ -18,7 +18,7 @@ import yaml
 
 from .context_builder import (PageIndex, alternative_table_rows, build_page_contexts, diversify_pages,
                               named_table_rows, page_hits, page_of, scoped_table_rows)
-from .manual_facts import find_manual_fact
+from .manual_facts import find_manual_comparison, find_manual_fact
 from .models import detect_models, documents_for, strip_models
 from .openai_models import OpenAIEmbedder, OpenAIResponseGenerator
 from .retrieval import BM25Retriever, VectorRetriever, load_chunks, rrf_fuse
@@ -606,15 +606,18 @@ def answer(question: dict, trace: Trace) -> dict:
         }
 
     fact = partial_fact = None
-    if (CONFIG["retrieval"].get("structured_spec_context") and len(found["targets"]) == 1
+    if (CONFIG["retrieval"].get("structured_spec_context") and len(found["targets"]) in {1, 2}
             and not (found["unknown"] or found["out_of_scope"])):
         try:
             chunks = _chunks()[0]
-            model = found["targets"][0]
-            fact = find_manual_fact(text, model, chunks)
-            parts = _compound_parts(strip_models(text))
-            if fact is None and parts:
-                partial_fact = find_manual_fact(parts[0], model, chunks)
+            if len(found["targets"]) == 2:
+                fact = find_manual_comparison(text, found["targets"], chunks)
+            else:
+                model = found["targets"][0]
+                fact = find_manual_fact(text, model, chunks)
+                parts = _compound_parts(strip_models(text))
+                if fact is None and parts:
+                    partial_fact = find_manual_fact(parts[0], model, chunks)
         except FileNotFoundError as exc:
             raise RetrievalError(str(exc)) from exc
     lookup = fact or partial_fact

@@ -20,7 +20,10 @@ TRAILING_REFERENCE = re.compile(
     r"(?=[ \t]*(?:[.,!?。]|$))", re.MULTILINE,
 )
 IMMEDIATE_REQUEST = re.compile(r"(?:바로|즉시|곧바로)[^?？\n]{0,40}(?:[아어해]도\s*되|할\s*수\s*있)")
-WAIT_BEFORE_ACTION = re.compile(r"\d+\s*(?:초|분|시간)(?:\s*정도)?\s*(?:기다린|대기한)\s*(?:뒤|후|다음)")
+WAIT_BEFORE_ACTION = re.compile(
+    r"\d+\s*(?:초|분|시간)(?:\s*(?:정도|이상))?\s*(?:"
+    r"(?:기다린|대기한|경과)\s*(?:뒤|후|다음)|기다렸다가|대기했다가|지나면|후에?)"
+)
 LEADING_YES = re.compile(r"^(?:네|예)[.,]\s*")
 
 OFFICIAL_SYSTEM_PROMPT = """당신은 Brother 프린터·복합기 기술지원 상담원입니다.
