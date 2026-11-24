@@ -6,16 +6,14 @@
 """
 from __future__ import annotations
 
-import re
 from typing import Iterable
 
 from .generate import ANSWER_SCHEMA, build_prompt, parse_output
+from .support_scope import explicit_feature_scope
 from .tracing import GenerationError, RetrievalError, RetryableError, Trace
 
 
 RETRYABLE_HTTP_STATUS = {500, 502, 503, 504}
-FEATURE_SCOPE_SOURCES = {"table_cell_models", "subsection_scope", "adf_usage_section", "section_related_models"}
-MENU_TABLE = re.compile(r"^(?:설정|기능)\s*(?:표|테이블)")
 
 OFFICIAL_SYSTEM_PROMPT = """당신은 Brother 프린터·복합기 기술지원 상담원입니다.
 1. [근거]에 있는 사실만 한국어로 답합니다. 질문 기종과 근거의 모델을 대조합니다. 한 쪽에 모델별 행이 섞이면 줄 앞의 [적용 모델] 표시가 머리말보다 우선합니다.
@@ -27,10 +25,9 @@ OFFICIAL_SYSTEM_PROMPT = """당신은 Brother 프린터·복합기 기술지원 
 def build_official_prompt(question: str, contexts: list[dict], detected_models: list[str]) -> str:
     scope = []
     for number, context in enumerate(contexts, 1):
-        source = context.get("anchor_models_source", context.get("models_source"))
-        if source not in FEATURE_SCOPE_SOURCES or MENU_TABLE.match(context.get("section_title") or ""):
+        models = explicit_feature_scope(context)
+        if models is None:
             continue
-        models = set(context.get("anchor_applicable_models", context.get("applicable_models")) or [])
         missing = [model for model in detected_models if model not in models]
         if missing:
             scope.append(f"[근거 {number}] 검색된 원문 행·소절의 모델 목록에 없음: {', '.join(missing)}")

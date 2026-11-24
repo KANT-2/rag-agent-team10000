@@ -20,6 +20,7 @@ from .context_builder import PageIndex, build_page_contexts, diversify_pages, na
 from .models import detect_models, documents_for, strip_models
 from .openai_models import OpenAIEmbedder, OpenAIResponseGenerator
 from .retrieval import BM25Retriever, VectorRetriever, load_chunks, rrf_fuse
+from .support_scope import supported_scope_exclusion
 from .textproc import hangul_words, query_tokens, tokenize
 from .tracing import RetrievalError, RetryableError, Trace
 
@@ -487,6 +488,17 @@ def answer(question: dict, trace: Trace) -> dict:
         trace.retrieval["final_context_ids"] = [c["chunk_id"] for c in contexts]
         trace.retrieval["context_chunk_ids"] = [c.get("context_chunk_ids", [c["chunk_id"]]) for c in contexts]
     generated = _generator().generate(text, contexts, found["targets"], trace)
+    if len(found["targets"]) == 1:
+        model = found["targets"][0]
+        exclusion = supported_scope_exclusion(strip_models(text), model, contexts)
+        if exclusion is not None:
+            number, label = exclusion
+            generated.update(
+                status="answered",
+                answer=f"{model} 모델은 {label} 기능의 적용 대상 목록에 없어 해당 기능을 지원하지 않습니다.",
+                used_evidence=[number],
+                issues=[*generated.get("issues", []), "explicit_scope_exclusion"],
+            )
     citations = []
     if generated["status"] == "answered":
         citations = [_citation(contexts[index - 1]) for index in generated["used_evidence"]]
