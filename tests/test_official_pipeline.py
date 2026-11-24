@@ -5,8 +5,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from brag.official_pipeline import (_asks_for_current_router_password, _complete_alternative_citation,
-                                    _exact_value_chunk, _is_spec_question,
-                                    _quoted_specification, _same_page_procedure, _scope_subject, _spec_label_text)
+                                    _direct_specification, _exact_value_chunk, _is_spec_question,
+                                    _same_page_procedure, _scope_subject, _spec_label_text)
 
 
 class OfficialSpecRetrieval(unittest.TestCase):
@@ -54,17 +54,16 @@ class OfficialSpecRetrieval(unittest.TestCase):
         self.assertEqual(_complete_alternative_citation(contexts, [2], "다용도 용지함이 장착됩니다.", pair), [2])
         self.assertEqual(_complete_alternative_citation(contexts[1:], [1], "다용도 용지함이 없습니다.", pair), [1])
 
-    def test_a_specification_already_quoted_in_a_refusal_must_match_an_unambiguous_table(self):
+    def test_a_direct_specification_must_match_an_unambiguous_table(self):
         context = {"chunk_type": "table_row", "applicable_models": ["기종 A"],
                    "cells": {"label": "인쇄 방법", "blank": "", "value": "전자사진 레이저 프린터"}}
         question = "기종 A의 인쇄 방법은 무엇입니까?"
-        answer = "전자사진 레이저 프린터로 표시되지만 실제 조작 방법을 확인할 수 없습니다."
-        self.assertEqual(_quoted_specification(question, "기종 A", [context], answer),
+        self.assertEqual(_direct_specification(question, "기종 A", [context]),
                          (1, "인쇄 방법", "전자사진 레이저 프린터"))
-        self.assertIsNone(_quoted_specification(question, "기종 B", [context], answer))
-        self.assertIsNone(_quoted_specification(question, "기종 A", [context], "사양을 확인할 수 없습니다."))
+        self.assertIsNone(_direct_specification(question, "기종 B", [context]))
+        self.assertIsNone(_direct_specification("인쇄 방법을 어떻게 설정하나요?", "기종 A", [context]))
         conflict = {**context, "cells": {"label": "인쇄 방법", "value": "잉크젯 프린터"}}
-        self.assertIsNone(_quoted_specification(question, "기종 A", [context, conflict], answer))
+        self.assertIsNone(_direct_specification(question, "기종 A", [context, conflict]))
 
 
 class OfficialAnswerRouting(unittest.TestCase):

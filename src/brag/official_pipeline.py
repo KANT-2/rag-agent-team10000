@@ -387,13 +387,11 @@ def _complete_alternative_citation(contexts: list[dict], used: list[int], answer
     return used
 
 
-def _quoted_specification(question: str, model: str, contexts: list[dict],
-                          answer: str) -> tuple[int, str, str] | None:
-    """생성 답변에 이미 들어 있는 단일 사양값이 원문 표와 일치할 때 근거를 복원한다."""
+def _direct_specification(question: str, model: str, contexts: list[dict]) -> tuple[int, str, str] | None:
+    """단일 제원의 원문 표 값이 하나로 정해질 때 근거와 값을 반환한다."""
     if not _is_spec_question(question) or _compound_parts(question):
         return None
     question = " ".join(question.casefold().split())
-    answer = " ".join(answer.casefold().replace("**", "").split())
     matches = {}
     for number, context in enumerate(contexts, 1):
         scope = context.get("anchor_applicable_models", context.get("applicable_models", ()))
@@ -409,7 +407,7 @@ def _quoted_specification(question: str, model: str, contexts: list[dict],
     if len(matches) != 1:
         return None
     (label, value), number = next(iter(matches.items()))
-    if value.casefold() in answer and not _is_procedure_question(question.replace(label.casefold(), " ")):
+    if not _is_procedure_question(question.replace(label.casefold(), " ")):
         return number, label, value
     return None
 
@@ -623,14 +621,14 @@ def answer(question: dict, trace: Trace) -> dict:
                 issues=[*generated.get("issues", []), "explicit_scope_exclusion"],
             )
         if generated["status"] == "no_evidence" and not (found["unknown"] or found["out_of_scope"]):
-            literal = _quoted_specification(text, model, contexts, generated["answer"])
+            literal = _direct_specification(text, model, contexts)
             if literal:
                 number, label, value = literal
                 generated.update(
                     status="answered",
                     answer=f"{model} 사양의 {label} 항목은 {value}입니다.",
                     used_evidence=[number],
-                    issues=[*generated.get("issues", []), "quoted_specification_restored"],
+                    issues=[*generated.get("issues", []), "direct_specification_restored"],
                 )
     citations = []
     if generated["status"] == "answered":
