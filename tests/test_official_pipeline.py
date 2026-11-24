@@ -4,7 +4,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from brag.official_pipeline import _is_spec_question, _same_page_procedure, _spec_label_text
+from brag.official_pipeline import _exact_value_chunk, _is_spec_question, _same_page_procedure, _spec_label_text
 
 
 class OfficialSpecRetrieval(unittest.TestCase):
@@ -33,6 +33,15 @@ class OfficialSpecRetrieval(unittest.TestCase):
         self.assertEqual(_same_page_procedure(overview, page, "기종 A"), main)
         self.assertEqual(_same_page_procedure(special, page, "기종 A"), main)
         self.assertIsNone(_same_page_procedure(main, page, "기종 A"))
+
+    def test_exact_values_keep_the_matching_model_note(self):
+        chunks = [
+            {"chunk_id": "a", "text": "0.0.0.0인 경우 5분 기다립니다.", "applicable_models": ["기종 B"]},
+            {"chunk_id": "b", "text": "10.0.0.0인 경우 메뉴를 엽니다.", "applicable_models": ["기종 A"]},
+            {"chunk_id": "c", "text": "0.0.0.0인 경우 1분 기다립니다.", "applicable_models": ["기종 A"]},
+        ]
+        self.assertEqual(_exact_value_chunk(chunks, {"0.0.0.0"}, ["기종 A"]), "c")
+        self.assertIsNone(_exact_value_chunk(chunks, {"0.0.0"}, ["기종 A"]))
 
 
 class OfficialAnswerRouting(unittest.TestCase):

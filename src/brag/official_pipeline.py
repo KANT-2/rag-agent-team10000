@@ -46,6 +46,7 @@ OFFICIAL_DOCUMENT_IDS = {
 }
 MENU_LABEL = re.compile(r"\[([^\[\]\r\n]+)\]")
 NUMBERED_STEP = re.compile(r"^[ \t]*\d{1,2}\.[ \t]+(.+)$", re.MULTILINE)
+EXACT_MANUAL_VALUE = re.compile(r"(?<![\w.])(?:\d+(?:\.\d+){2,}|[A-Z]{2,5}-[A-Z]?\d{2,6})(?![A-Za-z0-9.])")
 
 
 @lru_cache(maxsize=1)
@@ -316,6 +317,17 @@ def _same_page_procedure(anchor: dict, chunks: list[dict], model: str) -> dict |
     return None
 
 
+def _exact_value_chunk(chunks: list[dict], values: set[str], targets: list[str]) -> str | None:
+    """질문에 나온 오류 코드나 버전·네트워크 값이 적힌 같은 쪽 문단을 남긴다."""
+    models = set(targets)
+    for chunk in chunks:
+        if models and models.isdisjoint(chunk.get("applicable_models", ())):
+            continue
+        if values & set(EXACT_MANUAL_VALUE.findall(chunk["text"])):
+            return chunk["chunk_id"]
+    return None
+
+
 def _alternate_procedure(fused: list[dict], by_id: dict, parts: list[str], targets: list[str]) -> dict | None:
     """첫 기능이 적용되지 않을 때, 같은 장의 해당 모델 조작 절을 찾는다."""
     if len(targets) != 1 or len(parts) < 2 or not _is_procedure_question(parts[-1]):
@@ -415,6 +427,7 @@ def retrieve(question: str, found: dict, trace: Trace) -> list[dict]:
         ranked[2:2] = linked
     final = [dict(item) for item in ranked[:cfg["final_k"]]]
     procedure_model = found["targets"][0] if len(found["targets"]) == 1 and _is_procedure_question(question) else None
+    exact_values = set(EXACT_MANUAL_VALUE.findall(rewritten or question))
     for rank, item in enumerate(final, 1):
         item["rank_before"] = item["rank"]
         item["rank"] = rank
@@ -424,10 +437,6 @@ def retrieve(question: str, found: dict, trace: Trace) -> list[dict]:
         # 같은 쪽에서 함께 걸린 청크(원래 RRF 순위 순). 생성 근거를 쪽 단위로 넓힐 때 중심으로 쓴다.
         page = page_of(chunk)
         item["page_hits"] = hits.get(page, [item["chunk_id"]])
-        if procedure_model and chunk.get("chunk_type") == "text":
-            procedure = _same_page_procedure(chunk, _page_index().pages[page], procedure_model)
-            if procedure:
-                item["page_hits"] = [procedure["chunk_id"], *item["page_hits"]]
         if part_rankings and chunk.get("chunk_type") == "table_row":
             page_chunks = _page_index().pages[page]
             scoped = scoped_table_rows(page_chunks, item["page_hits"], found["targets"], question)
@@ -439,6 +448,15 @@ def retrieve(question: str, found: dict, trace: Trace) -> list[dict]:
                 named = named_table_rows(page_chunks, chunk, question)
                 item["page_hits"] = list(dict.fromkeys(named + item["page_hits"]))
                 item["required_context_hits"] = min(3, len(set(named) | {item["chunk_id"]}))
+        if (procedure_model and chunk.get("chunk_type") == "text") or exact_values:
+            page_chunks = _page_index().pages[page]
+            procedure = _same_page_procedure(chunk, page_chunks, procedure_model) if procedure_model else None
+            literal = _exact_value_chunk(page_chunks, exact_values, found["targets"]) if exact_values else None
+            preferred = [cid for cid in (literal, procedure["chunk_id"] if procedure else None) if cid]
+            if preferred:
+                item["page_hits"] = list(dict.fromkeys(preferred + item["page_hits"]))
+                anchor = item.get("context_anchor_id", item["chunk_id"])
+                item["required_context_hits"] = max(item.get("required_context_hits", 0), len(set(preferred) | {anchor}))
 
     trace.retrieval = {
         "retriever": "official_hybrid_openai+route" if documents else "official_hybrid_openai",

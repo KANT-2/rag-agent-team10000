@@ -7,6 +7,13 @@ from brag.support_scope import supported_scope_exclusion
 
 
 class SupportScope(unittest.TestCase):
+    def test_case_insensitive_compound_feature_matches_scoped_heading(self):
+        context = {"section_title": "Windows용 PC-FAX",
+                   "models_source": "section_related_models", "applicable_models": ["기종 A"]}
+        self.assertEqual(supported_scope_exclusion("PC-Fax로 팩스를 보낼 수 있나요?", "기종 B", [context]),
+                         (1, "Windows용 PC-FAX"))
+        self.assertIsNone(supported_scope_exclusion("PC-Fax에서 스캔을 지원합니까?", "기종 B", [context]))
+
     def test_explicit_same_feature_excludes_a_model(self):
         context = {"section_title": "USB 플래시 드라이브에서 사진 인쇄",
                    "models_source": "section_related_models", "applicable_models": ["기종 A"]}
