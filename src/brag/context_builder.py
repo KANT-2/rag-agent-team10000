@@ -76,6 +76,43 @@ def _tag(models: tuple[str, ...]) -> str:
     return f"[적용 모델: {', '.join(models) if models else NO_TARGET}]"
 
 
+def _settings_section_scope(c: dict) -> bool:
+    if c.get("models_source") != "section_related_models":
+        return False
+
+    section = " ".join(c.get("section_path") or [])
+    heading = _heading(c)
+
+    return any(
+        term in section or term in heading
+        for term in (
+            "\uc124\uc815 \ubc0f \uae30\ub2a5 \ud45c",
+            "\uc124\uc815 \ud14c\uc774\ube14",
+            "\uc124\uc815\ud45c",
+        )
+    )
+
+
+def _scope_tag(c: dict) -> str:
+    source = c.get("models_source")
+    explicit = {
+        "section_related_models",
+        "table_cell_models",
+        "model_group",
+        "subsection_scope",
+        "adf_usage_section",
+    }
+
+    if source in explicit:
+        label = "\uc6d0\ubb38 \uba85\uc2dc"
+    elif source == "document_default":
+        label = "\ubb38\uc11c \uae30\ubcf8\uac12"
+    else:
+        label = "\ubbf8\ud655\uc778"
+
+    return f"[\ubc94\uc704 \uadfc\uac70: {label} ({source or 'unknown'})]"
+
+
 def _cost(c: dict) -> int:
     return len(_body(c)) + 1
 
@@ -138,7 +175,22 @@ def render_members(members: list[dict]) -> tuple[str, tuple[str, ...], str | Non
         body = _body(c) if "\n" in (c.get("text") or "") else ""
         if not body:
             continue
-        if _models(c) != header:
+        if _settings_section_scope(c):
+            models = ", ".join(_models(c)) or NO_TARGET
+            lines.append(
+                f"[\uc124\uc815\ud45c \ub300\uc0c1 \ubaa8\ub378: {models}; "
+                "\uac1c\ubcc4 \uae30\ub2a5 \uc9c0\uc6d0 \ubaa9\ub85d \uc544\ub2d8]"
+            )
+        else:
+            lines.append(_scope_tag(c))
+
+        if not _settings_section_scope(c) and c.get("models_source") in {
+            "section_related_models",
+            "table_cell_models",
+            "model_group",
+            "subsection_scope",
+            "adf_usage_section",
+        }:
             if c.get("chunk_type") == "table_row":
                 body = f"{_tag(_models(c))} {body}"
             else:

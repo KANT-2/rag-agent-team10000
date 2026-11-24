@@ -17,6 +17,7 @@ from pathlib import Path
 import yaml
 
 from .context_builder import PageIndex, build_page_contexts, diversify_pages, page_hits, page_of
+from .procedure_links import find_procedure_link
 from .models import detect_models, documents_for, strip_models
 from .openai_models import OpenAIEmbedder, OpenAIResponseGenerator
 from .retrieval import BM25Retriever, VectorRetriever, load_chunks, rrf_fuse
@@ -268,6 +269,30 @@ def retrieve(question: str, found: dict, trace: Trace) -> list[dict]:
         # 같은 쪽에서 함께 걸린 청크(원래 RRF 순위 순). 생성 근거를 쪽 단위로 넓힐 때 중심으로 쓴다.
         item["page_hits"] = hits.get(page_of(chunk), [item["chunk_id"]])
 
+
+    procedure_link = None
+
+    if cfg.get("link_error_procedures", False):
+        procedure_link = find_procedure_link(
+            question, found["targets"], final,
+            fused, by_id, _page_index(),
+        )
+
+    if procedure_link:
+        linked = dict(procedure_link["candidate"])
+        chunk = by_id[linked["chunk_id"]]
+        linked["rank_before"] = linked["rank"]
+        linked["rank"] = final[-1]["rank"]
+        linked["page_pdf"] = chunk["page_pdf"]
+        linked["page_pdf_end"] = chunk.get(
+            "page_pdf_end", chunk["page_pdf"]
+        )
+        linked["page_hits"] = list(dict.fromkeys(
+            procedure_link["procedure_ids"]
+            + hits.get(page_of(chunk), [])
+        ))
+        final[-1] = linked
+
     trace.retrieval = {
         "retriever": "official_hybrid_openai+route" if documents else "official_hybrid_openai",
         "detected_models": found,
@@ -277,6 +302,7 @@ def retrieve(question: str, found: dict, trace: Trace) -> list[dict]:
         "spec_label_weight": spec_weight,
         "max_chunks_per_page": cfg.get("max_chunks_per_page", 0),
         "candidates": rankings | {"fused": fused},
+        "procedure_link": procedure_link,
         "final_ranking": final,
         "final_context_ids": [item["chunk_id"] for item in final],
     }

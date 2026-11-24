@@ -100,7 +100,14 @@ def build_prompt(question: str, contexts: list[dict], detected_models: list[str]
     lines = [f"질문: {question}", f"질문에서 인식한 모델: {', '.join(detected_models) if detected_models else '없음'}", ""]
     for i, c in enumerate(contexts, 1):
         models = ", ".join(c.get("applicable_models") or []) or "대상 모델 없음(범위 밖 모델 전용)"
-        if c.get("models_source") in ("document_default", "unresolved"):
+        if c.get("context_chunk_ids"):
+            models = (
+                "\ud398\uc774\uc9c0 \ubb36\uc74c "
+                "(\uac1c\ubcc4 \ud589\u00b7\ubb38\ub2e8\uc758 "
+                "\uc801\uc6a9 \ubaa8\ub378\uacfc "
+                "\ubc94\uc704 \uadfc\uac70\ub9cc \uc0ac\uc6a9)"
+            )
+        elif c.get("models_source") in ("document_default", "unresolved"):
             models += " (절에 모델 표시가 없어 문서 전체 모델로 둠 — 본문의 모델 언급을 확인할 것)"
         elif mark and c.get("models_source") in EXPLICIT_MODEL_SOURCES:
             models += " (원문에 명시된 모델 목록)"
