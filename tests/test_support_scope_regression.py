@@ -84,6 +84,28 @@ class SupportScopeRegression(unittest.TestCase):
             "기종 B", [context],
         ))
 
+    def test_same_operation_with_colloquial_conjunction_not_overridden(self):
+        context = {
+            "section_title": "FTP로 스캔",
+            "models_source": "section_related_models",
+            "applicable_models": ["기종 A"],
+        }
+        self.assertIsNone(supported_scope_exclusion(
+            "FTP 스캔하고 SMB 스캔이 가능한가요?",
+            "기종 B", [context],
+        ))
+
+    def test_model_code_is_not_treated_as_another_feature(self):
+        context = {
+            "section_title": "FTP로 스캔",
+            "models_source": "section_related_models",
+            "applicable_models": ["MFC-T930DW"],
+        }
+        self.assertEqual(supported_scope_exclusion(
+            "DCP-T830DW에서 FTP로 스캔할 수 있나요?",
+            "DCP-T830DW", [context],
+        ), (1, "FTP로 스캔"))
+
     def test_table_connection_type_mismatch(self):
         context = {
             "section_title": "유선 LAN 인터페이스 사양",
