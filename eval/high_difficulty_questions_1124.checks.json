@@ -1,0 +1,69 @@
+{
+  "hd-multi-001": {
+    "terms": ["컴퓨터를 꺼도 제품은 팩스를 수신하고 메모리에 저장", "PC-FAX 수신은 흑백 팩스만 지원", "백업 인쇄"]
+  },
+  "hd-multi-002": {
+    "terms": ["자동 양면 복사", "MFC-L2885DW", "자동 양면 스캔", "가능 (ADF에서)"]
+  },
+  "hd-multi-003": {
+    "terms": ["용지 부족 수신 최대 170매", "용지 부족 수신", "최대 400페이지", "최대 500페이지", "MMR 코드", "JBIG 코드"]
+  },
+  "hd-multi-004": {
+    "terms": ["PC-FAX는 흑백 팩스만 지원", "Brother PC-FAX", "시작을 클릭하여 팩스를 송신"]
+  },
+  "hd-condition-001": {
+    "terms": ["일반 용지를 사용합니다", "본드지는 사용하지 마십시오", "여백 없이 인쇄 기능을 사용할 수 없습니다"]
+  },
+  "hd-condition-002": {
+    "terms": ["자동 양면 인쇄 기능 사용 시 A4 크기 용지를 선택", "A4 용지를 선택해야 합니다", "60~105g/m²"]
+  },
+  "hd-condition-003": {
+    "terms": ["Progressive JPEG 형식은 지원되지 않음", "FAT12/FAT16/FAT32/exFAT"]
+  },
+  "hd-condition-004": {
+    "terms": ["Microsoft Outlook", "Apple Mail", "웹 메일 서비스", "이미지로 스캔 또는 파일로 스캔"]
+  },
+  "hd-false-001": {
+    "terms": ["메모리 수신 옵션", "클라우드로 전달", "네트워크 전달"],
+    "not_on": [["laser_ko", 191, "DCP-L2640DW"]]
+  },
+  "hd-false-002": {
+    "terms": ["Secure Function Lock 3.0 사용"],
+    "not_on": [["laser_ko", 385, "MFC-L2805DW"]]
+  },
+  "hd-false-003": {
+    "terms": ["스캔한 데이터를 USB 플래시 드라이브에 저장", "스캔 너비 및 길이 (단면 문서)"]
+  },
+  "hd-false-004": {
+    "terms": ["PC-FAX를 사용하여 팩스 송신", "MFC-L2805DW", "MFC-L2885DW"],
+    "not_on": [["laser_ko", 260, "HL-L2464DW"]]
+  },
+  "hd-procedure-001": {
+    "terms": ["봉투용지 모서리와 양 옆을 눌러", "2개의 녹색 레버", "한 번에 하나 이상 봉투용지를 넣지 마십시오", "녹색 레버를 원래 위치로"]
+  },
+  "hd-procedure-002": {
+    "terms": ["전달/저장", "팩스 전달", "최대 20자리", "백업 인쇄"]
+  },
+  "hd-procedure-003": {
+    "terms": ["동일한 서브넷", "제품의 IP 주소를 구성", "장치 추가", "Web Service (웹 서비스)", "스캔 프로필"]
+  },
+  "hd-procedure-004": {
+    "terms": ["팩스 감지가 On인 경우", "팩스 감지가 Off인 경우", "*51", "팩스 감지를 [해제]"]
+  },
+  "hd-partial-001": {
+    "terms": ["USB 대용량 저장소 표준", "FAT12/FAT16/FAT32/exFAT", "JPEG(Progressive JPEG 형식은 지원되지 않음)", "TIFF, PDF(흑백)"],
+    "absent": ["USB 플래시 드라이브 용량"]
+  },
+  "hd-partial-002": {
+    "terms": ["Page Limit (페이지 제한)", "Max. Pages (최대 페이지 수)"],
+    "absent": ["페이지 제한 상한"]
+  },
+  "hd-partial-003": {
+    "terms": ["팩스의 페이지 크기와 용지 크기 설정을 사용하여 축소율을 계산", "자동 축소"],
+    "absent": ["고정 축소율"]
+  },
+  "hd-partial-004": {
+    "terms": ["터치 톤 전화나 팩스 기기", "비활성 코드 (---*)", "3자리 코드", "사전 설정된 *를 변경할 수 없습니다", "*51", "#51"],
+    "absent": ["원격 팩스 검색 횟수"]
+  }
+}
