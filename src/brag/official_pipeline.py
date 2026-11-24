@@ -304,6 +304,18 @@ def _compound_parts(question: str) -> list[str]:
     return parts[:3] if len(parts) > 1 else []
 
 
+def _same_page_procedure(anchor: dict, chunks: list[dict], model: str) -> dict | None:
+    """같은 절의 번호 매긴 본 절차가 안내문이나 예외 절차에 밀리지 않게 한다."""
+    section = anchor.get("section_path")
+    if not section or anchor.get("chunk_type") != "text" or model not in anchor.get("applicable_models", ()):
+        return None
+    for chunk in chunks:
+        if (chunk.get("section_path") == section and chunk.get("chunk_type") == "text"
+                and model in chunk.get("applicable_models", ()) and len(NUMBERED_STEP.findall(chunk["text"])) >= 2):
+            return chunk if chunk["chunk_id"] != anchor["chunk_id"] else None
+    return None
+
+
 def _alternate_procedure(fused: list[dict], by_id: dict, parts: list[str], targets: list[str]) -> dict | None:
     """첫 기능이 적용되지 않을 때, 같은 장의 해당 모델 조작 절을 찾는다."""
     if len(targets) != 1 or len(parts) < 2 or not _is_procedure_question(parts[-1]):
@@ -402,6 +414,7 @@ def retrieve(question: str, found: dict, trace: Trace) -> list[dict]:
                    "related_procedure": True} for procedure in procedures]
         ranked[2:2] = linked
     final = [dict(item) for item in ranked[:cfg["final_k"]]]
+    procedure_model = found["targets"][0] if len(found["targets"]) == 1 and _is_procedure_question(question) else None
     for rank, item in enumerate(final, 1):
         item["rank_before"] = item["rank"]
         item["rank"] = rank
@@ -411,6 +424,10 @@ def retrieve(question: str, found: dict, trace: Trace) -> list[dict]:
         # 같은 쪽에서 함께 걸린 청크(원래 RRF 순위 순). 생성 근거를 쪽 단위로 넓힐 때 중심으로 쓴다.
         page = page_of(chunk)
         item["page_hits"] = hits.get(page, [item["chunk_id"]])
+        if procedure_model and chunk.get("chunk_type") == "text":
+            procedure = _same_page_procedure(chunk, _page_index().pages[page], procedure_model)
+            if procedure:
+                item["page_hits"] = [procedure["chunk_id"], *item["page_hits"]]
         if part_rankings and chunk.get("chunk_type") == "table_row":
             page_chunks = _page_index().pages[page]
             scoped = scoped_table_rows(page_chunks, item["page_hits"], found["targets"], question)

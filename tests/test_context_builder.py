@@ -90,7 +90,7 @@ class PageContexts(unittest.TestCase):
         ctx = build_page_contexts([{"chunk_id": "laser_ko:p0625:019"}], BY_ID, self.index, page_chars=800)[0]
         self.assertEqual(ctx["applicable_models"], ALL)
         self.assertIn("[적용 모델: MFC-L2885DW] 자동 양면 송신", ctx["text"])
-        self.assertNotIn("[적용 모델: HL-L2464DW", ctx["text"])
+        self.assertIn(f"[적용 모델: {', '.join(ALL)}] 스캔 너비", ctx["text"])
 
     def test_budget_limits_neighbours_but_keeps_hits(self):
         ctx = build_page_contexts([{"chunk_id": "laser_ko:p0625:020"}], BY_ID, self.index, page_chars=10)[0]

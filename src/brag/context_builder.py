@@ -176,19 +176,23 @@ def render_members(members: list[dict]) -> tuple[str, tuple[str, ...], str | Non
         source.setdefault(_models(c), c.get("models_source"))
     header = weight.most_common(1)[0][0] if weight else ()
     lines, last_heading, seen_notes = [], None, set()
+    prior_table_scope = header
     for c in members:
         h = _heading(c)
         if h != last_heading:
             lines.append(h)
             last_heading = h
+            prior_table_scope = header
         body = _body(c) if "\n" in (c.get("text") or "") else ""
         if not body:
             continue
-        if _models(c) != header:
-            if c.get("chunk_type") == "table_row":
-                body = f"{_tag(_models(c))} {body}"
-            else:
-                lines.append(_tag(_models(c)))
+        scope = _models(c)
+        if c.get("chunk_type") == "table_row":
+            if scope != header or scope != prior_table_scope:
+                body = f"{_tag(scope)} {body}"
+            prior_table_scope = scope
+        elif scope != header:
+            lines.append(_tag(scope))
         out = []
         for line in body.split("\n"):
             if line.startswith("주") and ")" in line[:4]:

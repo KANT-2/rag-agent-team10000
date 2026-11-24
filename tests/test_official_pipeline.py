@@ -4,7 +4,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from brag.official_pipeline import _is_spec_question, _spec_label_text
+from brag.official_pipeline import _is_spec_question, _same_page_procedure, _spec_label_text
 
 
 class OfficialSpecRetrieval(unittest.TestCase):
@@ -22,6 +22,17 @@ class OfficialSpecRetrieval(unittest.TestCase):
         self.assertIn("부록 사양", text)
         self.assertIn("소비 전력 (평균)", text)
         self.assertNotIn("아주 긴 모델별 값", text)
+
+    def test_same_page_procedure_prefers_the_first_matching_models_steps(self):
+        info = {"chunk_type": "text", "section_path": ["부록", "품질 개선"]}
+        other = {**info, "chunk_id": "0", "applicable_models": ["기종 B"], "text": "1. 설정\n2. 시작"}
+        overview = {**info, "chunk_id": "1", "applicable_models": ["기종 A"], "text": "청소 안내"}
+        main = {**overview, "chunk_id": "2", "text": "1. 메뉴\n2. 강도 선택\n3. 시작"}
+        special = {**overview, "chunk_id": "3", "text": "1. 특수 설정\n2. 시작"}
+        page = [other, overview, main, special]
+        self.assertEqual(_same_page_procedure(overview, page, "기종 A"), main)
+        self.assertEqual(_same_page_procedure(special, page, "기종 A"), main)
+        self.assertIsNone(_same_page_procedure(main, page, "기종 A"))
 
 
 class OfficialAnswerRouting(unittest.TestCase):
