@@ -44,7 +44,7 @@ class OpenAIModels(unittest.TestCase):
         self.assertTrue(all(call["model"] == "text-embedding-3-small" for call in calls))
 
     def test_generation_records_actual_usage(self):
-        payload = {"status": "answered", "answer": "20매입니다.", "used_evidence": [1]}
+        payload = {"status": "answered", "answer": "20매입니다. [근거 2]", "used_evidence": [1]}
         response = SimpleNamespace(
             status="completed",
             model="gpt-6-luna",
@@ -58,6 +58,7 @@ class OpenAIModels(unittest.TestCase):
                     "applicable_models": [], "models_source": "document_default", "text": "최대 20매"}]
         result = OpenAIResponseGenerator("gpt-6-luna", client=client, sdk=SDK).generate("몇 매?", context, [], trace)
         self.assertEqual(result["answer"], "20매입니다.")
+        self.assertEqual(result["used_evidence"], [1])
         self.assertEqual(trace.calls[0]["input_tokens"], 120)
         self.assertEqual(trace.calls[0]["output_tokens"], 30)
         self.assertEqual(seen[0]["text"]["format"]["type"], "json_schema")

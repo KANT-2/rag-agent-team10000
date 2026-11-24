@@ -329,7 +329,8 @@ def _exact_value_chunk(chunks: list[dict], values: set[str], targets: list[str])
     return None
 
 
-def _alternate_procedure(fused: list[dict], by_id: dict, parts: list[str], targets: list[str]) -> dict | None:
+def _alternate_procedure(fused: list[dict], by_id: dict, parts: list[str],
+                         targets: list[str]) -> tuple[dict, dict] | None:
     """첫 기능이 적용되지 않을 때, 같은 장의 해당 모델 조작 절을 찾는다."""
     if len(targets) != 1 or len(parts) < 2 or not _is_procedure_question(parts[-1]):
         return None
@@ -349,9 +350,39 @@ def _alternate_procedure(fused: list[dict], by_id: dict, parts: list[str], targe
                         and chunk.get("section_path", [])[:-1] == path[:-1]
                         and chunk.get("section_path") != path]
         if alternatives:
-            return max(alternatives, key=lambda c: (len(query_terms & set(tokenize(c["text"]))),
-                                                    -len(c["applicable_models"])))
+            procedure = max(alternatives, key=lambda c: (len(query_terms & set(tokenize(c["text"]))),
+                                                         -len(c["applicable_models"])))
+            return source, procedure
     return None
+
+
+def _scope_subject(title: str, question: str) -> str:
+    """원문 절과 질문의 첫 요청에 기능 이름이 그대로 있는 경우만 연결한다."""
+    words = title.casefold().split()
+    if len(words) < 2:
+        return ""
+    term = re.sub(r"(?:에서|으로|에|로)$", "", words[1])
+    if len(term) < 2:
+        return ""
+    subject = f"{words[0]} {term}"
+    return subject if subject in question.casefold() else ""
+
+
+def _complete_alternative_citation(contexts: list[dict], used: list[int], answer: str,
+                                   pair: dict) -> list[int]:
+    """대체 절차와 원래 기능의 미지원을 모두 설명한 답변에 두 원문을 연결한다."""
+    subject = pair.get("subject")
+    if not subject:
+        return used
+    negative = rf"{re.escape(subject)}[은는이가을를]?\s*(?:없|미지원|지원하지|사용할 수 없|불가)"
+    if not re.search(negative, answer.casefold().replace("**", "")):
+        return used
+    numbers = {cid: number for number, context in enumerate(contexts, 1)
+               for cid in context.get("context_chunk_ids", [context["chunk_id"]])}
+    primary = numbers.get(pair["primary"])
+    if primary and primary not in used and numbers.get(pair["alternative"]) in used:
+        return [*used, primary]
+    return used
 
 
 def retrieve(question: str, found: dict, trace: Trace) -> list[dict]:
@@ -417,9 +448,17 @@ def retrieve(question: str, found: dict, trace: Trace) -> list[dict]:
             first_for_each_part = [pages[page][0] for pages in part_page_hits if page in pages]
             hits[page] = list(dict.fromkeys(first_for_each_part + candidates))
     procedures = _linked_procedures(fused, by_id, question, found["targets"], cfg.get("related_procedure_k", 0))
-    alternate = _alternate_procedure(fused, by_id, parts, found["targets"])
-    if alternate and page_of(alternate) not in {page_of(procedure) for procedure in procedures}:
-        procedures.append(alternate)
+    alternate_pair = _alternate_procedure(fused, by_id, parts, found["targets"])
+    scope_pair = {}
+    if alternate_pair:
+        primary, alternate = alternate_pair
+        if page_of(alternate) not in {page_of(procedure) for procedure in procedures}:
+            procedures.append(alternate)
+        scope_pair = {
+            "primary": primary["chunk_id"],
+            "alternative": alternate["chunk_id"],
+            "subject": _scope_subject(primary.get("section_title") or "", parts[0]),
+        }
     if procedures:
         linked_pages = {page_of(procedure) for procedure in procedures}
         ranked = [item for item in ranked if page_of(by_id[item["chunk_id"]]) not in linked_pages]
@@ -473,6 +512,7 @@ def retrieve(question: str, found: dict, trace: Trace) -> list[dict]:
         "spec_intent": spec_intent,
         "spec_label_weight": spec_weight,
         "related_procedure_ids": [procedure["chunk_id"] for procedure in procedures],
+        "alternative_scope_pair": scope_pair,
         "vector_fallback": vector_error is not None,
         "max_chunks_per_page": cfg.get("max_chunks_per_page", 0),
         "candidates": rankings | {"fused": fused},
@@ -543,7 +583,11 @@ def answer(question: dict, trace: Trace) -> dict:
             )
     citations = []
     if generated["status"] == "answered":
-        citations = [_citation(contexts[index - 1]) for index in generated["used_evidence"]]
+        used = _complete_alternative_citation(
+            contexts, generated["used_evidence"], generated["answer"],
+            (trace.retrieval or {}).get("alternative_scope_pair") or {},
+        )
+        citations = [_citation(contexts[index - 1]) for index in used]
     return {
         "status": generated["status"],
         "answer": generated["answer"],

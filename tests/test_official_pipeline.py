@@ -4,7 +4,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from brag.official_pipeline import _exact_value_chunk, _is_spec_question, _same_page_procedure, _spec_label_text
+from brag.official_pipeline import (_complete_alternative_citation, _exact_value_chunk, _is_spec_question,
+                                    _same_page_procedure, _scope_subject, _spec_label_text)
 
 
 class OfficialSpecRetrieval(unittest.TestCase):
@@ -42,6 +43,15 @@ class OfficialSpecRetrieval(unittest.TestCase):
         ]
         self.assertEqual(_exact_value_chunk(chunks, {"0.0.0.0"}, ["기종 A"]), "c")
         self.assertIsNone(_exact_value_chunk(chunks, {"0.0.0"}, ["기종 A"]))
+
+    def test_alternative_citation_requires_a_supported_explicit_denial(self):
+        subject = _scope_subject("다용도 용지함에 용지 적재", "다용도 용지함이 있나요")
+        self.assertEqual(subject, "다용도 용지함")
+        pair = {"primary": "original", "alternative": "fallback", "subject": subject}
+        contexts = [{"chunk_id": "original"}, {"chunk_id": "fallback"}]
+        self.assertEqual(_complete_alternative_citation(contexts, [2], "다용도 용지함이 없습니다.", pair), [2, 1])
+        self.assertEqual(_complete_alternative_citation(contexts, [2], "다용도 용지함이 장착됩니다.", pair), [2])
+        self.assertEqual(_complete_alternative_citation(contexts[1:], [1], "다용도 용지함이 없습니다.", pair), [1])
 
 
 class OfficialAnswerRouting(unittest.TestCase):

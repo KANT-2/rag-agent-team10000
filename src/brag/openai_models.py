@@ -6,14 +6,19 @@
 """
 from __future__ import annotations
 
+import re
 from typing import Iterable
 
-from .generate import ANSWER_SCHEMA, build_prompt, parse_output
+from .generate import ANSWER_SCHEMA, DEFAULT_NO_EVIDENCE_ANSWER, build_prompt, parse_output
 from .support_scope import explicit_feature_scope
 from .tracing import GenerationError, RetrievalError, RetryableError, Trace
 
 
 RETRYABLE_HTTP_STATUS = {500, 502, 503, 504}
+TRAILING_REFERENCE = re.compile(
+    r"[ \t]*(?:\[근거\s+\d+(?:\s*[,·]\s*\d+)*\]|\(근거\s+\d+(?:\s*[,·]\s*\d+)*\)|【\d+】)"
+    r"(?=[ \t]*(?:[.,!?。]|$))", re.MULTILINE,
+)
 
 OFFICIAL_SYSTEM_PROMPT = """당신은 Brother 프린터·복합기 기술지원 상담원입니다.
 1. [근거]에 있는 사실만 한국어로 답합니다. 표의 공통 행은 기본 적용 모델에 해당합니다. 행 앞의 [적용 모델]이나 셀의 괄호 속 모델 제한은 그 행에만 적용합니다.
@@ -138,5 +143,11 @@ class OpenAIResponseGenerator:
         if not output_text:
             raise GenerationError("OpenAI 응답에 출력 텍스트가 없습니다(거절 또는 불완전 응답 가능)")
         parsed = parse_output(output_text, len(contexts))
+        answer = TRAILING_REFERENCE.sub("", parsed["answer"]).strip()
+        if not answer:
+            parsed.update(status="no_evidence", answer=DEFAULT_NO_EVIDENCE_ANSWER, used_evidence=[])
+            parsed["issues"].append("inline_evidence_only")
+        else:
+            parsed["answer"] = answer
         parsed["served_model"] = served_model
         return parsed
