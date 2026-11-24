@@ -1,12 +1,89 @@
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from brag.official_pipeline import (_asks_for_current_router_password, _complete_alternative_citation,
                                     _direct_specification, _exact_value_chunk, _is_spec_question, _named_menu_procedure,
                                     _same_page_procedure, _scope_subject, _spec_label_text)
+
+
+class AdaptiveGeneration(unittest.TestCase):
+    def setUp(self):
+        self.model = "MFC-T930DW"
+        self.contexts = [
+            {"chunk_id": f"page-{index}", "applicable_models": [self.model]}
+            for index in range(15)
+        ]
+
+    def test_single_spec_reuses_the_same_trace_for_full_context_fallback(self):
+        from brag import official_pipeline as op
+        from brag.tracing import Trace
+
+        question = "MFC-T930DW의 소비 전력은 얼마입니까?"
+        models = [self.model]
+        trace = Trace()
+        final = {"status": "answered", "answer": "사양표의 값입니다.", "used_evidence": [12]}
+        generator = Mock()
+        generator.generate.side_effect = [
+            {"status": "no_evidence", "used_evidence": []}, final,
+        ]
+        with patch.dict(op.CONFIG["generation"], context_profile="adaptive"), \
+                patch.object(op, "_generator", return_value=generator):
+            self.assertIs(op._generate_grounded(question, self.contexts, models, trace), final)
+        first, second = generator.generate.call_args_list
+        self.assertEqual(first.args, (question, self.contexts[:6], models, trace))
+        self.assertEqual(second.args, (question, self.contexts, models, trace))
+
+    def test_comparison_and_standard_profile_use_full_context_once(self):
+        from brag import official_pipeline as op
+        from brag.tracing import Trace
+
+        cases = [
+            ("adaptive", "두 기종의 소비 전력을 비교해 주세요.", [self.model, "DCP-T730DW"]),
+            ("adaptive", "소비 전력과 현재 설정값을 각각 알려 주세요.", [self.model]),
+            ("standard", "소비 전력을 알려 주세요.", [self.model]),
+        ]
+        for profile, question, models in cases:
+            with self.subTest(profile=profile, question=question):
+                generator = Mock()
+                trace = Trace()
+                with patch.dict(op.CONFIG["generation"], context_profile=profile), \
+                        patch.object(op, "_generator", return_value=generator):
+                    op._generate_grounded(question, self.contexts, models, trace)
+                generator.generate.assert_called_once_with(question, self.contexts, models, trace)
+
+
+class BudgetGeneration(unittest.TestCase):
+    def test_keeps_a_relevant_section_lead_and_remaps_its_citation(self):
+        from brag import official_pipeline as op
+        from brag.tracing import Trace
+
+        model = "DCP-T835DW"
+        section = "용지의 양면에 복사"
+        contexts = [
+            {"section_title": "용지 넣기", "page_pdf": 300 + i, "document_id": "inkjet_ko",
+             "text": "용지 크기를 확인합니다.", "applicable_models": [model]}
+            for i in range(9)
+        ]
+        contexts[3] = {**contexts[3], "section_title": section, "section_path": ["복사", section], "page_pdf": 153}
+        contexts.append({**contexts[3], "page_pdf": 152, "text": "양면 복사에는 A4, A5 일반 용지를 사용합니다."})
+        question = f"{model}의 양면 복사에 허용되는 용지 크기는 무엇인가요?"
+
+        def generate(_, selected, __, ___):
+            self.assertLess(len(selected), len(contexts))
+            self.assertIn(contexts[-1], selected)
+            return {"status": "answered", "used_evidence": [selected.index(contexts[-1]) + 1]}
+
+        generator = Mock()
+        generator.generate.side_effect = generate
+        with patch.dict(op.CONFIG["generation"], context_profile="budget"), \
+                patch.object(op, "_generator", return_value=generator):
+            result = op._generate_grounded(question, contexts, [model], Trace())
+        self.assertEqual(result["used_evidence"], [10])
+        self.assertEqual(generator.generate.call_count, 1)
 
 
 class OfficialSpecRetrieval(unittest.TestCase):

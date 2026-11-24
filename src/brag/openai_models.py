@@ -10,7 +10,9 @@ import json
 import re
 from typing import Iterable
 
-from .generate import ANSWER_SCHEMA, DEFAULT_NO_EVIDENCE_ANSWER, build_prompt, parse_output
+from .generate import (
+    ANSWER_SCHEMA, DEFAULT_NO_EVIDENCE_ANSWER, EXPLICIT_MODEL_SOURCES, build_prompt, parse_output,
+)
 from .request_budget import request_timeout_kwargs
 from .support_scope import explicit_feature_scope
 from .tracing import GenerationError, RetrievalError, RetryableError, Trace
@@ -136,7 +138,32 @@ def _parse_answer_items(text: str, n_contexts: int) -> dict:
     }
 
 
-def build_official_prompt(question: str, contexts: list[dict], detected_models: list[str]) -> str:
+def _compact_prompt(question: str, contexts: list[dict], detected_models: list[str]) -> str:
+    """Keep source text and numbered references, with shared page guidance once."""
+    models = ", ".join(detected_models) if detected_models else "없음"
+    lines = [f"질문: {question}", f"질문 모델: {models}"]
+    if any(context.get("context_chunk_ids") for context in contexts):
+        lines.append("페이지 묶음은 개별 행·문단의 적용 모델과 범위 근거만 사용합니다.")
+    document_labels = {"laser_ko": "레이저", "inkjet_ko": "잉크젯"}
+    for number, context in enumerate(contexts, 1):
+        path = " > ".join(context.get("section_path") or [])
+        doc = context.get("document_id") or ""
+        lines.append(f"[근거 {number}] {document_labels.get(doc, doc)} PDF {context.get('page_pdf')} {path}")
+        if not context.get("context_chunk_ids"):
+            scope = ", ".join(context.get("applicable_models") or []) or "대상 모델 없음(범위 밖 모델 전용)"
+            if context.get("models_source") in {"document_default", "unresolved"}:
+                scope += " (문서 기본 범위, 본문 모델 언급 확인)"
+            elif context.get("models_source") in EXPLICIT_MODEL_SOURCES:
+                scope += " (원문에 명시된 모델 목록)"
+            lines.append(f"적용 모델: {scope}")
+        lines.extend([context["text"], ""])
+    lines.append("위 근거로만 지정된 JSON 형식으로 답하세요.")
+    return "\n".join(lines)
+
+
+def build_official_prompt(
+    question: str, contexts: list[dict], detected_models: list[str], *, compact: bool = False,
+) -> str:
     scope = []
     confirmed = []
     for number, context in enumerate(contexts, 1):
@@ -150,13 +177,26 @@ def build_official_prompt(question: str, contexts: list[dict], detected_models: 
             title = next(iter((context.get("cells") or {}).values()), None) or context.get("section_title")
             label = f" (행·절: {title})" if title else ""
             scope.append(f"[근거 {number}] 검색된 원문 행·소절의 모델 목록에 없음: {', '.join(missing)}{label}")
-    prompt = build_prompt(question, contexts, detected_models, prompt_version="p3")
+    if compact:
+        prompt = _compact_prompt(question, contexts, detected_models)
+    else:
+        prompt = build_prompt(question, contexts, detected_models, prompt_version="p3")
     if scope:
         prompt += "\n\n모델별 정보 (질문한 기능과 같은 행·소절에만 적용)\n" + "\n".join(scope)
     if confirmed:
         prompt += ("\n\n표에서 확인한 질문 항목과 근거를 포함하고 나머지 요청에도 답하세요.\n"
                    + "\n".join(confirmed))
     return prompt
+
+
+BUDGET_SYSTEM_PROMPT = """Brother 설명서 기술지원. 한국어로 질문에서 요청한 사실만 답하세요.
+질문의 모델·기능·동작·조건을 원문 행·단계와 맞추세요. 적용 모델 제한은 그 행·소절에만 적용합니다. 별도 제한이 없는 문서 공통 사양은 대상 기종에도 적용됩니다. 명시적 기능 범위에서 제외된 모델은 그 근거를 써서 미지원으로 답하세요.
+절차에는 필요한 선택·확정 단계까지 포함하세요. 비교 답변의 answer에 각 모델명과 해당 값·지원 여부를 명시하세요. 여러 모델의 값이 같아도 어떤 모델들에 적용되는지 쓰세요.
+허용·권장·기본 사양과 실제 설치·사용·운송 기록을 구분하세요. 매뉴얼 수치로 실제값을 대신 추정하지 마세요."""
+
+BUDGET_ITEM_INSTRUCTIONS = """
+독립 요청마다 topic, status, answer, used_evidence를 반환하세요. 실제로 답하거나 미지원이 확인되면 answered와 직접 근거 번호를 쓰세요. 같은 근거로 여러 항목을 답할 수 있습니다.
+근거 없는 항목은 no_evidence, 빈 answer, 빈 used_evidence로 기록하세요. 다른 항목에 근거가 있으면 해당 항목은 모두 답하세요. 본문에 인용 번호를 넣지 마세요."""
 
 
 class OpenAIEmbedder:
@@ -211,7 +251,8 @@ class OpenAIResponseGenerator:
 
     def __init__(self, model: str, reasoning_effort: str = "low", max_output_tokens: int = 1200,
                  timeout_s: float = 45, client=None, sdk=None, service_tier: str | None = None,
-                 temperature: float | None = None):
+                 temperature: float | None = None, *, compact_context: bool = False,
+                 budget_context: bool = False):
         if sdk is None:
             import openai as sdk
         self.sdk = sdk
@@ -221,6 +262,8 @@ class OpenAIResponseGenerator:
         self.service_tier = service_tier  # None 이면 API 기본(standard). 'priority' 는 지연·단가가 다르다
         # temperature 는 reasoning_effort 가 none 일 때만 API가 받는다(2026-11-24 확인). 0 이면 답의 흔들림을 줄인다.
         self.temperature = temperature
+        self.compact_context = compact_context
+        self.budget_context = budget_context
         self.timeout_s = timeout_s
         self.client = client or sdk.OpenAI(timeout=timeout_s, max_retries=0)
 
@@ -232,8 +275,10 @@ class OpenAIResponseGenerator:
             prompt = f"질문: {question}\n[근거 1] {context['text']}\n답변 초안: {prepared}"
             instructions = MANUAL_FACT_SYSTEM_PROMPT
         else:
-            prompt = build_official_prompt(question, contexts, detected_models)
-            instructions = OFFICIAL_SYSTEM_PROMPT + (ANSWER_ITEMS_INSTRUCTIONS if item_output else "")
+            prompt = build_official_prompt(question, contexts, detected_models, compact=self.compact_context)
+            system = BUDGET_SYSTEM_PROMPT if self.budget_context else OFFICIAL_SYSTEM_PROMPT
+            items = BUDGET_ITEM_INSTRUCTIONS if self.budget_context else ANSWER_ITEMS_INSTRUCTIONS
+            instructions = system + (items if item_output else "")
         timeout = trace.call_timeout(self.timeout_s)
         timeout = request_timeout_kwargs(timeout).get("timeout", timeout)
         try:

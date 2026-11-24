@@ -86,6 +86,8 @@ def _validate_retrieval_config(cfg: dict) -> None:
 
 
 _validate_retrieval_config(CONFIG["retrieval"])
+if CONFIG["generation"].get("context_profile", "standard") not in {"standard", "adaptive", "budget"}:
+    raise ValueError("generation.context_profile은 standard, adaptive, budget 중 하나여야 합니다.")
 CHUNKS_PATH = ROOT / "data" / "processed" / "chunks.jsonl"
 OFFICIAL_DOCUMENT_IDS = {
     "inkjet_ko": "MAN-INKJET-CVT830",
@@ -100,6 +102,7 @@ EXACT_MANUAL_VALUE = re.compile(r"(?<![\w.])(?:\d+(?:\.\d+){2,}|[A-Z]{2,5}-[A-Z]
 ROUTER_PASSWORD = re.compile(r"(?:공유기|라우터).*?(?:비밀번호|비번|암호|네트워크\s*키)", re.IGNORECASE)
 PASSWORD_GUIDANCE = re.compile(r"기본|초기|어디|찾는|변경|재설정|설정\s*(?:법|방법)|바꾸|어떻게\s*확인")
 LIVE_SETTING = re.compile(r"현재|지금|실제|(?:할당|배정)\s*(?:된|받은|한)")
+COMPOUND_CONTEXT_HINT = re.compile(r"각각|비교|한편|그리고|또한|말고|외에|두\s*가지|반면|현재|실제|지금")
 IP_VALUE_REQUEST = re.compile(
     r"(?<![A-Za-z0-9])(?:ip(?:v[46])?|아이피)(?![A-Za-z0-9])\s*(?:주소)?\s*(?:값)?\s*"
     r"(?:은|는|이|가|을|를)?\s*(?:혹시\s*)?(?:숫자만\s*)?"
@@ -365,6 +368,8 @@ def _generator():
         timeout_s=cfg["timeout_s"],
         service_tier=cfg.get("service_tier"),
         temperature=cfg.get("temperature"),
+        compact_context=cfg.get("context_profile") in {"adaptive", "budget"},
+        budget_context=cfg.get("context_profile") == "budget",
     )
 
 
@@ -838,6 +843,89 @@ def _contexts(final: list[dict], by_id: dict) -> list[dict]:
     return [by_id[item["chunk_id"]] for item in selected]
 
 
+def _generation_context_count(question: str, contexts: list[dict], models: list[str]) -> int:
+    """Preserve the full context for multiple models, requests, or weak initial scope."""
+    count = len(contexts)
+    if (len(models) != 1 or count <= 8 or _compound_parts(question)
+            or COMPOUND_CONTEXT_HINT.search(question)):
+        return count
+    model = models[0]
+    if not any(model in context.get("anchor_applicable_models", context.get("applicable_models") or ())
+               for context in contexts[:3]):
+        return count
+    if _is_procedure_question(question):
+        return min(10, count)
+    return min(6 if _is_spec_question(question) else 8, count)
+
+
+def _budget_context_indices(question: str, contexts: list[dict], models: list[str]) -> list[int]:
+    """Keep the strongest retrieval results and fill remaining slots with question-matched pages."""
+    if len(models) != 1 or _compound_parts(question) or COMPOUND_CONTEXT_HINT.search(question):
+        limit = 8
+    elif _is_procedure_question(question):
+        limit = 6
+    else:
+        limit = 4 if _is_spec_question(question) else 5
+    count = len(contexts)
+    if count <= limit:
+        return list(range(count))
+
+    terms = set(query_tokens(strip_models(question)))
+    title_matches = [terms.intersection(tokenize(context.get("section_title", ""))) for context in contexts]
+    body_matches = [terms.intersection(tokenize(context["text"])) for context in contexts]
+    pages = {(context.get("document_id"), context.get("page_pdf")): context for context in contexts}
+    section_leads = set()
+    for i, context in enumerate(contexts):
+        page = context.get("page_pdf")
+        if not isinstance(page, int) or len(title_matches[i]) < 2:
+            continue
+        following = pages.get((context.get("document_id"), page + 1))
+        section = context.get("section_path")
+        if section and following and following.get("section_path") == section:
+            section_leads.add(i)
+    selected = list(range(min(3, limit)))
+    pool = set(range(len(selected), count))
+    for model in models:
+        scoped = [i for i, context in enumerate(contexts)
+                  if model in (context.get("anchor_applicable_models", context.get("applicable_models")) or ())]
+        if scoped and not any(i in selected for i in scoped):
+            selected.append(scoped[0])
+            pool.remove(scoped[0])
+        if len(selected) == limit:
+            return sorted(selected)
+    while len(selected) < limit:
+        covered = set().union(*(body_matches[i] for i in selected))
+        index = max(pool, key=lambda i: (
+            2 * len(body_matches[i] - covered) + len(body_matches[i]) + 3 * len(title_matches[i])
+            + 4 * (i in section_leads) - i / 2,
+            -i,
+        ))
+        selected.append(index)
+        pool.remove(index)
+    return sorted(selected)
+
+
+def _generate_grounded(question: str, contexts: list[dict], models: list[str], trace: Trace) -> dict:
+    generator = _generator()
+    profile = CONFIG["generation"].get("context_profile")
+    if profile == "budget":
+        indices = _budget_context_indices(question, contexts, models)
+        result = generator.generate(question, [contexts[i] for i in indices], models, trace)
+        result["used_evidence"] = [indices[i - 1] + 1 for i in result["used_evidence"]]
+        return result
+    if profile != "adaptive":
+        return generator.generate(question, contexts, models, trace)
+    count = _generation_context_count(question, contexts, models)
+    result = generator.generate(question, contexts[:count], models, trace)
+    if count < len(contexts) and (
+        result.get("status") != "answered" or result.get("unavailable_items")
+        or result.get("issues") or not result.get("used_evidence")
+    ):
+        # A prefix keeps evidence numbering consistent. Both calls share the request budget and trace.
+        return generator.generate(question, contexts, models, trace)
+    return result
+
+
 def _asks_for_current_router_password(question: str) -> bool:
     """현재 공유기 설정의 실제 값을 묻는 단일 요청만 정적 매뉴얼 범위 밖으로 처리한다."""
     return bool(ROUTER_PASSWORD.search(question) and re.search(r"현재|지금|실제", question)
@@ -941,7 +1029,9 @@ def answer(question: dict, trace: Trace) -> dict:
         trace.retrieval["context_chunk_ids"] = [c.get("context_chunk_ids", [c["chunk_id"]]) for c in contexts]
         trace.retrieval["citation_chunk_ids"] = [c.get("citation_chunk_ids", [c["chunk_id"]]) for c in contexts]
         trace.retrieval["answer_route"] = ("manual_fact" if fact else "partial_manual_fact" if partial_index else "rag")
-    generated = _generator().generate(remaining_question if partial_index else text, contexts, found["targets"], trace)
+    generated = _generate_grounded(
+        remaining_question if partial_index else text, contexts, found["targets"], trace,
+    )
     if fact:
         if generated["status"] != "answered" or generated["answer"] != fact.answer or generated["used_evidence"] != [1]:
             generated.update(

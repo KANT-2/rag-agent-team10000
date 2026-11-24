@@ -2,6 +2,8 @@
 # 모델 ID는 Portal 공지 #621(2026-11-22 수정)과 Day-2 공지 #712 기준이다.
 generation:
   model: gpt-6-luna
+  # budget: 검색 후보의 질문 관련성을 다시 비교하고 소수의 근거로 한 번 생성.
+  context_profile: budget
   # 2026-11-24 실험 4: 우선 처리 등급이 정확도는 같고 P95 4.4s → 3.1~3.3s (231문항 두 번 실측). 단가는 표준보다 높다.
   service_tier: priority
   # 2026-11-24 실험 12: 추론 none + temperature 0 → 정확도 같고 2회 사이 점수 변동 16→10/99, P95 약 0.5~1초 감소.

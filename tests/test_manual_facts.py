@@ -22,6 +22,37 @@ def specification(label, value, *, middle="", models=MODELS, source="unresolved"
 
 
 class ManualFacts(unittest.TestCase):
+    def test_print_resolution_ignores_the_scanner_row(self):
+        model = "HL-L2464DW"
+        row = specification("Resolution(해상도)", "1200 x 1200 dpi 이하", source="document_default",
+                            subsection="프린터 사양")
+        scanner = specification("Resolution(해상도)", "600 x 600 dpi", source="document_default",
+                                subsection="스캐너 사양")
+        question = f"Brother {model}의 인쇄 해상도는 최대 얼마까지 지원해?"
+        self.assertIs(find_manual_fact(question, model, [scanner, row]).chunk, row)
+        self.assertIsNone(find_manual_fact(question, model, [scanner]))
+        self.assertIsNone(find_manual_fact(question + " 스캔은요?", model, [row]))
+
+    def test_sleep_power_preserves_measurement_conditions_and_excludes_deep_sleep(self):
+        model = "HL-L2464DW"
+        sleep = specification("소비 전력 (평균)", "약 4.1 W", middle="절전 2", source="document_default")
+        sleep["text"] = "소비 전력 (평균) | 절전 2 | 약 4.1 W\n주2) 지정된 네트워크 연결에서 측정."
+        deep = specification("소비 전력 (평균)", "약 0.6 W", middle="최대 절전 2", source="document_default")
+        question = f"{model}가 절전 모드일 때 평균 소비 전력은 얼마야?"
+        fact = find_manual_fact(question, model, [deep, sleep])
+        self.assertEqual(fact.value, "약 4.1 W")
+        self.assertIn("지정된 네트워크 연결", fact.answer)
+        self.assertIsNone(find_manual_fact(question, model, [deep]))
+        self.assertIsNone(find_manual_fact("현재 절전 모드의 실제 소비 전력은 얼마야?", model, [sleep]))
+
+    def test_memory_comparison_keeps_both_model_labels_even_when_values_match(self):
+        models = ["HL-L2464DW", "DCP-L2640DW"]
+        row = specification("메모리 용량", "256 MB", middle="표준", source="document_default")
+        question = "HL-L2464DW와 DCP-L2640DW를 비교하면 메모리 용량은 각각 얼마야?"
+        fact = find_manual_comparison(question, models, [row])
+        self.assertEqual(fact.value, "256 MB / 256 MB")
+        self.assertTrue(all(model in fact.answer for model in models))
+
     def test_tray_capacity_requires_the_requested_tray_and_paper_condition(self):
         model = "DCP-T830DW"
         template = {"document_id": "inkjet_ko", "chunk_type": "table_row",
