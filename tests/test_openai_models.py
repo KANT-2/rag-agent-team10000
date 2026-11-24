@@ -44,7 +44,8 @@ class OpenAIModels(unittest.TestCase):
         self.assertTrue(all(call["model"] == "text-embedding-3-small" for call in calls))
 
     def test_generation_records_actual_usage(self):
-        payload = {"status": "answered", "answer": "20매입니다. [근거 2]", "used_evidence": [1]}
+        payload = {"items": [{"topic": "용량", "status": "answered",
+                              "answer": "20매입니다. [근거 2]", "used_evidence": [1]}]}
         response = SimpleNamespace(
             status="completed",
             model="gpt-6-luna",
@@ -98,9 +99,6 @@ class OpenAIModels(unittest.TestCase):
     def test_immediate_action_question_starts_with_the_required_wait(self):
         response = SimpleNamespace(
             status="completed", model="gpt-6-luna",
-            output_text=json.dumps({"status": "answered",
-                                    "answer": "네. 약 1분 기다린 뒤 보고서를 다시 인쇄하세요.",
-                                    "used_evidence": [1]}),
             usage=SimpleNamespace(input_tokens=160, output_tokens=25),
         )
         client = SimpleNamespace(responses=SimpleNamespace(create=lambda **kwargs: response))
@@ -108,7 +106,9 @@ class OpenAIModels(unittest.TestCase):
         for wait in ("기다린 뒤", "기다렸다가", "대기했다가", "후에"):
             with self.subTest(wait=wait):
                 answer = f"약 1분 {wait} 보고서를 다시 인쇄하세요."
-                response.output_text = json.dumps({"status": "answered", "answer": f"네. {answer}", "used_evidence": [1]})
+                response.output_text = json.dumps({"items": [
+                    {"topic": "재인쇄", "status": "answered", "answer": f"네. {answer}", "used_evidence": [1]},
+                ]})
                 result = generator.generate("바로 다시 뽑아도 되나요?", [{"text": answer}], [], Trace())
                 self.assertEqual(result["answer"], answer)
                 self.assertEqual(result["used_evidence"], [1])
@@ -128,6 +128,40 @@ class OpenAIModels(unittest.TestCase):
         self.assertIn("[근거 1] 이 모델은 유선 LAN을 지원하지 않습니다.", prompt)
         self.assertIn("WPS 메뉴도 알려주세요", prompt)
         self.assertIn("Wi-Fi > WPS", prompt)
+
+    def test_part_status_and_evidence_are_independent_of_order(self):
+        unknown = {"topic": "현재 토너 잔량", "status": "no_evidence",
+                   "answer": "20%라고 추정됩니다.", "used_evidence": [2]}
+        known = {"topic": "표준 메모리", "status": "answered",
+                 "answer": "표준 메모리는 128 MB입니다.", "used_evidence": [1]}
+        response = SimpleNamespace(status="completed", model="gpt-6-luna",
+                                   usage=SimpleNamespace(input_tokens=120, output_tokens=30))
+        seen = []
+        client = SimpleNamespace(responses=SimpleNamespace(create=lambda **kwargs: seen.append(kwargs) or response))
+        generator = OpenAIResponseGenerator("gpt-6-luna", client=client, sdk=SDK)
+        contexts = [{"text": "표준 메모리 | 128 MB"}, {"text": "토너 잔량 확인 방법"}]
+        for items in ([unknown, known], [known, unknown]):
+            response.output_text = json.dumps({"items": items})
+            result = generator.generate("토너 잔량과 메모리는 각각 얼마인가요?", contexts, [], Trace())
+            self.assertEqual(result["status"], "answered")
+            self.assertEqual(result["used_evidence"], [1])
+            self.assertIn("128 MB", result["answer"])
+            self.assertIn("현재 토너 잔량", result["answer"])
+            self.assertNotIn("20%", result["answer"])
+            self.assertIn("items", seen[-1]["text"]["format"]["schema"]["properties"])
+
+        response.output_text = json.dumps({"items": [unknown, {**known, "used_evidence": [3, False]}]})
+        result = generator.generate("토너 잔량과 메모리는 각각 얼마인가요?", contexts, [], Trace())
+        self.assertEqual(result["status"], "no_evidence")
+        self.assertEqual(result["used_evidence"], [])
+        self.assertNotIn("128 MB", result["answer"])
+
+        negative = {"topic": "기능 지원 여부", "status": "answered",
+                    "answer": "이 모델은 해당 기능을 지원하지 않습니다.", "used_evidence": [1]}
+        response.output_text = json.dumps({"items": [negative]})
+        result = generator.generate("이 기능이 지원되나요?", contexts, [], Trace())
+        self.assertEqual(result["status"], "answered")
+        self.assertEqual(result["answer"], negative["answer"])
 
     def test_explicit_feature_section_and_shared_menu_have_different_scope(self):
         feature = {"text": "직접 스캔 절차", "section_title": "문서 직접 스캔",

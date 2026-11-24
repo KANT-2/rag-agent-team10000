@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import json
 import re
 from typing import Iterable
 
@@ -31,12 +32,108 @@ OFFICIAL_SYSTEM_PROMPT = """당신은 Brother 프린터·복합기 기술지원 
 1. [근거]에 있는 사실만 한국어로 답합니다. 행 앞의 [적용 모델]이나 셀의 괄호 속 모델 제한은 그 행에만 적용합니다. [범위 근거: 문서 기본값]·[범위 근거: 미확인]과 [설정표 대상 모델]은 개별 기능 지원 목록이 아닙니다.
 2. 질문한 기능과 일치하고 [범위 근거: 원문 명시]인 적용 모델 목록이 있으면 비교하는 모든 기종의 포함 여부로 지원·미지원을 확정합니다. 목록에서 빠진 모델은 미지원입니다. 조건이 붙은 설정 메뉴나 운영 체제 요구 사항만으로 지원을 판단하지 않습니다. 미지원 기능의 메뉴도 사용할 수 없다고 설명합니다.
 3. 요청한 항목을 하나라도 실제로 답했거나 미지원이 확인되면 "answered"입니다. 대체 방법과 원래 기능의 지원 여부에는 각각 근거를 연결합니다. 실시간 기기 설정값이나 사용자 기록은 매뉴얼의 기본값·확인 방법과 구별합니다. 요청한 정보가 모두 확인되지 않으면 관련 안내나 확인 방법은 생략하고 "no_evidence"와 빈 used_evidence를 반환합니다. 근거 번호는 used_evidence에만 넣습니다.
-4. 질문에 필요한 정보만 답합니다. 요청한 동작과 측정 항목을 표 제목·행 이름과 대조하고, 급지 가능 길이와 실제 스캔 길이처럼 다른 수치를 구분합니다. 답변은 실제 결론이나 첫 조치로 시작합니다. 메뉴 경로를 설명할 때는 원문에 있는 첫 진입 메뉴나 버튼부터 마지막 대상 메뉴와 실행 버튼까지 순서대로 표시합니다. 조작 대상과 방향이 모호하면 확인되는 동작까지만 안내합니다."""
+4. 질문에 필요한 정보만 답합니다. 요청한 동작과 측정 항목을 표 제목·행 이름과 대조하고, 급지 가능 길이와 실제 스캔 길이처럼 다른 수치를 구분합니다. 답변은 실제 결론이나 첫 조치로 시작합니다. 메뉴 경로를 설명할 때는 원문에 있는 첫 진입 메뉴나 버튼부터 마지막 대상 메뉴와 실행 버튼까지 순서대로 표시합니다. 조작 대상과 방향이 모호하면 확인되는 동작까지만 안내합니다.
+5. 답은 짧게 쓰되 질문에 직접 필요한 핵심은 빠뜨리지 않습니다: 절차는 근거에 있는 모든 단계와 누르는 버튼·선택 항목(예: a/b 버튼, [예]/[아니요])을 순서대로, 값에는 붙은 조건·각주·예외를, 여러 모델을 물으면 각 모델의 값이나 지원 여부(미지원 포함)를 모두 적습니다. 근거가 다음 쪽으로 이어지면 이어지는 단계까지 포함합니다.
+6. 질문이 일상 표현이거나 모델명이 없어도 [근거]에서 질문이 뜻하는 기능·항목을 찾아 답합니다. 모델명이 없으면 근거의 적용 모델을 보고 모든 대상 모델에 같으면 하나로, 모델마다 다르면 모델별로 나눠 답합니다. 모델명이 없다는 이유만으로 "no_evidence"로 답하지 않습니다. 여러 근거 중 질문에 직접 맞는 근거만 used_evidence에 넣습니다."""
+# 실험용 프롬프트 추가 규칙(기본 꺼짐). BRAG_OFFICIAL_PROMPT_VARIANT=compose 이면 유형별 답 구성 규칙을 붙인다.
+ANSWER_COMPOSITION_RULE = """
+7. 답 구성: 절차는 근거의 단계 순서대로 모든 단계를 쓰고 각 단계의 버튼·선택 항목·입력값과 마지막 확인·실행 버튼까지 포함합니다. 값은 그 값에 붙은 기준·조건·각주를 한 구절로 함께 씁니다. 지원 여부나 여러 모델을 비교하면 각 모델의 결과를 모두 쓰고, 미지원 모델은 근거에 대체 방법이 있으면 함께 씁니다. 모델명이 없으면 그 기능이 실린 설명서의 대상 모델만 다루고, 기능이 없는 대상 모델은 해당 없음으로 밝힙니다. 근거에 없는 모델이나 다른 설명서의 모델은 쓰지 않습니다."""
+import os as _os  # noqa: E402
+
+# 답하는 방식만 보여 주는 예시(값·모델은 자리표시). 실제 설명서 값을 넣지 않아 다른 질문에 사실을 옮길 위험이 없다.
+ANSWER_EXAMPLES = """
+[답 예시 — 형식만 참고, 내용은 실제 [근거]로 답한다]
+예1 절차. 질문: 모델 A에서 기능 X를 켜는 방법은? [근거] (모델 A/모델 B) 1. [메뉴]를 누릅니다. 2. [설정] > [X]를 선택합니다. 3. a 또는 b를 눌러 [켜기]를 선택한 다음 OK를 누릅니다. 4. [중지]를 누릅니다.
+좋은 답: [메뉴] > [설정] > [X]를 선택하고 a 또는 b로 [켜기]를 고른 뒤 OK를 누르고, 마지막에 [중지]를 누릅니다. (중간 선택 버튼과 마지막 버튼까지 모두 쓴다)
+예2 값. 질문: 모델 A의 ADF 최대 매수는? [근거] ADF 용지 용량: 최대 N매(80 g/m² 용지 기준)
+좋은 답: 최대 N매이며, 80 g/m² 용지 기준입니다. (값에 붙은 기준·각주를 함께 쓴다)
+예3 비교. 질문: 모델 A와 모델 B 중 기능 Y를 지원하는 모델은? [근거] 기능 Y (모델 B/모델 C) … 기능 Y가 없는 모델은 수동 방법 Z를 사용합니다.
+좋은 답: 모델 B는 기능 Y를 지원하고, 모델 A는 적용 모델 목록에 없어 지원하지 않습니다. 모델 A는 근거에 나온 수동 방법 Z를 사용할 수 있습니다. (모든 비교 대상의 결과와 근거의 대체 방법)
+예4 모델 그룹별 절차. 질문: 메뉴 W로 가는 경로는? [근거] (모델 A) [메뉴] > [W] … (모델 C/모델 D) [설정] > [모든 설정] > [W]
+좋은 답: 모델 A는 [메뉴] > [W], 모델 C·D는 [설정] > [모든 설정] > [W]입니다. (그룹마다 해당 절차만, 섞지 않는다)"""
+
+# 고정 오답 분석(2026-11-24): 같은 이름·비슷한 값의 다른 항목을 고르는 오류가 대부분이었다.
+DISAMBIGUATION_RULES = """
+8. 같은 이름의 설정이나 비슷한 값이 여러 근거에 있으면 질문의 사용 위치(제품 제어판, 컴퓨터 소프트웨어·드라이버, 웹 기반 관리, 모바일 앱), 동작(송신·수신·스캔·급지·인쇄), 모드·상황이 근거의 절 경로·표 제목과 일치하는 근거만 씁니다. 급지 가능 길이와 스캔 길이, 작동과 보관처럼 측정 대상이 다른 값은 질문의 동작어와 같은 항목을 고릅니다. 일치하는 근거가 없으면 다른 위치의 내용을 섞어 답하지 않습니다.
+9. 모델명이 없는 질문에서 기능의 적용 모델 목록이 있으면 목록에 있는 대상 모델과 같은 설명서의 목록에 없는 대상 모델을 나눠 밝힙니다.
+[답 예시 5 — 같은 이름 구분] 질문: 번호를 다시 입력하라는 확인창은 어떤 설정에서 나옵니까? [근거 1] Home > 팩스 > 제어판 설정 > [다이얼 제한] … [근거 2] Home > PC-FAX > Windows > 주소록 > [다이얼 제한] 확인란: 키보드로 입력한 번호를 다시 입력하게 합니다.
+좋은 답: 컴퓨터의 PC-FAX 화면에서 [다이얼 제한] 확인란을 선택하면, 키보드로 입력한 번호를 다시 입력하라는 확인창이 나옵니다. (질문의 '키보드로 입력'·'확인창'은 컴퓨터 화면이라 근거 2만 쓴다)"""
+
+_PROMPT_VARIANTS = set(filter(None, (_os.environ.get("BRAG_OFFICIAL_PROMPT_VARIANT") or "").split(",")))
+# 실험 11(2026-11-24) 채택: 고정 오답 평균 0.25→0.38(2회 모두 상승), 맞던 문항 유지 → 기본 프롬프트에 포함.
+OFFICIAL_SYSTEM_PROMPT = OFFICIAL_SYSTEM_PROMPT + DISAMBIGUATION_RULES
+if "compose" in _PROMPT_VARIANTS:
+    OFFICIAL_SYSTEM_PROMPT = OFFICIAL_SYSTEM_PROMPT + ANSWER_COMPOSITION_RULE
+if "fewshot" in _PROMPT_VARIANTS:
+    OFFICIAL_SYSTEM_PROMPT = OFFICIAL_SYSTEM_PROMPT + ANSWER_EXAMPLES
+
 MANUAL_FACT_SYSTEM_PROMPT = (
     "Brother 설명서의 근거로 질문에 답합니다. 초안이 근거와 일치하면 해당 문장만 "
     '반환하고 status는 "answered", used_evidence는 [1]로 설정합니다. '
     '원문으로 확인할 수 없으면 "no_evidence"와 빈 근거를 반환합니다.'
 )
+ANSWER_ITEMS_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "items": {
+            "type": "array",
+            "items": {
+                **ANSWER_SCHEMA,
+                "properties": {"topic": {"type": "string"}, **ANSWER_SCHEMA["properties"]},
+                "required": ["topic", *ANSWER_SCHEMA["required"]],
+            },
+        },
+    },
+    "required": ["items"],
+    "additionalProperties": False,
+}
+ANSWER_ITEMS_INSTRUCTIONS = """
+질문을 독립적으로 답할 수 있는 요청 항목으로 나눠 각각 items에 기록합니다. 단일 요청은 항목 하나입니다.
+topic에는 무엇을 요청했는지만 짧게 적습니다. 요청에 직접 답하는 원문 근거가 있으면 해당 사실이나 메뉴를 answer에 쓰고
+status를 "answered"로 지정하며, 바로 그 사실의 근거 번호를 used_evidence에 넣습니다.
+같은 페이지에 있더라도 조건이나 각주는 그 항목의 행·단계에 직접 붙어 있을 때만 씁니다.
+answer에는 해당 항목에 대한 근거 확인 사실만 쓰며, 다른 항목의 내용이나 확인 불가를 반복하지 않습니다.
+실제값에 관한 근거가 없으면 확인 방법이나 기본값을 대신 쓰지 말고 그 항목의 status를 "no_evidence"로,
+answer는 빈 문자열로, used_evidence는 빈 목록으로 둡니다. 모델·조건·범위가 원문에 없으면 해당 항목에 추정하지 않습니다.
+원문으로 미지원이 확정되면 미지원도 답입니다. 어떤 항목을 답할 수 없어도 다른 항목의 사실과 근거를 모두 기록합니다."""
+
+
+def _parse_answer_items(text: str, n_contexts: int) -> dict:
+    try:
+        payload = json.loads(text)
+    except (json.JSONDecodeError, TypeError) as exc:
+        raise GenerationError("공식 항목별 답변이 JSON이 아닙니다.") from exc
+    items = payload.get("items") if isinstance(payload, dict) else None
+    if not isinstance(items, list) or not items:
+        raise GenerationError("공식 항목별 답변 목록이 비어 있거나 형식이 잘못되었습니다.")
+
+    answered, unavailable, used_evidence, issues = [], [], [], []
+    for item in items:
+        if (not isinstance(item, dict) or item.get("status") not in ("answered", "no_evidence")
+                or not isinstance(item.get("topic"), str) or not isinstance(item.get("answer"), str)
+                or not isinstance(item.get("used_evidence"), list)):
+            raise GenerationError("공식 항목별 답변 형식이 잘못되었습니다.")
+        references = [i for i in item["used_evidence"] if type(i) is int and 1 <= i <= n_contexts]
+        if len(references) != len(item["used_evidence"]):
+            issues.append("invalid_evidence_dropped")
+        answer = TRAILING_REFERENCE.sub("", item["answer"]).strip()
+        if item["status"] == "answered" and answer and references:
+            answered.append(answer)
+            used_evidence.extend(references)
+        else:
+            if item["status"] == "answered":
+                issues.append("uncited_or_empty_item_omitted")
+            topic = " ".join(item["topic"].split())
+            if topic:
+                unavailable.append(f"'{topic}'에 관한 정보는 제공된 설명서에서 확인할 수 없습니다.")
+    return {
+        "status": "answered" if answered else "no_evidence",
+        "answer": "\n".join(dict.fromkeys([*answered, *unavailable])) if answered else DEFAULT_NO_EVIDENCE_ANSWER,
+        "used_evidence": list(dict.fromkeys(used_evidence)),
+        "issues": list(dict.fromkeys(issues)),
+        "item_count": len(items),
+        "unavailable_items": list(dict.fromkeys(unavailable)),
+    }
 
 
 def build_official_prompt(question: str, contexts: list[dict], detected_models: list[str]) -> str:
@@ -113,25 +210,30 @@ class OpenAIResponseGenerator:
     """gpt-6-luna Responses API 구조화 출력 생성기."""
 
     def __init__(self, model: str, reasoning_effort: str = "low", max_output_tokens: int = 1200,
-                 timeout_s: float = 45, client=None, sdk=None):
+                 timeout_s: float = 45, client=None, sdk=None, service_tier: str | None = None,
+                 temperature: float | None = None):
         if sdk is None:
             import openai as sdk
         self.sdk = sdk
         self.model = self.name = model
         self.reasoning_effort = reasoning_effort
         self.max_output_tokens = max_output_tokens
+        self.service_tier = service_tier  # None 이면 API 기본(standard). 'priority' 는 지연·단가가 다르다
+        # temperature 는 reasoning_effort 가 none 일 때만 API가 받는다(2026-11-24 확인). 0 이면 답의 흔들림을 줄인다.
+        self.temperature = temperature
         self.timeout_s = timeout_s
         self.client = client or sdk.OpenAI(timeout=timeout_s, max_retries=0)
 
     def generate(self, question: str, contexts: list[dict], detected_models: list[str], trace: Trace) -> dict:
         prepared = contexts[0].get("prepared_answer") if len(contexts) == 1 else None
+        item_output = bool(contexts) and not prepared
         if prepared:
             context = contexts[0]
             prompt = f"질문: {question}\n[근거 1] {context['text']}\n답변 초안: {prepared}"
             instructions = MANUAL_FACT_SYSTEM_PROMPT
         else:
             prompt = build_official_prompt(question, contexts, detected_models)
-            instructions = OFFICIAL_SYSTEM_PROMPT
+            instructions = OFFICIAL_SYSTEM_PROMPT + (ANSWER_ITEMS_INSTRUCTIONS if item_output else "")
         timeout = trace.call_timeout(self.timeout_s)
         timeout = request_timeout_kwargs(timeout).get("timeout", timeout)
         try:
@@ -142,13 +244,15 @@ class OpenAIResponseGenerator:
                 reasoning={"effort": self.reasoning_effort},
                 max_output_tokens=self.max_output_tokens,
                 store=False,
+                **({"service_tier": self.service_tier} if self.service_tier else {}),
+                **({"temperature": self.temperature} if self.temperature is not None else {}),
                 timeout=timeout,
                 text={
                     "format": {
                         "type": "json_schema",
-                        "name": "brother_rag_answer",
+                        "name": "brother_rag_answer_items" if item_output else "brother_rag_answer",
                         "strict": True,
-                        "schema": ANSWER_SCHEMA,
+                        "schema": ANSWER_ITEMS_SCHEMA if item_output else ANSWER_SCHEMA,
                     }
                 },
             )
@@ -172,7 +276,8 @@ class OpenAIResponseGenerator:
         output_text = getattr(response, "output_text", "")
         if not output_text:
             raise GenerationError("OpenAI 응답에 출력 텍스트가 없습니다(거절 또는 불완전 응답 가능)")
-        parsed = parse_output(output_text, len(contexts))
+        parsed = (_parse_answer_items(output_text, len(contexts)) if item_output
+                  else parse_output(output_text, len(contexts)))
         answer = TRAILING_REFERENCE.sub("", parsed["answer"]).strip()
         if (parsed["status"] == "answered" and IMMEDIATE_REQUEST.search(question)
                 and WAIT_BEFORE_ACTION.search(answer) and not re.search(r"[?？]\s*\S", question)):

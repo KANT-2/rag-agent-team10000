@@ -22,6 +22,22 @@ def specification(label, value, *, middle="", models=MODELS, source="unresolved"
 
 
 class ManualFacts(unittest.TestCase):
+    def test_tray_capacity_requires_the_requested_tray_and_paper_condition(self):
+        model = "DCP-T830DW"
+        template = {"document_id": "inkjet_ko", "chunk_type": "table_row",
+                    "subsection": "인쇄 용지 사양", "applicable_models": [model]}
+        base = {**template, "cells": {"col1": "용지 입력", "col2": "용지함",
+                                     "col3": "최대 용지용량", "col4": "최대 120매, 80gsm 일반 용지"}}
+        multi = {**template, "cells": {"col1": "용지 입력", "col2": f"다용도 용지함 2 ({model})",
+                                      "col3": "최대 용지용량 3", "col4": "최대 40매, 80gsm 일반 용지"}}
+        question = f"{model}에서 기본 용지함에 80 g/m² 일반 용지를 몇 장까지 넣나요?"
+        fact = find_manual_fact(question, model, [multi, base])
+        self.assertIs(fact.chunk, base)
+        self.assertIn("120매", fact.answer)
+        self.assertIs(find_manual_fact(question.replace("기본", "다용도"), model, [base, multi]).chunk, multi)
+        self.assertIsNone(find_manual_fact(question.replace("80", "120"), model, [base, multi]))
+        self.assertIsNone(find_manual_fact(question + " 실제로 몇 장 들어 있나요?", model, [base, multi]))
+
     def test_model_swap_selects_a_different_number_from_the_same_row(self):
         row = specification("중량(비품 포함)", "• (HL-L2464DW) 10.1 kg • (DCP-L2640DW) 11.4 kg")
         for model, value in [("HL-L2464DW", "10.1 kg"), ("DCP-L2640DW", "11.4 kg")]:

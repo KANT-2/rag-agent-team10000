@@ -89,6 +89,24 @@ def canonical(prefix: str | None, letter: str, digits: str, suffix: str | None) 
     return cands
 
 
+def _resolve_full(m: re.Match) -> tuple[list[str], tuple[int, int]]:
+    """전체 표기 일치 하나를 모델명으로 바꾼다. 돌려주는 span 은 실제 모델명 부분이다.
+
+    'DCP-L2640 ADF', 'MFC-L2805 LAN' 처럼 번호 뒤에 띄어 쓴 영어 약어는 접미사가 아니라 기능 이름일 수 있다.
+    적은 접미사로 맞는 모델이 없고, 접미사가 번호와 공백으로 떨어져 있으며, 접미사를 빼면 모델이 정해지면
+    그 모델로 보고 약어는 질문(검색어)에 남긴다.
+    """
+    names = canonical(m[1], m[2], m[3], m[4] or None)
+    if names or not m[4]:
+        return names, m.span()
+    gap = m.string[m.end(3):m.start(4)]
+    if re.search(r"\s", gap):
+        bare = canonical(m[1], m[2], m[3], None)
+        if bare:
+            return bare, (m.start(), m.end(3))
+    return [], m.span()
+
+
 def detect_models(text: str) -> dict[str, list[str]]:
     """질문에서 모델명을 찾는다.
 
@@ -103,8 +121,8 @@ def detect_models(text: str) -> dict[str, list[str]]:
     spans: list[tuple[int, int]] = []
 
     for m in _full_matches(text):
-        spans.append(m.span())
-        names = canonical(m[1], m[2], m[3], m[4] or None)
+        names, span = _resolve_full(m)
+        spans.append(span)
         if names:
             found.extend(names)
         else:
@@ -139,7 +157,7 @@ def strip_models(text: str) -> str:
     "HL-L2464DW에 유선 LAN 있나요?" → "유선 LAN 있나요?"
     모델명은 검색어에서만 빼고, 문서 제한·생성에는 detect_models() 결과를 그대로 쓴다.
     """
-    spans = [m.span() for m in _full_matches(text)]
+    spans = [_resolve_full(m)[1] for m in _full_matches(text)]
     for m in _SHORT.finditer(text or ""):
         if not any(s <= m.start() < e for s, e in spans) and canonical(None, m[1], m[2], m[3] or None):
             spans.append(m.span())

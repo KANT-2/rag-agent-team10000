@@ -10,6 +10,21 @@ from brag.official_pipeline import (_asks_for_current_router_password, _complete
 
 
 class OfficialSpecRetrieval(unittest.TestCase):
+    def test_top_keyword_result_must_explicitly_give_the_requested_default(self):
+        from brag import official_pipeline as op
+
+        subject = {"chunk_id": "setting", "chunk_type": "text", "applicable_models": ["MFC-T930DW"],
+                   "text": "알림 설정\n기본 설정은 [설정]입니다."}
+        hits = [{"chunk_id": "setting"}]
+        question = "MFC-T930DW의 출고 시 알림은 켜져 있나요?"
+        self.assertIs(op._keyword_default_setting(question, ["MFC-T930DW"], hits, {"setting": subject}), subject)
+        for probe, model, text in (
+            ("알림을 어떻게 변경하나요?", "MFC-T930DW", subject["text"]),
+            (question, "DCP-T830DW", subject["text"]),
+            (question, "MFC-T930DW", "알림 선택 메뉴를 누릅니다."),
+        ):
+            self.assertIsNone(op._keyword_default_setting(probe, [model], hits, {"setting": {**subject, "text": text}}))
+
     def test_spec_intent_only_for_configured_terms(self):
         self.assertTrue(_is_spec_question("MFC-L2805DW의 소비 전력은 얼마입니까?"))
         self.assertTrue(_is_spec_question("두 모델 중 유선 LAN을 지원하는 모델은 무엇입니까?"))
@@ -147,6 +162,40 @@ class OfficialAnswerRouting(unittest.TestCase):
             retrieve.assert_not_called()
             fake.generate.assert_called_once()
 
+    def test_unknown_model_does_not_short_circuit_another_request(self):
+        _, retrieve, _ = self._run("미등록 DCP-T830DWXL의 무게는 얼마인가요? 용지 종류 설정 방법도 알려 주세요.")
+        retrieve.assert_called_once()
+
+    def test_verified_later_part_keeps_its_answer_and_only_unresolved_part_is_generated(self):
+        from unittest.mock import Mock, patch
+
+        from brag import official_pipeline as op
+        from brag.tracing import Trace
+
+        row = {
+            "chunk_id": "laser_ko:p0623:008", "document_id": "laser_ko", "page_pdf": 623,
+            "chunk_type": "table_row", "subsection": "일반 사양",
+            "cells": {"col1": "중량(비품 포함)", "col2": "10.1 kg"}, "applicable_models": ["HL-L2464DW"],
+            "text": "중량(비품 포함) | 10.1 kg",
+        }
+        generator = Mock()
+        generator.generate.return_value = {
+            "status": "no_evidence", "answer": "제공된 설명서에서 해당 정보를 확인할 수 없습니다.",
+            "unavailable_items": ["포장 상태의 현재 무게는 확인할 수 없습니다."],
+            "used_evidence": [], "served_model": "gpt-6-luna",
+        }
+        question = "HL-L2464DW를 포장한 상자의 현재 총중량은 얼마인가요? 비품을 포함한 본체 중량도 알려 주세요."
+        with patch.object(op, "_chunks", return_value=([row], {row["chunk_id"]: row})), \
+                patch.object(op, "retrieve", return_value=[{"chunk_id": row["chunk_id"]}]), \
+                patch.object(op, "_contexts", return_value=[row]), \
+                patch.object(op, "_generator", return_value=generator):
+            result = op.answer({"question": question}, Trace())
+        self.assertEqual(result["status"], "answered")
+        self.assertIn("10.1 kg", result["answer"])
+        self.assertIn("포장 상태의 현재 무게는 확인할 수 없습니다.", result["answer"])
+        self.assertEqual([citation["pdf_page"] for citation in result["citations"]], [623])
+        self.assertEqual(generator.generate.call_args.args[0], question.split("?")[0] + "?")
+
     def test_question_without_model_still_searches(self):
         _, retrieve, _ = self._run("잉크젯 복합기의 무게는 얼마인가요?")
         retrieve.assert_called_once()
@@ -270,7 +319,7 @@ class RetrievalOverride(unittest.TestCase):
         cases = [
             ("[]", "JSON 객체"),
             ('{"context_k": 0}', "context_k"),
-            ('{"context_k": 6}', "final_k"),
+            ('{"context_k": 99}', "final_k"),
             ('{"context_mode": "wide"}', "context_mode"),
             ('{"context_k": true}', "context_k"),
         ]

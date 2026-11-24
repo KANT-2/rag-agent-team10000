@@ -36,6 +36,11 @@ if not isinstance(RETRIEVAL_OVERRIDE, dict):
 if set(RETRIEVAL_OVERRIDE) - set(CONFIG["retrieval"]):  # 오타 난 키가 조용히 무시되지 않게
     raise ValueError(f"BRAG_OFFICIAL_RETRIEVAL 에 없는 retrieval 키: {sorted(set(RETRIEVAL_OVERRIDE) - set(CONFIG['retrieval']))}")
 CONFIG["retrieval"].update(RETRIEVAL_OVERRIDE)
+# 실험용: 생성 설정(reasoning_effort, max_output_tokens, service_tier)을 바꾼다. 운영 서버에서는 비운다.
+GENERATION_OVERRIDE = json.loads(os.environ.get("BRAG_OFFICIAL_GENERATION") or "{}")
+if not isinstance(GENERATION_OVERRIDE, dict) or set(GENERATION_OVERRIDE) - {"reasoning_effort", "max_output_tokens", "service_tier", "temperature"}:
+    raise ValueError("BRAG_OFFICIAL_GENERATION 은 reasoning_effort·max_output_tokens·service_tier 만 가진 JSON 객체여야 합니다.")
+CONFIG["generation"].update(GENERATION_OVERRIDE)
 
 
 def _validate_retrieval_config(cfg: dict) -> None:
@@ -59,13 +64,14 @@ def _validate_retrieval_config(cfg: dict) -> None:
         raise ValueError(f"retrieval.context_mode 는 page 또는 chunk 여야 합니다: {cfg['context_mode']!r}")
     for key in {
         "context_carry_scope_notes", "structured_spec_context", "context_keep_hit_groups",
-        "route_by_document", "strip_models", "spec_rows_only", "bm25_query_normalize",
+        "route_by_document", "strip_models", "spec_rows_only", "bm25_query_normalize", "evidence_first_ranking",
     }:
         if not isinstance(cfg[key], bool):
             raise ValueError(f"retrieval.{key} 는 boolean 이어야 합니다: {cfg[key]!r}")
     for key in {
         "bm25_k1", "spec_label_weight", "spec_label_default_weight", "spec_label_procedure_weight",
-        "procedure_step_boost", "compound_part_weight",
+        "spec_label_row_match_weight", "procedure_step_boost", "compound_part_weight", "query_expansion_weight",
+        "section_title_weight", "question_index_weight",
     }:
         value = cfg[key]
         if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
@@ -191,18 +197,129 @@ def _is_procedure_question(question: str) -> bool:
     return any(re.search(p, text) for p in CONFIG["retrieval"]["spec_procedure_patterns"])
 
 
+@lru_cache(maxsize=1)
+def _expansion_rules() -> tuple[tuple[re.Pattern, str], ...]:
+    rules = CONFIG["retrieval"].get("query_expansions") or []
+    return tuple((re.compile(rule["pattern"], re.I), rule["add"]) for rule in rules)
+
+
+def expand_query(question: str) -> str | None:
+    """일상 표현을 설명서 용어로 넓힌 질의. 해당 표현이 없으면 None (configs/official.yaml query_expansions)."""
+    adds = [add for pattern, add in _expansion_rules() if pattern.search(question or "")]
+    if not adds:
+        return None
+    extra = " ".join(dict.fromkeys(" ".join(adds).split()))
+    return f"{question} {extra}"
+
+
+def balance_documents(ranked: list[dict], by_id: dict, documents: list[str], k: int) -> list[dict]:
+    """두 PDF에 걸친 비교 질문이면 상위 k개에 문서마다 최소 k // 문서 수(최대 2)개를 남긴다.
+    부족한 문서의 다음 순위 청크를 넣고, 많은 문서의 가장 낮은 순위 청크를 뒤로 미룬다. 표 조회·절차 연결 항목은 옮기지 않는다."""
+    if len(documents) < 2 or len(ranked) <= k:
+        return ranked
+    need = min(2, k // len(documents))
+    top, rest = list(ranked[:k]), list(ranked[k:])
+    doc_of = lambda item: by_id[item["chunk_id"]]["document_id"]  # noqa: E731
+    pinned = lambda item: item.get("manual_table_match") or item.get("related_procedure")  # noqa: E731
+    for doc in documents:
+        while sum(doc_of(i) == doc for i in top) < need:
+            incoming = next((i for i in rest if doc_of(i) == doc), None)
+            counts = {d: sum(doc_of(i) == d for i in top) for d in documents}
+            victims = [i for i in top if counts.get(doc_of(i), 0) > need and doc_of(i) != doc and not pinned(i)]
+            if incoming is None or not victims:
+                break
+            out = victims[-1]
+            top.remove(out)
+            rest.remove(incoming)
+            top.append(incoming)
+            rest.insert(0, out)
+    return top + rest
+
+
+def balance_models(ranked: list[dict], by_id: dict, targets: list[str], k: int, need: int) -> list[dict]:
+    """두 모델 이상을 묻는 질문이면 상위 k개에 모델마다 그 모델이 적용되는(applicable_models 에 있는) 청크를 need 개 이상 남긴다.
+    한 모델의 절차·표만 가져와 다른 모델에 섞어 답하는 일을 막는다. 표 조회·절차 연결 항목은 옮기지 않는다."""
+    if need <= 0 or len(targets) < 2 or len(ranked) <= k:
+        return ranked
+    top, rest = list(ranked[:k]), list(ranked[k:])
+    applies = lambda item, m: m in (by_id[item["chunk_id"]].get("applicable_models") or [])  # noqa: E731
+    pinned = lambda item: item.get("manual_table_match") or item.get("related_procedure")  # noqa: E731
+    for model in targets:
+        while sum(applies(i, model) for i in top) < need:
+            incoming = next((i for i in rest if applies(i, model)), None)
+            # 다른 모델에만 적용되는(이 모델 비적용) 가장 낮은 순위 항목을 뒤로 민다
+            victims = [i for i in top if not pinned(i) and not applies(i, model)
+                       and sum(applies(j, m) for j in top for m in targets if m != model and applies(i, m)) > need]
+            if incoming is None or not victims:
+                break
+            out = victims[-1]
+            top.remove(out)
+            rest.remove(incoming)
+            top.append(incoming)
+            rest.insert(0, out)
+    return top + rest
+
+
+def _mentions_spec_row_label(question: str) -> bool:
+    """질문에 사양 표의 실제 행 제목(청크에서 자동으로 모은 목록, 예: '주소록', '문서 길이')이 있는가."""
+    return any(pattern.search(question or "") for pattern in _spec_row_label_patterns())
+
+
 def _spec_label_weight(question: str) -> float:
     """사양 행 제목 BM25 신호의 RRF 가중치.
 
     사양 용어가 있으면 spec_label_weight. 그 밖에는 절차 질문(방법·조치·메시지 대처)이면
-    spec_label_procedure_weight(기본 0 = 끔), 아니면 spec_label_default_weight.
+    spec_label_procedure_weight(기본 0 = 끔). 질문에 사양 표의 행 제목이 그대로 있으면
+    spec_label_row_match_weight, 아니면 spec_label_default_weight.
+    행 제목도 사양 용어도 없는 질문(기능 지원 여부, 모델명 없는 질문, 구어체 등)에 높은 가중치를 주면
+    부록 사양 쪽이 본문 쪽을 밀어내므로 둘을 나눈다.
     """
     cfg = CONFIG["retrieval"]
     if _is_spec_question(question):
         return float(cfg["spec_label_weight"])
     if cfg.get("spec_procedure_patterns") and _is_procedure_question(question):
         return float(cfg.get("spec_label_procedure_weight", 0.0))
+    if _mentions_spec_row_label(question):
+        return float(cfg.get("spec_label_row_match_weight", cfg.get("spec_label_default_weight", 0.0)))
     return float(cfg.get("spec_label_default_weight", 0.0))
+
+
+@lru_cache(maxsize=1)
+def _question_bm25():
+    """미리 만든 '사용자 질문' 색인(scripts/build_question_index.py)의 BM25. 파일이 없으면 None."""
+    digest = hashlib.sha256(CHUNKS_PATH.read_bytes()).hexdigest()[:16]
+    path = ROOT / CONFIG["embedding"]["cache_dir"] / f"question_index_{digest}.jsonl"
+    if not path.exists():
+        return None
+    _, by_id = _chunks()
+    docs = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            rec = json.loads(line)
+            if rec["chunk_id"] in by_id:
+                docs.append({"chunk_id": rec["chunk_id"], "document_id": by_id[rec["chunk_id"]]["document_id"],
+                             "text": rec["question"]})
+    cfg = CONFIG["retrieval"]
+    return BM25Retriever(docs, cfg["bm25_k1"], cfg["bm25_b"], **_bm25_kwargs()) if docs else None
+
+
+def _dedupe_ranking(items: list[dict]) -> list[dict]:
+    """같은 청크가 여러 번 나오면(생성 질문 여러 개) 첫 번째만 남기고 순위를 다시 매긴다."""
+    seen, out = set(), []
+    for item in items:
+        if item["chunk_id"] not in seen:
+            seen.add(item["chunk_id"])
+            out.append({**item, "rank": len(out) + 1})
+    return out
+
+
+@lru_cache(maxsize=1)
+def _section_bm25():
+    """절 경로(Home > 장 > 절 > 소절)와 절 제목만 색인한 BM25. 절차·문제 해결 질문이 절 이름과 맞을 때 쓴다."""
+    cfg = CONFIG["retrieval"]
+    chunks = [{**c, "text": " ".join(dict.fromkeys([*(c.get("section_path") or []), c.get("section_title") or ""]))}
+              for c in _chunks()[0]]
+    return BM25Retriever(chunks, cfg["bm25_k1"], cfg["bm25_b"], **_bm25_kwargs())
 
 
 @lru_cache(maxsize=1)
@@ -246,12 +363,16 @@ def _generator():
         reasoning_effort=cfg["reasoning_effort"],
         max_output_tokens=cfg["max_output_tokens"],
         timeout_s=cfg["timeout_s"],
+        service_tier=cfg.get("service_tier"),
+        temperature=cfg.get("temperature"),
     )
 
 
 def warmup() -> dict:
     """서버가 요청을 받기 전에 청크·BM25·공식 벡터 색인을 준비한다."""
     times: dict[str, float | bool | int | dict] = {}
+    if GENERATION_OVERRIDE:
+        logging.getLogger(__name__).warning("BRAG_OFFICIAL_GENERATION 로 생성 설정을 덮어썼습니다: %s", GENERATION_OVERRIDE)
     if RETRIEVAL_OVERRIDE:
         times["retrieval_override"] = RETRIEVAL_OVERRIDE  # 운영 서버에서는 비어 있어야 한다
         logging.getLogger(__name__).warning("BRAG_OFFICIAL_RETRIEVAL 로 검색 설정을 덮어썼습니다(실험용): %s", RETRIEVAL_OVERRIDE)
@@ -396,6 +517,17 @@ def _compound_parts(question: str) -> list[str]:
     return parts[:3] if len(parts) > 1 else []
 
 
+def _keyword_default_setting(question: str, targets: list[str], hits: list[dict], by_id: dict) -> dict | None:
+    """초기값 질문에서 BM25 첫 후보가 실제 초기값을 명시하면 합산 순위에 보존한다."""
+    if len(targets) != 1 or not hits or not re.search(r"(?:기본|초기)\s*(?:설정|값)|출고\s*시", question):
+        return None
+    chunk = by_id[hits[0]["chunk_id"]]
+    if (chunk.get("chunk_type") == "text" and targets[0] in chunk.get("applicable_models", ())
+            and re.search(r"(?m)^\s*(?:기본|초기)\s*(?:설정|값)(?:은|는|이|가)?\s+\S+", chunk["text"])):
+        return chunk
+    return None
+
+
 def _same_page_procedure(anchor: dict, chunks: list[dict], model: str) -> dict | None:
     """같은 절의 번호 매긴 본 절차가 안내문이나 예외 절차에 밀리지 않게 한다."""
     section = anchor.get("section_path")
@@ -520,6 +652,11 @@ def retrieve(question: str, found: dict, trace: Trace, *, manual_chunk: dict | N
     queries = {"original": question}
     if rewritten:
         queries["rewrite"] = rewritten
+    # 일상 표현 → 설명서 용어로 넓힌 질의(모호한 질문 해석). 벡터는 같은 호출에 묶여 지연이 거의 늘지 않는다.
+    expansion_weight = float(cfg.get("query_expansion_weight", 0) or 0)
+    expanded = expand_query(rewritten or question) if expansion_weight > 0 else None
+    if expanded:
+        queries["expansion"] = expanded
 
     rankings: dict[str, list[dict]] = {}
     # 두 질의의 임베딩을 한 번에 만든다. 일시적인 연결 장애에서는 키워드 검색을 이어 간다.
@@ -544,6 +681,18 @@ def retrieve(question: str, found: dict, trace: Trace, *, manual_chunk: dict | N
             rewritten or question, k=cfg["per_retriever_k"], doc_ids=documents
         )
     weights = {"bm25_spec_labels": spec_weight} if spec_weight > 0 else {}
+    question_weight = float(cfg.get("question_index_weight", 0) or 0)
+    if question_weight > 0 and _question_bm25() is not None:
+        rankings["bm25_questions"] = _dedupe_ranking(_question_bm25().search(
+            rewritten or question, k=cfg["per_retriever_k"] * 4, doc_ids=documents))[:cfg["per_retriever_k"]]
+        weights["bm25_questions"] = question_weight
+    section_weight = float(cfg.get("section_title_weight", 0) or 0)
+    if section_weight > 0:
+        rankings["bm25_sections"] = _section_bm25().search(expanded or rewritten or question,
+                                                           k=cfg["per_retriever_k"], doc_ids=documents)
+        weights["bm25_sections"] = section_weight
+    if expanded:
+        weights.update({"bm25_expansion": expansion_weight, "vector_expansion": expansion_weight})
     part_weight = cfg.get("compound_part_weight", 0)
     part_rankings = []
     parts = []
@@ -590,12 +739,25 @@ def retrieve(question: str, found: dict, trace: Trace, *, manual_chunk: dict | N
         linked = [{"chunk_id": procedure["chunk_id"], "rank": None, "score": None,
                    "related_procedure": True} for procedure in procedures]
         ranked[2:2] = linked
+    default_setting = _keyword_default_setting(
+        question, found["targets"], rankings.get("bm25_rewrite") or rankings.get("bm25_original", []), by_id,
+    )
+    if default_setting is not None and not any(
+        item["chunk_id"] == default_setting["chunk_id"] for item in ranked[:3]
+    ):
+        page = page_of(default_setting)
+        ranked = [item for item in ranked if page_of(by_id[item["chunk_id"]]) != page]
+        ranked.insert(2, {"chunk_id": default_setting["chunk_id"], "rank": None, "score": None,
+                          "default_setting_match": True})
     if manual_chunk is not None:
         # 표 조회가 확인한 원문을 실제 검색 결과에 올리고 같은 쪽의 다른 앵커를 제거한다.
         page = page_of(manual_chunk)
         ranked = [item for item in ranked if page_of(by_id[item["chunk_id"]]) != page]
         ranked.insert(0, {"chunk_id": manual_chunk["chunk_id"], "rank": None, "score": None,
                           "manual_table_match": True})
+    # 두 PDF의 모델을 비교하는 질문은 문서마다 근거 자리를 남긴다(한쪽 PDF 근거가 통째로 빠지는 일 방지).
+    ranked = balance_documents(ranked, by_id, documents, cfg["final_k"])
+    ranked = balance_models(ranked, by_id, found["targets"], cfg["final_k"], int(cfg.get("model_balance_min", 0) or 0))
     final = [dict(item) for item in ranked[:cfg["final_k"]]]
     procedure_model = found["targets"][0] if len(found["targets"]) == 1 and _is_procedure_question(question) else None
     exact_values = set(EXACT_MANUAL_VALUE.findall(rewritten or question))
@@ -669,6 +831,9 @@ def _contexts(final: list[dict], by_id: dict) -> list[dict]:
             max_hits_per_page=cfg.get("context_hits_per_page", 3),
             carry_scope_notes=cfg.get("context_carry_scope_notes", True),
             keep_hit_groups=cfg.get("context_keep_hit_groups", False),
+            continuation_chars=int(cfg.get("context_continuation_chars", 0) or 0),
+            top_pages=int(cfg.get("context_top_pages", 0) or 0),
+            top_page_chars=int(cfg.get("context_top_page_chars", 0) or 0),
         )
     return [by_id[item["chunk_id"]] for item in selected]
 
@@ -677,7 +842,7 @@ def _asks_for_current_router_password(question: str) -> bool:
     """현재 공유기 설정의 실제 값을 묻는 단일 요청만 정적 매뉴얼 범위 밖으로 처리한다."""
     return bool(ROUTER_PASSWORD.search(question) and re.search(r"현재|지금|실제", question)
                 and re.search(r"값|무엇|뭐", question) and not PASSWORD_GUIDANCE.search(question)
-                and not _compound_parts(question))
+                and not re.search(r"[?？]\s*\S", question) and not _compound_parts(question))
 
 
 def _asks_for_current_device_ip(question: str) -> bool:
@@ -686,13 +851,39 @@ def _asks_for_current_device_ip(question: str) -> bool:
                 and not IP_MANUAL_REQUEST.search(question) and not _compound_parts(question))
 
 
+def _evidence_first(final: list[dict], citations: list[dict], by_id: dict) -> list[dict]:
+    """답에 실제로 쓴 근거 쪽을 검색 순위 맨 앞으로 올린다(생성 모델이 고른 근거 = 재정렬 신호).
+    인용 순서를 지키고, 순위에 없던 인용 청크(같은 쪽 행·앞쪽 범위 안내)는 그 자리에 넣는다. 나머지는 원래 순서."""
+    cited_pages, cited_ids = [], []
+    for citation in citations:
+        chunk = by_id.get(citation["chunk_id"])
+        if chunk is None:
+            continue
+        page = page_of(chunk)
+        if page not in cited_pages:
+            cited_pages.append(page)
+            cited_ids.append(citation["chunk_id"])
+    head = []
+    for page, cited_id in zip(cited_pages, cited_ids):
+        match = next((item for item in final if page_of(by_id[item["chunk_id"]]) == page), None)
+        head.append(match or {"chunk_id": cited_id, "rank": None, "score": None, "cited_only": True})
+    head_ids = {item["chunk_id"] for item in head}
+    reordered = head + [item for item in final if item["chunk_id"] not in head_ids]
+    for rank, item in enumerate(reordered, 1):
+        item = item  # noqa: PLW0127 (순위 번호만 다시 매긴다)
+        item.setdefault("rank_before", item.get("rank"))
+        item["rank"] = rank
+    return reordered
+
+
 def answer(question: dict, trace: Trace) -> dict:
     text = question["question"]
     found = detect_models(text)
+    multiple_requests = bool(_compound_parts(text) or re.search(r"[?？]\s*\S", text))
     # 대상 10개 모델이 하나도 없고, 범위 밖 모델(표지에만 있음) 또는 두 PDF 어디에도 없는 모델명만 있으면
     # 다른 모델의 근거로 답하지 않도록 검색 없이 거부한다. 모델명이 아예 없는 질문은 두 PDF 전체를 검색한다.
     refusal = ""
-    if not found["targets"] and (found["out_of_scope"] or found["unknown"]):
+    if not multiple_requests and not found["targets"] and (found["out_of_scope"] or found["unknown"]):
         refusal = "요청한 제품은 이번 평가 대상 10개 모델에 포함되지 않습니다."
     elif _asks_for_current_router_password(text):
         refusal = "현재 공유기에 설정된 실제 무선 비밀번호는 제공된 설명서에서 확인할 수 없습니다."
@@ -708,6 +899,7 @@ def answer(question: dict, trace: Trace) -> dict:
         }
 
     fact = partial_fact = None
+    remaining_question = text
     if (CONFIG["retrieval"].get("structured_spec_context") and len(found["targets"]) in {1, 2}
             and not (found["unknown"] or found["out_of_scope"])):
         try:
@@ -717,9 +909,13 @@ def answer(question: dict, trace: Trace) -> dict:
             else:
                 model = found["targets"][0]
                 fact = find_manual_fact(text, model, chunks)
-                parts = _compound_parts(strip_models(text))
-                if fact is None and parts:
-                    partial_fact = find_manual_fact(parts[0], model, chunks)
+                if fact is None:
+                    parts = _compound_parts(text)
+                    for index, part in enumerate(parts):
+                        partial_fact = find_manual_fact(part, model, chunks)
+                        if partial_fact is not None:
+                            remaining_question = "? ".join(parts[:index] + parts[index + 1:]) + "?"
+                            break
         except FileNotFoundError as exc:
             raise RetrievalError(str(exc)) from exc
     lookup = fact or partial_fact
@@ -735,25 +931,32 @@ def answer(question: dict, trace: Trace) -> dict:
 
     _, by_id = _chunks()
     contexts = [{**fact.chunk, "prepared_answer": fact.answer}] if fact else _contexts(final, by_id)
+    partial_index = None
     if partial_fact:
         source_id = partial_fact.chunk["chunk_id"]
-        contexts = [
-            {**context, "confirmed_fact": partial_fact.answer} if context["chunk_id"] == source_id else context
-            for context in contexts
-        ]
+        partial_index = next((index for index, context in enumerate(contexts, 1)
+                              if source_id in context.get("citation_chunk_ids", [context["chunk_id"]])), None)
     if trace.retrieval is not None:
         trace.retrieval["final_context_ids"] = [c["chunk_id"] for c in contexts]
         trace.retrieval["context_chunk_ids"] = [c.get("context_chunk_ids", [c["chunk_id"]]) for c in contexts]
         trace.retrieval["citation_chunk_ids"] = [c.get("citation_chunk_ids", [c["chunk_id"]]) for c in contexts]
-        trace.retrieval["answer_route"] = "manual_fact" if fact else "rag"
-    generated = _generator().generate(text, contexts, found["targets"], trace)
+        trace.retrieval["answer_route"] = ("manual_fact" if fact else "partial_manual_fact" if partial_index else "rag")
+    generated = _generator().generate(remaining_question if partial_index else text, contexts, found["targets"], trace)
     if fact:
         if generated["status"] != "answered" or generated["answer"] != fact.answer or generated["used_evidence"] != [1]:
             generated.update(
                 status="answered", answer=fact.answer, used_evidence=[1],
                 issues=[*generated.get("issues", []), "manual_fact_restored"],
             )
-    elif len(found["targets"]) == 1:
+    elif partial_index is not None:
+        other_answers = ([generated["answer"]] if generated["status"] == "answered"
+                         else generated.get("unavailable_items") or [generated["answer"]])
+        used = generated["used_evidence"] if generated["status"] == "answered" else []
+        generated.update(
+            status="answered", answer="\n".join([partial_fact.answer, *other_answers]),
+            used_evidence=list(dict.fromkeys([partial_index, *used])),
+        )
+    elif len(found["targets"]) == 1 and not multiple_requests and generated.get("item_count", 1) == 1:
         model = found["targets"][0]
         exclusion = supported_scope_exclusion(strip_models(text), model, contexts)
         if exclusion is not None:
@@ -795,6 +998,10 @@ def answer(question: dict, trace: Trace) -> dict:
             citation["chunk_id"]: citation
             for citation in [*anchors, *supplementary]
         }.values())
+        if CONFIG["retrieval"].get("evidence_first_ranking") and trace.retrieval:
+            trace.retrieval["final_ranking"] = _evidence_first(
+                trace.retrieval.get("final_ranking") or [], citations, by_id
+            )
     return {
         "status": generated["status"],
         "answer": generated["answer"],
