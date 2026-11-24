@@ -198,6 +198,18 @@ class AnswerValidation(unittest.TestCase):
         r = self.parse({"status": "answered", "answer": "무게는 60~163 g/m²이고 장수는 확인할 수 없습니다.", "used_evidence": [1]})
         self.assertEqual((r["status"], r["issues"]), ("answered", []))
 
+    def test_partial_answer_and_negative_fact_do_not_become_refusals(self):
+        for text in ("확인할 수 없는 항목도 있지만 용지는 최대 20매입니다.",
+                     "장수는 확인할 수 없습니다. 무게는 8 kg입니다.",
+                     "이 모델은 팩스 적용 목록에 포함되어 있지 않아 지원하지 않습니다."):
+            with self.subTest(text=text):
+                result = self.parse({"status": "answered", "answer": text, "used_evidence": []})
+                self.assertEqual((result["status"], result["issues"]), ("answered", ["uncited_answer"]))
+
+    def test_unhashable_invalid_citations_are_dropped(self):
+        result = self.parse({"status": "answered", "answer": "20매입니다.", "used_evidence": [[2], {"page": 2}, 1]})
+        self.assertEqual((result["used_evidence"], result["issues"]), ([1], ["invalid_evidence_dropped"]))
+
     # ---- PR #19 리뷰(양성용) 반영 회귀 테스트 ----
     def test_nested_objects_in_evidence_do_not_crash(self):
         for raw in ([1, {}], [1, []], [1, {"a": 1}, [2]]):

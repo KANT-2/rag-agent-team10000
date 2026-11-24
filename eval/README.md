@@ -9,6 +9,7 @@
 | `extended_questions.md` | 위 50개를 사람이 읽기 쉽게 정리한 표 (질문·정답 요점·정답 쪽) | O |
 | `extended_questions.checks.json` | 원문 대조 기준: 정답 쪽에 있어야 할 핵심 사실 문자열, 근거 없음 질문의 검색어 | O |
 | `heldout_questions.jsonl` / `.md` / `.checks.json` | **시험용 40개** (`origin: heldout`). 설정을 고르는 데 쓰지 않고, 확정 후 한 번만 채점 | O |
+| `additional_questions_1124.jsonl` | 11월 24일 별도 작성한 32문항. 매뉴얼로 답할 수 있는 24개와 근거 없음 8개로 첫 시험과 보완 후 재시험에 동일하게 사용 | O |
 | `private/` | 비공개 자료, 공개 범위가 불확실한 자료 | **X (무시됨)** |
 
 형식은 [`docs/data_contract.md`](../docs/data_contract.md) 5절을 따른다. 최종 비공개 평가 문항에 맞춘 수동 보정은 금지다.

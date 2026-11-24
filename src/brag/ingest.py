@@ -36,7 +36,6 @@ from pathlib import Path
 
 import pymupdf
 
-from .models import catalog
 
 BREADCRUMB_SIZE = 10.5
 TITLE_SIZE = 14.5
@@ -373,12 +372,10 @@ def assign_models(section: Section, group: list[str] | None, text: str, targets:
         if not app:
             out["excluded_reason"] = "out_of_scope_models_only"
         return out
-    if group:
-        return {"applicable_models": [m for m in group if m in tset], "models_source": "model_group",
-                "mentioned_models": mentioned}
-    if section.related_models is not None:
-        app = [m for m in section.related_models if m in tset]
-        out = {"applicable_models": app, "models_source": "section_related_models", "mentioned_models": mentioned}
+    if group or section.related_models is not None:
+        app = [m for m in (group or section.related_models) if m in tset]
+        source = "model_group" if group else "section_related_models"
+        out = {"applicable_models": app, "models_source": source, "mentioned_models": mentioned}
         if not app:
             out["excluded_reason"] = "out_of_scope_models_only"
         return out
@@ -391,7 +388,7 @@ def build_chunks(doc: dict, manifest_entry: dict | None = None, max_chars: int =
                  chunker_version: str = "0.1", root: Path | None = None) -> tuple[list[dict], dict]:
     """configs/sources.yaml 의 문서 1개를 조각 목록으로 만든다 (docs/data_contract.md 2절 형식)."""
     root = root or Path(__file__).resolve().parents[2]
-    targets = [m for m, d in catalog()["targets"].items() if d == doc["document_id"]]
+    targets = doc["target_models"]
     sections, stats = read_sections(root / doc["local_path"])
     adf_sections = [s for s in sections if s.title == ADF_USAGE_TITLE and s.related_models]
     adf_usage = adf_sections[0] if len(adf_sections) == 1 else None
@@ -490,6 +487,8 @@ def build_chunks(doc: dict, manifest_entry: dict | None = None, max_chars: int =
             continue
         merged.append(c)
 
+    if not merged:
+        raise ValueError(f"{doc['document_id']}: 생성된 청크가 없습니다. PDF의 절 머리말과 본문 추출 결과를 확인하세요.")
     stats.update({"sections": len(sections), "chunks": len(merged)})
     return merged, stats
 

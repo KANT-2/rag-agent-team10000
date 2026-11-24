@@ -36,6 +36,7 @@ Claude와 Codex는 작업 전에 이 파일과 저장소의 현재 상태, 기�
 
 작업할 때마다 이 절을 최신 상태로 고친다. 세부 내역은 아래 "작업 기록"에 남긴다.
 
+- 2026-11-23 20:40 KST 브랜치 `perf/1123-official-retrieval-context`(Claude, 안중섭 요청): 공식 경로 검색·근거 개선. 키 없이 잰 BM25 쪽 정답형 89문항 Hit@5 73→88, 생성에 넘긴 근거에 정답 쪽 70→88. 공식 하이브리드·생성 재측정은 미실행. [오프라인 실측 보고서](reports/1123_official_retrieval_context_offline.md)
 - 2026-11-23 18:28 KST 코드 점검 기준은 PR #16까지 병합한 `af22f06`이다. 안중섭 PC에서 v0.4 청크 4,068개, 전체 테스트 113개 통과, 해당 청크의 공식 색인 미생성을 확인했다. 기존 제출·포털 기록은 각 실행 시점의 결과다. [보안·구조·공식 규격 점검](reports/1123_code_security_review.md)
 
 - 저장소: PR #1~#8과 #11이 `main`에 병합됐다. 공개 DEV 개선과 Portal Preflight 기록까지 반영된 기준 커밋은 `e5f6380`이다.
@@ -1396,7 +1397,6 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
 - (양성용·장충만) DEV 10 + extended 50 전체로 k=4/5를 비교해 `context_k`를 정한다.
 - (장충만) 채점표 사람 확인
 
-
 ### 2026-11-24 — Claude (요청: 장충만) — PR #19 리뷰(양성용, 변경 요청) 반영
 
 **작업 내용**
@@ -1420,3 +1420,80 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
 - (양성용) PR #19 재리뷰 → 병합
 - (안중섭·장충만) PR #20을 최신 main에 맞춰 충돌 정리
 - (장충만) `1123_official_extended_c04_chungman` 50문항 채점 초안과 실패 유형 공유
+
+### 2026-11-23 (밤) — Claude (안중섭 요청) · 공식 경로 검색·근거 개선 (브랜치 `perf/1123-official-retrieval-context`)
+
+**작업 내용과 변경 파일** (자세한 표: [오프라인 실측 보고서](reports/1123_official_retrieval_context_offline.md))
+- `src/brag/context_builder.py`(새 파일): 같은 쪽 청크는 쪽마다 하나만 상위에 두는 쪽 분산, 같은 쪽의 행·안내문·각주를 묶는 쪽 단위 근거(줄별 `[적용 모델: …]` 표시, 앞쪽 표 범위 안내 포함).
+- `src/brag/official_pipeline.py`: 쪽 분산·쪽 단위 근거 연결, 사양 행 제목 신호를 절차 질문이 아니면 켬(절차 질문 게이트), 질문 쪽 토큰 정규화, 두 질의 임베딩 한 번에 호출, 대상 모델 없이 미등록·범위 밖 모델명만 있으면 검색 없이 거부, 실험용 `BRAG_OFFICIAL_RETRIEVAL`(JSON, 없는 키는 오류, 쓰면 경고 로그).
+- `configs/official.yaml`: `context_k` 4→5, `max_chunks_per_page: 1`, `context_mode: page` 외 근거 설정, `spec_label_default_weight: 2.0`, `spec_label_procedure_weight: 0.0`, `spec_procedure_patterns`, `spec_rows_only: true`, `spec_section_markers`에 `부록 비품` 추가, `bm25_query_normalize: true`.
+- `src/brag/textproc.py`(`query_tokens`), `src/brag/retrieval.py`(BM25 `query_tokenizer`, `VectorRetriever.search_many`), `src/brag/models.py`(접미사 정확 대조, 다른 시리즈·시리즈 문자 없는 표기 unknown, 붙은 조사·구분 기호 정리 — 코드 점검 "중간 · 모델 인식"), `src/brag/openai_models.py`(공식 프롬프트 6번 규칙: 줄별 적용 모델 표시 설명).
+- `scripts/check_retrieval_offline.py`(새 파일): 키 없이 공식 경로의 검색·근거만 1초 안에 점검(벡터 끔, 생성 가짜). `--formal`은 질문 끝을 공개 DEV 말투로 바꿔 점검.
+- 테스트: `tests/test_context_builder.py`, `tests/test_lexical_bm25.py`(새 파일), `tests/test_models.py`, `tests/test_official_pipeline.py`. 문서: `docs/team_agent_api_v2.md`, `src/brag/README.md`, 보고서 `reports/1123_official_retrieval_context_offline.md`.
+- 건드리지 않은 파일: `src/brag/ingest.py`, `configs/ingest.yaml`, `docs/data_contract.md`, `src/brag/generate.py`(PR #19와 겹치지 않게), `app/team_agent_api.py`.
+
+**검증**
+- 실측(이 PC, 키 없음, 청커 0.4 청크 4,068개): 전체 테스트 **138개 통과**. `scripts/check_retrieval_offline.py` 기준 정답형 89문항 Hit@1 59→75, Hit@5 73→88, 생성에 넘긴 근거에 정답 쪽 70→88, 정답 용어 44→66, 공개 DEV 말투로 바꾼 질문 Hit@5 71→88. 기능 하나씩 끈 비교와 시험했지만 넣지 않은 것(다른 모델 전용 조각 감점, 사양 가중치 3.0, rrf_k 등)은 보고서에 있다.
+- 실측: 같은 코드에서 main과 같은 검색 설정(`BRAG_OFFICIAL_RETRIEVAL`, 보고서의 A/B 값)으로 main의 Hit@1·Hit@5·놓친 문항을 그대로 재현했다.
+- **미실행**: OpenAI 벡터를 포함한 공식 하이브리드, `gpt-6-luna` 답변·근거 정확도, 근거 없음 거부율, P95. 이 PC에 키가 없다.
+
+**미해결 문제**
+- 프롬프트 글자 수가 평균 약 2.3배(2,444→5,731자). 입력 토큰과 지연 증가를 실측해야 한다.
+- 근거 없음 질문의 근거에도 사양 표가 더 붙는다(사양 절 근거 평균 1.18→1.73개). 거부율 확인 필요.
+- PR #19(장충만)와 `src/brag/official_pipeline.py`(import, `answer()`의 meta)·`AI_WORKLOG.md`에서 충돌한다. 먼저 병합되는 쪽에 맞춰 다른 쪽을 갱신한다.
+- heldout 36문항은 이번 점검 중 여러 번 들여다봐서 완전한 보류 세트가 아니다.
+
+**다음 할 일 — GPT(Codex) 인수인계 (안중섭 PC에서 이어서 마무리·푸시)**
+1. 받기: `git fetch origin` → `git switch perf/1123-official-retrieval-context` (PR #20). `git status`가 깨끗한지 먼저 본다.
+2. 키 없이 확인(1분 안): `python -m unittest discover -s tests` → 138개 통과, `python scripts/check_retrieval_offline.py` → 전체 줄이 Hit@1 75 / Hit@5 88 / 근거에 정답 쪽 88이면 이 기록과 같다. 다르면 청크가 다른 것이다(`data/processed/chunks.jsonl` SHA-256 앞 16자 `e67a610a5490b778`, 청커 0.4).
+3. 키로 실측(`.env`의 `OPENAI_API_KEY`, 약 120회 호출): 보고서 "재는 방법"의 명령대로 DEV 10·extended 50을 이 브랜치 설정과 main 같은 설정(A/B)으로 돌리고, `score_run.py`를 두 실행 모두에 돌린 뒤 `compare_runs.py`로 비교한다. 답변 점수, 근거 없음 거부율·부당 거부, 입력 토큰, P95를 `reports/`에 원문 없이 남긴다.
+4. 결과가 나쁘면 `BRAG_OFFICIAL_RETRIEVAL`로 기능을 하나씩 꺼서(보고서 "하나씩 끈 비교"의 값) 원인을 찾고, 코드가 아니라 `configs/official.yaml` 값만 조정한다. 문항별 보정은 하지 않는다.
+5. PR #19가 먼저 병합되면 `git merge origin/main`으로 받는다(이미 올린 커밋은 rebase·force-push 하지 않는다). 충돌은 두 파일뿐이다(2026-11-23 미리 합쳐 보고 확인, 아래대로 합치면 테스트 146개 통과·오프라인 수치 그대로).
+   - `src/brag/official_pipeline.py` import: 이 PR 쪽(`json`·`logging`·`os`·`re`)을 남긴다. `os`는 한 번만.
+   - 그 아래 환경 변수: 이 PR의 `BRAG_OFFICIAL_RETRIEVAL` 블록 다음에 #19의 `BRAG_OFFICIAL_CONTEXT_K` 블록을 둔다(둘 다 남김). `answer()`의 meta(`answer_issues`, `context_k`)는 자동으로 합쳐진다.
+   - `AI_WORKLOG.md`: 두 기록을 시간 순서로 모두 남긴다(#19 기록 → 이 기록).
+   - 합친 뒤 2번 확인을 다시 하고 푸시한다.
+6. 운영 서버에서는 `BRAG_OFFICIAL_RETRIEVAL`을 비운다. 서버 로그에 "BRAG_OFFICIAL_RETRIEVAL 로 검색 설정을 덮어썼습니다" 경고가 보이면 덮어쓴 상태다.
+7. 병합은 리뷰(양성용·장충만) 승인 뒤에 한다. Portal 등록·Preflight·공식 제출은 팀의 명시 승인 없이는 하지 않는다.
+8. 별도 제안(이 PR에 넣지 않음): 브랜치 `proposal/1123-robustness-citation`(이 브랜치 위에 쌓은 커밋들) — 공식 API 시간 제한·네트워크·5xx 1회 재시도·임베딩 실패 시 BM25로 계속, 응답 정리(거부엔 근거 없음, 인용 없는 답엔 뒷받침 근거, 스냅샷 모델명 허용), 공식 프롬프트 보완. 가짜 API·모의 실측만 있다. 설명은 그 브랜치의 `reports/1123_robustness_citation_proposal.md`와 작업 기록. 이 PR(#20)을 먼저 끝내고, 담당자(양성용·장충만) 검토로 받을지 정한다.
+
+### 2026-11-23 (밤) — Codex (안중섭 요청) · PR #20 인수인계 재검증
+
+- 원격 `perf/1123-official-retrieval-context`의 `1c0cf8f`를 별도 작업 트리에서 받았다. [재검증 결과](reports/1123_official_retrieval_context_offline.md)와 작업 기록을 남겼다.
+- Python 3.12에서 테스트 138개 통과. 청커 0.4 청크 4,068개를 사용했다. CRLF를 LF로 맞춘 청크 해시가 인수인계와 일치했다.
+- 이전 검색 설정 대비 전체 89문항의 Hit@1 59→75, Hit@5 73→88, 생성에 전달된 정답 쪽 70→88을 재현했다. 질문 말투 변환 상태에서 Hit@5는 88/89였다. 비교 실행의 설정 덮어쓰기는 실행한 PowerShell 프로세스에만 적용했다.
+- 이 PC에 공식 모델 키가 없어 하이브리드 A/B 평가, 답변·근거 채점, 토큰·P95 측정은 미실행이다. 키가 설정된 팀원 환경에서 DEV 10·extended 50을 양쪽 설정으로 평가한 뒤 수치를 비교한다.
+- 확인 시점에 PR #19는 열려 있어 통합 단계는 대기 중이다. PR #20은 양성용·장충만 리뷰 대기 상태다. 운영 서버 설정은 별도 확인이 필요하며, 별도 제안 브랜치는 담당자가 검토한다.
+
+### 2026-11-24 — Codex (안중섭 요청) · 전체 로컬 통합 및 리더보드 기준 벤치마크
+
+- 로컬 `main`을 `53a04c8`에 맞췄다. `test/1124-local-integration`에 PR #19의 생성 검증, #20의 검색 개선, 중섭님 데이터 변경을 통합했다. 인수인계대로 공식 검색 설정과 두 PR 작업 기록을 모두 보존했다.
+- 원본 PDF 2종 해시·바이트 수·쪽수가 매니페스트와 일치했다. v0.5 청크 4,068개를 재생성해 이전 파일과 전수 비교했다. ID·본문·순서가 일치했고 버전 필드 이외에는 레이저 79쪽 청크 한 건의 `excluded_reason`만 추가됐다. 빈 모델 목록 301건에 모두 제외 사유가 있다. 합성 PDF로 청크 0개 오류도 확인했다.
+- `src/brag/official_pipeline.py`에서 같은 모델의 번호 매긴 단계에 질문의 메뉴명이 있는 경우 설정 방법 검색에 가산했다. 인접 증상 표와 다른 기종의 방법은 일반 순위에 남는다. 회귀 테스트에서 수정 전 실패, 수정 후 통과를 확인했다.
+- 전체 테스트 149개 통과. 오프라인 Hit@5와 생성에게 전달한 정답 페이지는 모두 88/89→89/89였다. 문장 말투 변환 후에도 Hit@5 89/89였다. 가산을 끄면 누락이 다시 나타났다. [오프라인 비교표](reports/1123_official_retrieval_context_offline.md)
+- 비교 도구에 Answer 70%, Evidence 30% 기준 Composite와 Abstention을 표시한다. 데모로 실행기→채점기→비교 도구를 확인했다. 제안 브랜치는 별도 작업 트리에서 테스트 185개 통과, Hit@5 88/89를 확인했다.
+- 이 PC에 공식 API 키가 없어 실제 하이브리드·생성·채점과 Portal 검증은 미실행이다. 키가 확보되면 같은 청크와 공개 문항으로 A/B 비교하고 생성 정확도, 거부, 응답 시간, 사용량을 기록한다.
+
+### 2026-11-24 — Codex (안중섭 요청) · 공식 응답 정확도·시간 예산 보완
+
+- 부분 답변과 확인된 미지원 답변을 보존하고, 잘못된 근거 번호·거부 인용·중복 페이지를 처리했다. 공식 프롬프트는 모델 범위 출처와 필수 답변 조건을 포함하면서 이전보다 압축했다. SDK 사용량이 빠진 응답은 0토큰 성공으로 기록하지 않는다.
+- 공식 API와 평가기에 질문별 공통 마감을 전달한다. 질문 임베딩의 대기 상한은 12초이며 일시적 장애 때 BM25 근거가 있으면 그 경로로 이어 간다. 생성에는 남은 시간을 넘긴다. 로컬 평가 비교표에 근거 없음 문항 오응답률을 추가했다.
+- 수정 전 부분 답변 오판정, 근거 번호 형식 오류, 사용량 누락 재현. 수정 후 테스트 158개 통과. 새 프롬프트에서 오프라인 Hit@5·생성에 전달된 정답 쪽은 각각 89/89를 유지했다. 평균 프롬프트는 5,730→5,210자였다.
+- 1/500 축척 모의 임베딩 타임아웃의 API 응답을 각 12회 비교했다. 상한 45초 설정에서 P95 98.0 ms, 12초 설정에서 28.6 ms였다. [실측 조건과 한계](reports/1123_official_retrieval_context_offline.md)
+- 공식 모델 실호출과 운영 점수 검증은 미실행이다. 프로젝트 API 키를 설정한 평가 환경에서 공개 DEV·확장 질문의 답과 근거를 채점하고 실제 P95·토큰을 확인한다.
+
+
+### 2026-11-24 — Codex (안중섭 요청) · 공식 HTTP 정확도·지연시간 반복 검증
+
+- [1시간 벤치마크 보고서](reports/1124_official_http_benchmark.md)에 고정 문항, 점수표, 실패 재현, 조치별 확인 결과와 실측 조건을 기록했다.
+- 기존 100문항에서 main 대비 최고 Answer 78.0→98.5%, Evidence 89.16→100%, Hit@5 77/89→89/89를 기록했다. 해당 버전은 `183b057`이다. 30문항 교차 실행의 P95는 5,471.3→3,410.7ms였다.
+- 신규 24문항은 `470d840`과 `dfbca07`의 재시험에서 모두 만점이었다. 기존 100문항 전체 만점은 미확인 상태다. 원래 근거 없음으로 분류된 문항 1개는 잉크젯 PDF 375쪽에서 정답이 확인됐다.
+- 모델·지역별 표 행, 오류 뒤에 이어지는 절차, 복합 질문별 근거, 제외된 기능과 대체 방법에 대한 인용, 직접 일치하는 사양값과 실제 기기 정보의 거부 처리를 보강했다. 최종 `078de2b`에서 단위 테스트 172개 통과, 인쇄 방식 정답과 PDF 622쪽 인용을 HTTP로 확인했다.
+- 추가 Quick Setup Guide 2종의 9쪽을 확인했다. 기존 사용설명서 파서에서 새 가이드의 절 추출 수는 0개였다. 이번 로컬 평가는 기존 매뉴얼 2종과 동일한 색인으로 실행했다.
+
+### 2026-11-24 — Codex (안중섭 요청) · 입력 토큰 절감과 별도 32문항 평가
+
+- 사양의 모델·조건·값이 원문에서 확인되는 경우에만 짧은 답변 틀을 사용한다. 기본 검색은 같은 소절의 문단, 모델 적용 범위와 필수 각주를 우선한다. `manual_facts.py`, `context_builder.py`, `official_pipeline.py`, `openai_models.py`, `configs/official.yaml`과 관련 회귀 테스트를 변경했다.
+- 신규 [32문항](eval/additional_questions_1124.jsonl)을 최초 실행 전에 고정했다. 로컬 `/agent/invoke`의 `gpt-6-luna` 실측 Answer는 92.19% → 98.44% → 100%였다. 최종 Evidence 24/24, Hit@5 24/24, Abstention 32/32, False Answer 0/8, P95 3,866.4 ms, 입력 73,077개와 출력 2,067개다. 오류·타임아웃·재시도 0건이며 단위 테스트 185개가 통과했다.
+- 직전 리비전 `9dc3d94`에서 기존 100문항의 입력은 278,144개에서 240,177개로 13.65% 줄었다. 기존 기준표 Answer는 98.5%였고, 잉크젯 PDF 375쪽의 정답 확인을 별도 반영한 값은 99.5%였다. 두꺼운 용지의 배지 경로 조건이 일부 응답에서 빠지는 문제는 남아 있다.
+- [비교 보고서](reports/1124_template_token_benchmark.md)에 최초 점수, 재시험, 채점 분모와 실행 리비전을 기록했다. 팀원이 교차 채점할 때는 누락된 배지용지함 조건과 정답표의 근거 없음 표시부터 확인하면 된다. 공식 Portal 평가와 순위는 미실행이다.

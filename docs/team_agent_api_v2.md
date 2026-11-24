@@ -9,8 +9,16 @@
 - `POST /agent/invoke` → `answer`, `evidence`, `abstained`, `retrieved_chunk_ids`, `usage`.
 - 생성 모델: `gpt-6-luna`.
 - 임베딩 모델: `text-embedding-3-small`.
-- 검색: BM25 + OpenAI Vector를 RRF로 결합하고 질문 모델의 PDF로 제한한다.
-- 토큰: Responses API가 반환한 실제 생성 usage를 합산한다. 임의 추정하지 않는다.
+- 검색: BM25 + OpenAI Vector를 RRF로 결합하고 질문 모델의 PDF로 제한한다. 절차 질문이 아니면 사양 표 행 제목 신호를 더한다.
+  같은 PDF 쪽 청크는 쪽마다 하나만 상위에 두고(`max_chunks_per_page`), 상위 5개 쪽마다 같은 쪽의 행·안내문·각주를 묶은 근거를
+  생성 모델에 넘긴다(`context_mode: page`). 인용·`retrieved_chunk_ids`는 청크 단위 그대로다.
+- 대상 10개 모델 없이 미등록·범위 밖 모델명만 있는 질문은 검색 없이 거부한다.
+- 키 없이 검색·근거 단계만 점검: `python scripts/check_retrieval_offline.py` (벡터 채널 끔, 생성 호출 없음).
+- 설정 비교용 환경 변수 `BRAG_OFFICIAL_RETRIEVAL`(JSON)은 `retrieval` 값만 덮어쓴다. **운영 서버에서는 비워 둔다**
+  (`warmup()` 결과에 `retrieval_override`가 보이면 덮어쓴 상태다).
+- 토큰은 Responses API가 반환한 실제 생성 usage를 집계한다. 입력·출력 토큰이 누락되면 생성 오류로 처리한다.
+- 질문 임베딩은 최대 12초와 전체 요청의 남은 시간 중 짧은 값을 사용한다. 연결·타임아웃·허용된 5xx 오류가 나면 BM25 근거로 진행하고 `vector_fallback`을 검색 기록에 남긴다. BM25 근거도 없으면 검색 오류를 그대로 전달한다.
+- 생성 호출에는 전체 요청의 남은 시간을 전달한다. 근거 부족 응답의 인용은 비우고 정상 응답의 같은 문서·쪽 인용은 한 번만 반환한다.
 - `cache_hit`: 현재 캐시 미구현이므로 항상 `false`다.
 - Evidence 문서 ID: `MAN-INKJET-CVT830`, `MAN-LASER-CVL2508`.
 
