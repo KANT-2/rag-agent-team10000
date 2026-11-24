@@ -16,7 +16,7 @@ from pathlib import Path
 
 import yaml
 
-from .context_builder import PageIndex, build_page_contexts, diversify_pages, page_hits, page_of
+from .context_builder import PageIndex, build_page_contexts, diversify_pages, page_hits, page_of, scoped_table_rows
 from .models import detect_models, documents_for, strip_models
 from .openai_models import OpenAIEmbedder, OpenAIResponseGenerator
 from .retrieval import BM25Retriever, VectorRetriever, load_chunks, rrf_fuse
@@ -296,6 +296,12 @@ def _linked_procedures(fused: list[dict], by_id: dict, question: str,
     return matches
 
 
+def _compound_parts(question: str) -> list[str]:
+    parts = [part.strip() for part in re.split(r"[?？]|\s+(?:그리고|또한)\s+", question)]
+    parts = [part for part in parts if len(part.split()) >= 3]
+    return parts[:3] if len(parts) > 1 else []
+
+
 def retrieve(question: str, found: dict, trace: Trace) -> list[dict]:
     cfg = CONFIG["retrieval"]
     try:
@@ -335,13 +341,27 @@ def retrieve(question: str, found: dict, trace: Trace) -> list[dict]:
         rankings["bm25_spec_labels"] = _spec_bm25().search(
             rewritten or question, k=cfg["per_retriever_k"], doc_ids=documents
         )
-    weights = {"bm25_spec_labels": spec_weight} if spec_weight > 0 else None
+    weights = {"bm25_spec_labels": spec_weight} if spec_weight > 0 else {}
+    part_weight = cfg.get("compound_part_weight", 0)
+    part_rankings = []
+    if part_weight > 0:
+        for index, part in enumerate(_compound_parts(rewritten or question)):
+            key = f"bm25_part_{index + 1}"
+            rankings[key] = bm25.search(part, k=cfg["per_retriever_k"], doc_ids=documents)
+            part_rankings.append(rankings[key])
+            weights[key] = part_weight
     fused = rrf_fuse(rankings, k=cfg["rrf_k"], weights=weights)
     _prioritize_menu_steps(fused, by_id, question, found["targets"], cfg.get("procedure_step_boost", 0))
     # Hit@5 는 쪽 단위다. 같은 쪽 청크가 상위 5개를 독차지하지 않게 쪽마다 max_chunks_per_page 개만
     # 앞에 두고 나머지는 순서를 지킨 채 뒤로 미룬다. 각 쪽의 첫 청크 순서는 그대로라 쪽 단위 적중은 줄지 않는다.
     ranked = diversify_pages(fused, by_id, cfg.get("max_chunks_per_page", 0))
     hits = page_hits(fused, by_id, cfg.get("context_hit_depth", 50))
+    if part_rankings:
+        # 같은 PDF 쪽 안에서도 질문의 각 항목에 직접 맞는 행을 앞에 남긴다.
+        part_page_hits = [page_hits(items, by_id, cfg["per_retriever_k"]) for items in part_rankings]
+        for page, candidates in hits.items():
+            first_for_each_part = [pages[page][0] for pages in part_page_hits if page in pages]
+            hits[page] = list(dict.fromkeys(first_for_each_part + candidates))
     procedures = _linked_procedures(fused, by_id, question, found["targets"], cfg.get("related_procedure_k", 0))
     if procedures:
         linked_pages = {page_of(procedure) for procedure in procedures}
@@ -357,7 +377,13 @@ def retrieve(question: str, found: dict, trace: Trace) -> list[dict]:
         item["page_pdf"] = chunk["page_pdf"]
         item["page_pdf_end"] = chunk.get("page_pdf_end", chunk["page_pdf"])
         # 같은 쪽에서 함께 걸린 청크(원래 RRF 순위 순). 생성 근거를 쪽 단위로 넓힐 때 중심으로 쓴다.
-        item["page_hits"] = hits.get(page_of(chunk), [item["chunk_id"]])
+        page = page_of(chunk)
+        item["page_hits"] = hits.get(page, [item["chunk_id"]])
+        if part_rankings and chunk.get("chunk_type") == "table_row":
+            scoped = scoped_table_rows(_page_index().pages[page], item["page_hits"], found["targets"], question)
+            if scoped:
+                item["context_anchor_id"] = scoped[0]
+                item["page_hits"] = scoped
 
     trace.retrieval = {
         "retriever": "official_hybrid_openai+route" if documents else "official_hybrid_openai",
@@ -385,7 +411,8 @@ def _contexts(final: list[dict], by_id: dict) -> list[dict]:
     selected = final[:cfg["context_k"]]
     if cfg.get("context_mode", "chunk") == "page":
         return build_page_contexts(
-            selected, by_id, _page_index(),
+            [dict(item, chunk_id=item.get("context_anchor_id", item["chunk_id"])) for item in selected],
+            by_id, _page_index(),
             page_chars=cfg.get("context_page_chars", 800),
             max_hits_per_page=cfg.get("context_hits_per_page", 3),
             carry_scope_notes=cfg.get("context_carry_scope_notes", True),

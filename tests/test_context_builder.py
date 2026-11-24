@@ -155,5 +155,25 @@ class OfficialAnswerWithPageContexts(unittest.TestCase):
         self.assertTrue(all(len(ids) >= 1 for ids in trace.retrieval["context_chunk_ids"]))
 
 
+class ScopedTableRows(unittest.TestCase):
+    def test_for_requested_model_skip_explicit_region_exclusion(self):
+        from brag.context_builder import scoped_table_rows
+
+        def row(cid, scope):
+            return {"chunk_id": cid, "chunk_type": "table_row",
+                    "cells": {"kind": "소모품", "scope": scope}}
+
+        chunks = [
+            row("other-model", "MFC-L2885DW"),
+            row("excluded", "(인도, 한국 및 필리핀 제외) MFC-L2805DW"),
+            row("standard", "MFC-L2805DW/MFC-L2885DW"),
+            row("regional", "(한국의 경우) MFC-L2805DW"),
+            row("free-text", "MFC-L2805DW의 참고용 수치입니다."),
+        ]
+        selected = scoped_table_rows(chunks, [c["chunk_id"] for c in chunks],
+                                     ["MFC-L2805DW"], "한국에서 산 모델의 소모품을 알려 주세요.")
+        self.assertEqual(selected, ["regional", "standard"])
+
+
 if __name__ == "__main__":
     unittest.main()

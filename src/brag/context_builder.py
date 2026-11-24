@@ -24,6 +24,33 @@ from collections import Counter, OrderedDict, defaultdict
 NO_TARGET = "대상 모델 없음(범위 밖 모델 전용)"
 # 표 머리의 적용 범위 안내문. 표가 다음 쪽으로 이어지면 그 쪽 행에도 적용된다.
 SCOPE_NOTE_RE = re.compile(r"모델에서 사용할 수 있습니다|모델만 해당|관련 모델")
+MODEL_CODE = re.compile(r"(?:DCP|MFC|HL)-[A-Z]\d{3,5}[A-Z0-9]*", re.IGNORECASE)
+
+
+def scoped_table_rows(page_chunks: list[dict], hits: list[str], targets: list[str], question: str) -> list[str]:
+    """마지막 셀이 원문 적용 모델 목록인 행을 질문 모델과 지역 조건으로 고른다."""
+    if len(targets) != 1:
+        return []
+    question_terms = {re.sub(r"(?:에서|용|의)$", "", token) for token in re.findall(r"[가-힣]+", question)}
+    hit_order = {cid: rank for rank, cid in enumerate(hits)}
+    matches = []
+    for chunk in page_chunks:
+        cells = chunk.get("cells") or {}
+        if chunk.get("chunk_type") != "table_row" or len(cells) < 2:
+            continue
+        scope = next(reversed(cells.values())) or ""
+        qualifiers = re.findall(r"\(([^()]*)\)", scope)
+        unqualified = re.sub(r"\([^()]*\)", "", scope)
+        models = {model.upper() for model in MODEL_CODE.findall(unqualified)}
+        if targets[0] not in models or MODEL_CODE.sub("", unqualified).strip(" /,·\t\r\n"):
+            continue
+        requested = [qualifier for qualifier in qualifiers
+                     if question_terms & set(re.findall(r"[가-힣]+", qualifier.replace("의 경우", "")))]
+        if any("제외" in qualifier for qualifier in requested):
+            continue
+        cid = chunk["chunk_id"]
+        matches.append((not requested, hit_order.get(cid, len(hits)), cid))
+    return [cid for _, _, cid in sorted(matches)] if len(matches) >= 2 else []
 
 
 def page_of(chunk: dict) -> tuple[str, int]:
