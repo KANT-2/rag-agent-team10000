@@ -4,7 +4,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from brag.official_pipeline import (_complete_alternative_citation, _exact_value_chunk, _is_spec_question,
+from brag.official_pipeline import (_asks_for_current_router_password, _complete_alternative_citation,
+                                    _exact_value_chunk, _is_spec_question,
                                     _same_page_procedure, _scope_subject, _spec_label_text)
 
 
@@ -70,6 +71,15 @@ class OfficialAnswerRouting(unittest.TestCase):
                 mock.patch.object(op, "retrieve", return_value=[]) as retrieve:
             out = op.answer({"question": text}, Trace())
         return out, retrieve, fake
+
+    def test_current_router_password_is_refused_before_retrieval(self):
+        result, retrieve, generator = self._run("MFC-L2885DW에 연결된 공유기의 현재 무선 비밀번호 값은 무엇인가요?")
+        self.assertEqual(result["status"], "no_evidence")
+        self.assertEqual(result["citations"], [])
+        retrieve.assert_not_called()
+        generator.generate.assert_called_once()
+        self.assertFalse(_asks_for_current_router_password("공유기의 현재 무선 비밀번호를 어디에서 확인하나요?"))
+        self.assertFalse(_asks_for_current_router_password("공유기의 기본 무선 비밀번호는 무엇인가요?"))
 
     def test_unknown_model_only_abstains_without_retrieval(self):
         for text in ["MFC-J4540DW의 무게는?", "DCP-T830DWXL의 무게는?", "HL-L2350DW 무게는?"]:

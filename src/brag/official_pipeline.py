@@ -48,6 +48,8 @@ OFFICIAL_DOCUMENT_IDS = {
 MENU_LABEL = re.compile(r"\[([^\[\]\r\n]+)\]")
 NUMBERED_STEP = re.compile(r"^[ \t]*\d{1,2}\.[ \t]+(.+)$", re.MULTILINE)
 EXACT_MANUAL_VALUE = re.compile(r"(?<![\w.])(?:\d+(?:\.\d+){2,}|[A-Z]{2,5}-[A-Z]?\d{2,6})(?![A-Za-z0-9.])")
+ROUTER_PASSWORD = re.compile(r"(?:공유기|라우터).*?(?:비밀번호|비번|암호|네트워크\s*키)", re.IGNORECASE)
+PASSWORD_GUIDANCE = re.compile(r"기본|초기|어디|찾는|변경|재설정|설정\s*(?:법|방법)|바꾸|어떻게\s*확인")
 
 
 @lru_cache(maxsize=1)
@@ -540,16 +542,28 @@ def _contexts(final: list[dict], by_id: dict) -> list[dict]:
     return [by_id[item["chunk_id"]] for item in selected]
 
 
+def _asks_for_current_router_password(question: str) -> bool:
+    """현재 공유기 설정의 실제 값을 묻는 단일 요청만 정적 매뉴얼 범위 밖으로 처리한다."""
+    return bool(ROUTER_PASSWORD.search(question) and re.search(r"현재|지금|실제", question)
+                and re.search(r"값|무엇|뭐", question) and not PASSWORD_GUIDANCE.search(question)
+                and not _compound_parts(question))
+
+
 def answer(question: dict, trace: Trace) -> dict:
     text = question["question"]
     found = detect_models(text)
     # 대상 10개 모델이 하나도 없고, 범위 밖 모델(표지에만 있음) 또는 두 PDF 어디에도 없는 모델명만 있으면
     # 다른 모델의 근거로 답하지 않도록 검색 없이 거부한다. 모델명이 아예 없는 질문은 두 PDF 전체를 검색한다.
+    refusal = ""
     if not found["targets"] and (found["out_of_scope"] or found["unknown"]):
-        generated = _generator().generate(text, [], [], trace)
+        refusal = "요청한 제품은 이번 평가 대상 10개 모델에 포함되지 않습니다."
+    elif _asks_for_current_router_password(text):
+        refusal = "현재 공유기에 설정된 실제 무선 비밀번호는 제공된 설명서에서 확인할 수 없습니다."
+    if refusal:
+        generated = _generator().generate(text, [], found["targets"], trace)
         return {
             "status": "no_evidence",
-            "answer": "요청한 제품은 이번 평가 대상 10개 모델에 포함되지 않습니다.",
+            "answer": refusal,
             "citations": [],
             "meta": {"generator_model": generated["served_model"]},
         }
