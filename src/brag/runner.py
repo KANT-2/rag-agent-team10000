@@ -189,6 +189,24 @@ def config_hash(obj: dict) -> str:
     return hashlib.sha1(json.dumps(obj, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")).hexdigest()[:12]
 
 
+
+def run_config_hash(pipeline_spec, pipeline_config, eval_cfg, extra_meta=None):
+    identity = {
+        "pipeline": pipeline_spec,
+        "pipeline_config": pipeline_config or {},
+        "eval": {
+            k: eval_cfg.get(k)
+            for k in ("timeout_s", "max_retries")
+        },
+    }
+
+    data = (extra_meta or {}).get("data_identity")
+    if data is not None:
+        identity["data_identity"] = data
+
+    return config_hash(identity)
+
+
 def run_questions(fn: Callable, pipeline_spec: str, questions: list[dict], out_dir: Path,
                   eval_cfg: dict, pipeline_config: dict | None = None, extra_meta: dict | None = None,
                   progress: Callable[[str], None] = print) -> dict:
@@ -203,8 +221,9 @@ def run_questions(fn: Callable, pipeline_spec: str, questions: list[dict], out_d
         "pipeline": pipeline_spec,
         "pipeline_config": pipeline_config or {},
         "eval_config": {k: eval_cfg.get(k) for k in ("timeout_s", "max_retries", "hit_k")},
-        "config_hash": config_hash({"pipeline": pipeline_spec, "pipeline_config": pipeline_config or {},
-                                    "eval": {k: eval_cfg.get(k) for k in ("timeout_s", "max_retries")}}),
+        "config_hash": run_config_hash(
+            pipeline_spec, pipeline_config, eval_cfg, extra_meta
+        ),
         "started_at": now_kst(),
         "python": platform.python_version(),
         "n_questions": len(questions),
