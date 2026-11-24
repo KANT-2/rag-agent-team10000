@@ -12,6 +12,8 @@
 | `retrieval.py` | BM25, A Vector(BGE-M3), B Hybrid(RRF), C 재정렬(bge-reranker-v2-m3) | 양성용 (기본형은 Claude 작성, 검토 요청) | **구현됨**. 모델은 `scripts/build_index.py`로 받기 |
 | `generate.py` | 답변 생성: 같은 프롬프트로 근거만 사용, 모델별 적용 여부 확인, JSON 출력(status/answer/used_evidence) | 장충만 (기본형은 Claude 작성, 검토 요청) | **구현됨**: `extractive`(모델 없는 기준점), `claude`(Claude API, `allow_external_api` 확인 후) |
 | `answer.py` | 진입점 `answer(question, trace)`: 모델 인식 → 문서 제한 → 검색(설정) → 생성(설정) | 장충만 | **구현됨**. 설정은 `configs/retrieval.yaml`, `configs/generation.yaml` |
+| `official_pipeline.py` | 공식 API 경로: 모델 인식 → 문서 제한 → BM25·OpenAI 벡터·사양 행 제목 신호 RRF → 쪽 분산 → 쪽 단위 근거 → `gpt-6-luna` | 양성용 | **구현됨**. 설정 `configs/official.yaml`, 키 없이 점검 `python scripts/check_retrieval_offline.py` |
+| `context_builder.py` | 공식 경로의 쪽 분산(같은 쪽 청크는 하나만 앞에)과 쪽 단위 근거 묶음(같은 쪽 행·안내문·각주, 줄별 적용 모델 표시) | 공통 (2026-11-23 Claude 작성, 검토 요청) | **구현됨**, `tests/test_context_builder.py` |
 
 `answer.py`의 `answer()`는 평가 실행기와 화면(`app/streamlit_app.py`)이 함께 부릅니다. 검색·생성 구성은 환경변수로 바꿔 실험합니다.
 

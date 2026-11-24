@@ -44,6 +44,20 @@ class DetectModels(unittest.TestCase):
         self.assertEqual(r["targets"], [])
         self.assertIn("DCP-T999DW", r["unknown"])
 
+    def test_explicit_suffix_must_match(self):
+        # 접미사를 적었는데 맞는 모델이 없으면 다른 대상 모델로 바꾸지 않는다 (코드 점검 지적 사항)
+        r = detect_models("DCP-T830DWXL 무게")
+        self.assertEqual(r["targets"], [])
+        self.assertEqual(r["unknown"], ["DCP-T830DWXL"])
+        self.assertEqual(detect_models("T830DWXL 무게")["targets"], [])
+        self.assertEqual(detect_models("MFC-L2885DWN")["targets"], [])
+        self.assertEqual(self.t("DCP-T830D 무게"), ["DCP-T830DW"])  # 잘린 접미사는 허용
+
+    def test_other_series_are_unknown(self):
+        self.assertEqual(detect_models("MFC-J4540DW 무게")["unknown"], ["MFC-J4540DW"])
+        self.assertEqual(detect_models("HL-1210W 무게")["unknown"], ["HL-1210W"])
+        self.assertEqual(detect_models("DCP 250매 용지함")["unknown"], [])  # 시리즈 문자·접미사 없는 숫자는 모델명 아님
+
     def test_no_false_positive_on_ink_codes_or_numbers(self):
         self.assertEqual(self.t("BTD100BK 잉크와 TN2560 토너, 2805매 출력"), [])
         self.assertEqual(self.t("모델명 없이 묻는 질문"), [])
@@ -56,6 +70,8 @@ class DetectModels(unittest.TestCase):
         self.assertEqual(strip_models("HL-L2464DW와 MFC-L2885DW의 인쇄 속도 비교"), "인쇄 속도 비교")
         self.assertEqual(strip_models("BTD100BK 잉크 가격"), "BTD100BK 잉크 가격")   # 모델명이 아니면 그대로
         self.assertEqual(strip_models("모델명 없는 질문"), "모델명 없는 질문")
+        self.assertEqual(strip_models("HL-L2464DW와MFC-L2805DW 비교"), "비교")
+        self.assertEqual(strip_models("DCP-T830DW/T835DW 차이"), "차이")
 
     def test_documents(self):
         self.assertEqual(document_for("DCP-T530DW"), "inkjet_ko")
