@@ -20,6 +20,13 @@ FAX_RECEIVE = re.compile(
     r"(?:설정|변경|바꾸)(?:하나요|합니까|해요|나요|세요))?"
 )
 NO_DCP_FAX = re.compile(r"DCP\s*모델(?:은|에는)\s*팩스\s*기능(?:을|이)\s*지원(?:하지|되지)\s*않")
+ADDRESS_BOOK_QUESTION = re.compile(
+    r"송신\s*호출(?:\s*(?:기록|내역)(?:의|에서)?)?\s*번호(?:를|을)?\s*"
+    r"(?:터치스크린에서\s*)?주소록에\s*(?:추가(?:할 때|하려면)|저장(?:할 때|하려면)|넣을 때)\s*"
+    r"(?:번호(?:를)?\s*(?:선택하고|선택한 뒤|고른 뒤)\s*)?(?:어떤|어느)\s*메뉴(?:를)?\s*"
+    r"누르(?:나요|면 되나요|니까)"
+)
+MENU_CHAIN = re.compile(r"^\s*\d+\.\s*(\[[^\]\r\n]+\](?:\s*>\s*\[[^\]\r\n]+\]){2,})", re.MULTILINE)
 PATTERNS = (
     ("printer_type", re.compile(r"(?:어떤\s*방식의\s*프린터(?:인가요|입니까|예요|야)|프린터\s*(?:유형|종류)(?:은|는|이|가)?\s*" + VALUE_QUESTION + ")")),
     ("print_method", re.compile(r"인쇄\s*(?:방식|방법|기술)(?:은|는|이|가|을|를)?\s*" + VALUE_QUESTION)),
@@ -117,10 +124,25 @@ def _fact(field: str, model: str, question: str, chunk: dict) -> ManualFact | No
     return ManualFact(chunk, value, f"{model}의 {subject} {value}입니다.{condition}")
 
 
+def _address_book_fact(model: str, document: str, chunks: Iterable[dict]) -> ManualFact | None:
+    matches: dict[str, ManualFact] = {}
+    for chunk in chunks:
+        if (chunk.get("document_id") != document or chunk.get("section_title") != "주소록에 송신 호출 번호 저장"
+                or model not in (explicit_feature_scope(chunk) or ())):
+            continue
+        for chain in MENU_CHAIN.findall(chunk["text"]):
+            if "[주소록에 추가]" in chain and "[이름]" in chain:
+                path = " ".join(chain.split())
+                matches.setdefault(path, ManualFact(chunk, path, f"번호를 선택한 뒤 {path}을 차례로 누르세요."))
+    return next(iter(matches.values())) if len(matches) == 1 else None
+
+
 def find_manual_fact(question: str, model: str, chunks: Iterable[dict]) -> ManualFact | None:
     """질문 전체가 단일 항목에 해당하고 같은 문서의 지원되는 표 값이 일치할 때만 답변한다."""
     text = strip_models(question).casefold().rstrip(" ?？.。!")
     document = document_for(model)
+    if document and ADDRESS_BOOK_QUESTION.fullmatch(text):
+        return _address_book_fact(model, document, chunks)
     if model.startswith("DCP-") and FAX_RECEIVE.fullmatch(text):
         rows = [chunk for chunk in chunks if chunk.get("document_id") == document]
         scopes = [(chunk, explicit_feature_scope(chunk)) for chunk in rows

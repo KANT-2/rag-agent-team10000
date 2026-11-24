@@ -42,6 +42,16 @@ class ManualFacts(unittest.TestCase):
         self.assertIsNone(find_manual_fact(question, "DCP-T830DW", [scope]))
         self.assertIsNone(find_manual_fact("MFC-T930DW로 팩스를 받을 수 있나요?", "MFC-T930DW", [scope, prohibition]))
 
+    def test_touchscreen_menu_includes_the_last_documented_selection(self):
+        row = {"document_id": "laser_ko", "section_title": "주소록에 송신 호출 번호 저장",
+               "models_source": "section_related_models", "applicable_models": ["MFC-L2885DW"],
+               "text": "1. 번호를 선택합니다.\n2. [편집] > [주소록에 추가] > [이름]를 누릅니다."}
+        question = "MFC-L2885DW의 송신 호출 번호를 터치스크린에서 주소록에 넣을 때 번호를 선택하고 어떤 메뉴를 누르나요?"
+        fact = find_manual_fact(question, "MFC-L2885DW", [row])
+        self.assertEqual(fact.value, "[편집] > [주소록에 추가] > [이름]")
+        self.assertIsNone(find_manual_fact(question, "MFC-L2805DW", [row]))
+        self.assertIsNone(find_manual_fact(question + " 그리고 번호를 지울 수 있나요?", "MFC-L2885DW", [row]))
+
     def test_lan_requires_explicit_model_scope_and_same_manual(self):
         row = specification("LAN", "10Base-T/100Base-TX", models=["MFC-L2805DW"],
                             source="table_cell_models", subsection="인터페이스 사양")
