@@ -16,13 +16,15 @@ from pathlib import Path
 
 import yaml
 
-from .context_builder import PageIndex, build_page_contexts, diversify_pages, page_hits, page_of
-from .procedure_links import find_procedure_link
+from .context_builder import (PageIndex, alternative_table_rows, build_page_contexts, diversify_pages,
+                              named_table_rows, page_hits, page_of, scoped_table_rows)
+from .manual_facts import find_manual_comparison, find_manual_fact
 from .models import detect_models, documents_for, strip_models
 from .openai_models import OpenAIEmbedder, OpenAIResponseGenerator
 from .retrieval import BM25Retriever, VectorRetriever, load_chunks, rrf_fuse
+from .support_scope import supported_scope_exclusion
 from .textproc import hangul_words, query_tokens, tokenize
-from .tracing import RetrievalError, Trace
+from .tracing import RetrievalError, RetryableError, Trace
 
 ROOT = Path(__file__).resolve().parents[2]
 CONFIG = yaml.safe_load((ROOT / "configs" / "official.yaml").read_text(encoding="utf-8"))
@@ -37,32 +39,34 @@ CONFIG["retrieval"].update(RETRIEVAL_OVERRIDE)
 
 
 def _validate_retrieval_config(cfg: dict) -> None:
-    """운영 경로에서 타입 혼동과 무효 범위를 조기에 차단한다."""
-    positive_ints = {
+    """실험 설정의 타입 혼동과 무효 범위를 운영 시작 전에 차단한다."""
+    for key in {
         "per_retriever_k", "rrf_k", "final_k", "context_k", "context_page_chars",
         "context_hits_per_page", "context_hit_depth",
-    }
-    for key in positive_ints:
+    }:
         value = cfg[key]
         if isinstance(value, bool) or not isinstance(value, int) or value < 1:
             raise ValueError(f"retrieval.{key} 는 1 이상의 정수여야 합니다: {value!r}")
-    value = cfg["max_chunks_per_page"]
-    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-        raise ValueError(f"retrieval.max_chunks_per_page 는 0 이상의 정수여야 합니다: {value!r}")
+    for key in {"max_chunks_per_page", "related_procedure_k"}:
+        value = cfg[key]
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise ValueError(f"retrieval.{key} 는 0 이상의 정수여야 합니다: {value!r}")
     if cfg["context_k"] > cfg["final_k"]:
         raise ValueError(
             f"retrieval.context_k 는 final_k({cfg['final_k']}) 이하여야 합니다: {cfg['context_k']}"
         )
     if cfg["context_mode"] not in {"page", "chunk"}:
         raise ValueError(f"retrieval.context_mode 는 page 또는 chunk 여야 합니다: {cfg['context_mode']!r}")
-
     for key in {
-        "context_carry_scope_notes", "route_by_document", "strip_models", "bm25_query_normalize",
-        "spec_rows_only", "link_error_procedures",
+        "context_carry_scope_notes", "structured_spec_context", "context_keep_hit_groups",
+        "route_by_document", "strip_models", "spec_rows_only", "bm25_query_normalize",
     }:
         if not isinstance(cfg[key], bool):
             raise ValueError(f"retrieval.{key} 는 boolean 이어야 합니다: {cfg[key]!r}")
-    for key in {"bm25_k1", "spec_label_weight", "spec_label_default_weight", "spec_label_procedure_weight"}:
+    for key in {
+        "bm25_k1", "spec_label_weight", "spec_label_default_weight", "spec_label_procedure_weight",
+        "procedure_step_boost", "compound_part_weight",
+    }:
         value = cfg[key]
         if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
             raise ValueError(f"retrieval.{key} 는 0 이상의 숫자여야 합니다: {value!r}")
@@ -81,6 +85,14 @@ OFFICIAL_DOCUMENT_IDS = {
     "inkjet_ko": "MAN-INKJET-CVT830",
     "laser_ko": "MAN-LASER-CVL2508",
 }
+MENU_LABEL = re.compile(r"\[([^\[\]\r\n]+)\]")
+NUMBERED_STEP = re.compile(r"^[ \t]*\d{1,2}\.[ \t]+(.+)$", re.MULTILINE)
+MENU_PATH_REQUEST = re.compile(r"메뉴\s*(?:경로|순서)")
+MENU_PATH_STEP = re.compile(r"\[[^\]\r\n]+\](?:\s*>\s*\[[^\]\r\n]+\]){2,}")
+MENU_TITLE_COMMON = {"메뉴", "방법", "설정", "순서", "단계", "사용", "제품", "기능", "프린터"}
+EXACT_MANUAL_VALUE = re.compile(r"(?<![\w.])(?:\d+(?:\.\d+){2,}|[A-Z]{2,5}-[A-Z]?\d{2,6})(?![A-Za-z0-9.])")
+ROUTER_PASSWORD = re.compile(r"(?:공유기|라우터).*?(?:비밀번호|비번|암호|네트워크\s*키)", re.IGNORECASE)
+PASSWORD_GUIDANCE = re.compile(r"기본|초기|어디|찾는|변경|재설정|설정\s*(?:법|방법)|바꾸|어떻게\s*확인")
 
 
 @lru_cache(maxsize=1)
@@ -261,7 +273,7 @@ def _citation(chunk: dict) -> dict:
 
 
 def _citations_for_context(context: dict, by_id: dict[str, dict]) -> list[dict]:
-    """쪽 묶음이 실제로 사용한 직접 hit·이어지는 범위 안내를 원본 위치로 인용한다."""
+    """쪽 묶음에 포함되어 모델이 읽은 각 원본 청크를 실제 쪽으로 인용한다."""
     chunk_ids = context.get("citation_chunk_ids") or [context["chunk_id"]]
     citations = []
     for chunk_id in dict.fromkeys(chunk_ids):
@@ -273,7 +285,212 @@ def _citations_for_context(context: dict, by_id: dict[str, dict]) -> list[dict]:
     return citations
 
 
-def retrieve(question: str, found: dict, trace: Trace) -> list[dict]:
+def _menu_labels(text: str) -> set[str]:
+    return {"".join(label.split()).casefold() for label in MENU_LABEL.findall(text)}
+
+
+def _prioritize_menu_steps(fused: list[dict], by_id: dict, question: str, targets: list[str], boost: float) -> None:
+    if boost <= 0 or len(targets) != 1:
+        return
+    labels = _menu_labels(question)
+    outside_menu = MENU_LABEL.sub(" ", question)
+    if not labels or not _is_procedure_question(outside_menu) or not re.search(r"설정|변경|선택", outside_menu):
+        return
+    model = targets[0]
+    for item in fused:
+        chunk = by_id[item["chunk_id"]]
+        if chunk.get("chunk_type") != "text" or model not in (chunk.get("applicable_models") or []):
+            continue
+        steps = NUMBERED_STEP.findall(chunk["text"])
+        if len(steps) >= 2 and labels & _menu_labels("\n".join(steps)):
+            item["score"] = round(item["score"] * (1 + boost), 6)
+    fused.sort(key=lambda item: -item["score"])
+    for rank, item in enumerate(fused, 1):
+        item["rank"] = rank
+
+
+def _action_words(text: str) -> tuple[str, ...]:
+    words = (re.sub(r"(?:하십시오|하세요|합니다|[을를])$", "", term)
+             for term in re.findall(r"[가-힣A-Za-z0-9]+", text.casefold()))
+    return tuple(word for word in words if len(word) >= 2)
+
+
+@lru_cache(maxsize=1)
+def _procedure_index() -> list[tuple[tuple[str, ...], dict]]:
+    """정확한 조치명으로 연결할 수 있는 번호 매긴 절차만 모은다."""
+    entries = []
+    for chunk in _chunks()[0]:
+        if chunk.get("chunk_type") != "text" or len(NUMBERED_STEP.findall(chunk["text"])) < 2:
+            continue
+        title = _action_words(chunk.get("section_title") or "")
+        if len(title) >= 3:
+            entries.append((title, chunk))
+    return entries
+
+
+def _named_menu_procedure(question: str, model: str) -> dict | None:
+    """유일한 모델별 절차에 제목의 핵심 단어와 번호 매긴 메뉴 경로가 함께 있어야 연결한다."""
+    if not MENU_PATH_REQUEST.search(question) or _compound_parts(question):
+        return None
+    words = _action_words(re.sub(r"(?:하려면|하는지|하려고)", " ", question))
+    terms = {"종류" if word == "유형" else word for word in words} - MENU_TITLE_COMMON
+    matches = {}
+    for title, procedure in _procedure_index():
+        if model not in procedure.get("applicable_models", ()):
+            continue
+        if not any(MENU_PATH_STEP.search(step) for step in NUMBERED_STEP.findall(procedure["text"])):
+            continue
+        signature = {"종류" if word == "유형" else word for word in title}
+        if len(terms & signature) >= 3:
+            matches[page_of(procedure)] = procedure
+    return next(iter(matches.values())) if len(matches) == 1 else None
+
+
+def _linked_procedures(fused: list[dict], by_id: dict, question: str,
+                       targets: list[str], limit: int) -> list[dict]:
+    if limit <= 0 or len(targets) != 1 or not _is_procedure_question(question):
+        return []
+    labels = _menu_labels(question)
+    if not labels:
+        return []
+    model = targets[0]
+    matches = []
+    seen = set()
+    for item in fused[:20]:
+        source = by_id[item["chunk_id"]]
+        fields = source.get("cells") or {}
+        if model not in source.get("applicable_models", ()) or not labels & _menu_labels(fields.get("오류 메시지") or ""):
+            continue
+        action = _action_words(fields.get("조치") or "")
+        for title, procedure in _procedure_index():
+            page = page_of(procedure)
+            if page in seen or page[0] != source["document_id"] or model not in procedure.get("applicable_models", ()):
+                continue
+            words = iter(action)
+            if all(word in words for word in title):
+                seen.add(page)
+                matches.append(procedure)
+                if len(matches) >= limit:
+                    return matches
+    return matches
+
+
+def _compound_parts(question: str) -> list[str]:
+    split = r"[?？]|\s+(?:그리고|또한)\s+|[와과]\s+(?=[^?？]*(?:각각|비교))"
+    parts = [part.strip() for part in re.split(split, question)]
+    parts = [part for part in parts if len(part.split()) >= 3]
+    return parts[:3] if len(parts) > 1 else []
+
+
+def _same_page_procedure(anchor: dict, chunks: list[dict], model: str) -> dict | None:
+    """같은 절의 번호 매긴 본 절차가 안내문이나 예외 절차에 밀리지 않게 한다."""
+    section = anchor.get("section_path")
+    if not section or anchor.get("chunk_type") != "text" or model not in anchor.get("applicable_models", ()):
+        return None
+    for chunk in chunks:
+        if (chunk.get("section_path") == section and chunk.get("chunk_type") == "text"
+                and model in chunk.get("applicable_models", ()) and len(NUMBERED_STEP.findall(chunk["text"])) >= 2):
+            return chunk if chunk["chunk_id"] != anchor["chunk_id"] else None
+    return None
+
+
+def _exact_value_chunk(chunks: list[dict], values: set[str], targets: list[str]) -> str | None:
+    """질문에 나온 오류 코드나 버전·네트워크 값이 적힌 같은 쪽 문단을 남긴다."""
+    models = set(targets)
+    for chunk in chunks:
+        if models and models.isdisjoint(chunk.get("applicable_models", ())):
+            continue
+        if values & set(EXACT_MANUAL_VALUE.findall(chunk["text"])):
+            return chunk["chunk_id"]
+    return None
+
+
+def _alternate_procedure(fused: list[dict], by_id: dict, parts: list[str],
+                         targets: list[str]) -> tuple[dict, dict] | None:
+    """첫 기능이 적용되지 않을 때, 같은 장의 해당 모델 조작 절을 찾는다."""
+    if len(targets) != 1 or len(parts) < 2 or not _is_procedure_question(parts[-1]):
+        return None
+    if not re.search(r"지원|가능|있나|있습|되나|됩니", parts[0]):
+        return None
+    model = targets[0]
+    query_terms = set(query_tokens(parts[-1]))
+    for row in fused[:5]:
+        source = by_id[row["chunk_id"]]
+        path = source.get("section_path") or []
+        applies = source.get("applicable_models") or []
+        if len(path) < 3 or source.get("models_source") != "section_related_models" or not applies or model in applies:
+            continue
+        alternatives = [chunk for _, chunk in _procedure_index()
+                        if chunk["document_id"] == source["document_id"]
+                        and model in chunk.get("applicable_models", ())
+                        and chunk.get("section_path", [])[:-1] == path[:-1]
+                        and chunk.get("section_path") != path]
+        if alternatives:
+            procedure = max(alternatives, key=lambda c: (len(query_terms & set(tokenize(c["text"]))),
+                                                         -len(c["applicable_models"])))
+            return source, procedure
+    return None
+
+
+def _scope_subject(title: str, question: str) -> str:
+    """원문 절과 질문의 첫 요청에 기능 이름이 그대로 있는 경우만 연결한다."""
+    words = title.casefold().split()
+    if len(words) < 2:
+        return ""
+    term = re.sub(r"(?:에서|으로|에|로)$", "", words[1])
+    if len(term) < 2:
+        return ""
+    subject = f"{words[0]} {term}"
+    return subject if subject in question.casefold() else ""
+
+
+def _complete_alternative_citation(contexts: list[dict], used: list[int], answer: str,
+                                   pair: dict) -> list[int]:
+    """대체 절차와 원래 기능의 미지원을 모두 설명한 답변에 두 원문을 연결한다."""
+    subject = pair.get("subject")
+    if not subject:
+        return used
+    negative = (
+        rf"{re.escape(subject)}[은는이가을를]?\s*(?:"
+        r"없(?:습니다|어요|다)|미지원|지원(?:하지|되지)\s*않(?:습니다|아요|는다)|"
+        r"사용할 수 없(?:습니다|어요|다)|불가|아니라)"
+    )
+    if not re.search(negative, answer.casefold().replace("**", "")):
+        return used
+    numbers = {cid: number for number, context in enumerate(contexts, 1)
+               for cid in context.get("context_chunk_ids", [context["chunk_id"]])}
+    primary = numbers.get(pair["primary"])
+    if primary and primary not in used and numbers.get(pair["alternative"]) in used:
+        return [*used, primary]
+    return used
+
+
+def _direct_specification(question: str, model: str, contexts: list[dict]) -> tuple[int, str, str] | None:
+    """단일 제원의 원문 표 값이 하나로 정해질 때 근거와 값을 반환한다."""
+    if not _is_spec_question(question) or _compound_parts(question):
+        return None
+    question = " ".join(question.casefold().split())
+    matches = {}
+    for number, context in enumerate(contexts, 1):
+        scope = context.get("anchor_applicable_models", context.get("applicable_models", ()))
+        if context.get("chunk_type") != "table_row" or model not in (scope or ()):
+            continue
+        cells = [part for part in (context.get("cells") or {}).values() if part]
+        if len(cells) != 2 or "\n" in cells[1] or len(cells[1]) > 80:
+            continue
+        label = " ".join(cells[0].split())
+        value = " ".join(cells[1].split())
+        if value and len(label.split()) >= 2 and label.casefold() in question:
+            matches.setdefault((label, value), number)
+    if len(matches) != 1:
+        return None
+    (label, value), number = next(iter(matches.items()))
+    if not _is_procedure_question(question.replace(label.casefold(), " ")):
+        return number, label, value
+    return None
+
+
+def retrieve(question: str, found: dict, trace: Trace, *, manual_chunk: dict | None = None) -> list[dict]:
     cfg = CONFIG["retrieval"]
     try:
         _, by_id = _chunks()
@@ -291,8 +508,18 @@ def retrieve(question: str, found: dict, trace: Trace) -> list[dict]:
         queries["rewrite"] = rewritten
 
     rankings: dict[str, list[dict]] = {}
-    # 두 질의의 임베딩은 API 한 번에 만든다(질의마다 부르면 OpenAI 왕복이 2번이라 응답 시간이 늘어난다).
-    vector_hits = vector.search_many(list(queries.values()), k=cfg["per_retriever_k"], doc_ids=documents)
+    # 두 질의의 임베딩을 한 번에 만든다. 일시적인 연결 장애에서는 키워드 검색을 이어 간다.
+    vector_options = {}
+    if trace.deadline is not None:
+        timeout = trace.call_timeout(CONFIG["embedding"]["query_timeout_s"])
+        vector_options["encode_queries"] = partial(vector.encode, timeout=timeout)
+    vector_error = None
+    try:
+        vector_hits = vector.search_many(list(queries.values()), k=cfg["per_retriever_k"], doc_ids=documents,
+                                         **vector_options)
+    except RetryableError as exc:
+        vector_error = exc
+        vector_hits = [[] for _ in queries]
     for (suffix, query), hits in zip(queries.items(), vector_hits):
         rankings[f"bm25_{suffix}"] = bm25.search(query, k=cfg["per_retriever_k"], doc_ids=documents)
         rankings[f"vector_{suffix}"] = hits
@@ -302,13 +529,63 @@ def retrieve(question: str, found: dict, trace: Trace) -> list[dict]:
         rankings["bm25_spec_labels"] = _spec_bm25().search(
             rewritten or question, k=cfg["per_retriever_k"], doc_ids=documents
         )
-    weights = {"bm25_spec_labels": spec_weight} if spec_weight > 0 else None
+    weights = {"bm25_spec_labels": spec_weight} if spec_weight > 0 else {}
+    part_weight = cfg.get("compound_part_weight", 0)
+    part_rankings = []
+    parts = []
+    if part_weight > 0:
+        parts = _compound_parts(rewritten or question)
+        for index, part in enumerate(parts):
+            key = f"bm25_part_{index + 1}"
+            rankings[key] = bm25.search(part, k=cfg["per_retriever_k"], doc_ids=documents)
+            part_rankings.append(rankings[key])
+            weights[key] = part_weight
     fused = rrf_fuse(rankings, k=cfg["rrf_k"], weights=weights)
+    _prioritize_menu_steps(fused, by_id, question, found["targets"], cfg.get("procedure_step_boost", 0))
     # Hit@5 는 쪽 단위다. 같은 쪽 청크가 상위 5개를 독차지하지 않게 쪽마다 max_chunks_per_page 개만
     # 앞에 두고 나머지는 순서를 지킨 채 뒤로 미룬다. 각 쪽의 첫 청크 순서는 그대로라 쪽 단위 적중은 줄지 않는다.
     ranked = diversify_pages(fused, by_id, cfg.get("max_chunks_per_page", 0))
     hits = page_hits(fused, by_id, cfg.get("context_hit_depth", 50))
+    if part_rankings:
+        # 같은 PDF 쪽 안에서도 질문의 각 항목에 직접 맞는 행을 앞에 남긴다.
+        part_page_hits = [page_hits(items, by_id, cfg["per_retriever_k"]) for items in part_rankings]
+        for page, candidates in hits.items():
+            first_for_each_part = [pages[page][0] for pages in part_page_hits if page in pages]
+            hits[page] = list(dict.fromkeys(first_for_each_part + candidates))
+    procedure_limit = cfg.get("related_procedure_k", 0)
+    procedures = _linked_procedures(fused, by_id, question, found["targets"], procedure_limit)
+    if len(found["targets"]) == 1 and procedure_limit > 0:
+        named_procedure = _named_menu_procedure(rewritten or question, found["targets"][0])
+        if named_procedure and page_of(named_procedure) not in {page_of(procedure) for procedure in procedures}:
+            procedures.insert(0, named_procedure)
+            procedures = procedures[:procedure_limit]
+    alternate_pair = _alternate_procedure(fused, by_id, parts, found["targets"])
+    scope_pair = {}
+    if alternate_pair:
+        primary, alternate = alternate_pair
+        if page_of(alternate) not in {page_of(procedure) for procedure in procedures}:
+            procedures.append(alternate)
+        scope_pair = {
+            "primary": primary["chunk_id"],
+            "alternative": alternate["chunk_id"],
+            "subject": _scope_subject(primary.get("section_title") or "", parts[0]),
+        }
+    if procedures:
+        linked_pages = {page_of(procedure) for procedure in procedures}
+        ranked = [item for item in ranked if page_of(by_id[item["chunk_id"]]) not in linked_pages]
+        linked = [{"chunk_id": procedure["chunk_id"], "rank": None, "score": None,
+                   "related_procedure": True} for procedure in procedures]
+        ranked[2:2] = linked
+    if manual_chunk is not None:
+        # 표 조회가 확인한 원문을 실제 검색 결과에 올리고 같은 쪽의 다른 앵커를 제거한다.
+        page = page_of(manual_chunk)
+        ranked = [item for item in ranked if page_of(by_id[item["chunk_id"]]) != page]
+        ranked.insert(0, {"chunk_id": manual_chunk["chunk_id"], "rank": None, "score": None,
+                          "manual_table_match": True})
     final = [dict(item) for item in ranked[:cfg["final_k"]]]
+    procedure_model = found["targets"][0] if len(found["targets"]) == 1 and _is_procedure_question(question) else None
+    exact_values = set(EXACT_MANUAL_VALUE.findall(rewritten or question))
+    asks_for_alternative = parts and re.search(r"안\s*(?:되|돼)면|불가하면|못하면|없으면", parts[-1])
     for rank, item in enumerate(final, 1):
         item["rank_before"] = item["rank"]
         item["rank"] = rank
@@ -316,31 +593,33 @@ def retrieve(question: str, found: dict, trace: Trace) -> list[dict]:
         item["page_pdf"] = chunk["page_pdf"]
         item["page_pdf_end"] = chunk.get("page_pdf_end", chunk["page_pdf"])
         # 같은 쪽에서 함께 걸린 청크(원래 RRF 순위 순). 생성 근거를 쪽 단위로 넓힐 때 중심으로 쓴다.
-        item["page_hits"] = hits.get(page_of(chunk), [item["chunk_id"]])
-
-
-    procedure_link = None
-
-    if cfg.get("link_error_procedures", False):
-        procedure_link = find_procedure_link(
-            question, found["targets"], final,
-            fused, by_id, _page_index(),
-        )
-
-    if procedure_link:
-        linked = dict(procedure_link["candidate"])
-        chunk = by_id[linked["chunk_id"]]
-        linked["rank_before"] = linked["rank"]
-        linked["rank"] = final[-1]["rank"]
-        linked["page_pdf"] = chunk["page_pdf"]
-        linked["page_pdf_end"] = chunk.get(
-            "page_pdf_end", chunk["page_pdf"]
-        )
-        linked["page_hits"] = list(dict.fromkeys(
-            procedure_link["procedure_ids"]
-            + hits.get(page_of(chunk), [])
-        ))
-        final[-1] = linked
+        page = page_of(chunk)
+        item["page_hits"] = hits.get(page, [item["chunk_id"]])
+        if part_rankings and chunk.get("chunk_type") == "table_row":
+            page_chunks = _page_index().pages[page]
+            scoped = scoped_table_rows(page_chunks, item["page_hits"], found["targets"], question)
+            if scoped:
+                item["context_anchor_id"] = scoped[0]
+                item["page_hits"] = scoped
+                item["required_context_hits"] = min(3, len(scoped))
+            else:
+                named = named_table_rows(page_chunks, chunk, question)
+                item["page_hits"] = list(dict.fromkeys(named + item["page_hits"]))
+                item["required_context_hits"] = min(3, len(set(named) | {item["chunk_id"]}))
+                if asks_for_alternative:
+                    options = alternative_table_rows(page_chunks, chunk, question, found["targets"])
+                    if options:
+                        item["page_hits"] = list(dict.fromkeys(options + item["page_hits"]))
+                        item["required_context_hits"] = len(set(options + named) | {item["chunk_id"]})
+        if (procedure_model and chunk.get("chunk_type") == "text") or exact_values:
+            page_chunks = _page_index().pages[page]
+            procedure = _same_page_procedure(chunk, page_chunks, procedure_model) if procedure_model else None
+            literal = _exact_value_chunk(page_chunks, exact_values, found["targets"]) if exact_values else None
+            preferred = [cid for cid in (literal, procedure["chunk_id"] if procedure else None) if cid]
+            if preferred:
+                item["page_hits"] = list(dict.fromkeys(preferred + item["page_hits"]))
+                anchor = item.get("context_anchor_id", item["chunk_id"])
+                item["required_context_hits"] = max(item.get("required_context_hits", 0), len(set(preferred) | {anchor}))
 
     trace.retrieval = {
         "retriever": "official_hybrid_openai+route" if documents else "official_hybrid_openai",
@@ -349,29 +628,42 @@ def retrieve(question: str, found: dict, trace: Trace) -> list[dict]:
         "query_rewrite": {"original": question, "rewritten": rewritten} if rewritten else None,
         "spec_intent": spec_intent,
         "spec_label_weight": spec_weight,
+        "related_procedure_ids": [procedure["chunk_id"] for procedure in procedures],
+        "alternative_scope_pair": scope_pair,
+        "vector_fallback": vector_error is not None,
         "max_chunks_per_page": cfg.get("max_chunks_per_page", 0),
         "candidates": rankings | {"fused": fused},
-        "procedure_link": procedure_link,
         "final_ranking": final,
         "final_context_ids": [item["chunk_id"] for item in final],
     }
+    if not final and vector_error is not None:
+        raise vector_error
     return final
 
 
 def _contexts(final: list[dict], by_id: dict) -> list[dict]:
     """생성 모델에 줄 근거. context_mode=page 이면 final 의 쪽마다 근거 1개(같은 쪽 행·안내문·각주를
-    context_page_chars 글자까지), chunk 이면 예전처럼 청크 그대로. page 묶음의 인용은 직접 hit와
-    앞쪽에서 가져온 범위 안내의 원본 청크 위치를 보존한다."""
+    context_page_chars 글자까지), chunk 이면 예전처럼 청크 그대로. page 묶음의 공식 evidence는
+    묶음에 포함된 원본 청크의 위치를 보존한다."""
     cfg = CONFIG["retrieval"]
     selected = final[:cfg["context_k"]]
     if cfg.get("context_mode", "chunk") == "page":
         return build_page_contexts(
-            selected, by_id, _page_index(),
+            [dict(item, chunk_id=item.get("context_anchor_id", item["chunk_id"])) for item in selected],
+            by_id, _page_index(),
             page_chars=cfg.get("context_page_chars", 800),
             max_hits_per_page=cfg.get("context_hits_per_page", 3),
             carry_scope_notes=cfg.get("context_carry_scope_notes", True),
+            keep_hit_groups=cfg.get("context_keep_hit_groups", False),
         )
     return [by_id[item["chunk_id"]] for item in selected]
+
+
+def _asks_for_current_router_password(question: str) -> bool:
+    """현재 공유기 설정의 실제 값을 묻는 단일 요청만 정적 매뉴얼 범위 밖으로 처리한다."""
+    return bool(ROUTER_PASSWORD.search(question) and re.search(r"현재|지금|실제", question)
+                and re.search(r"값|무엇|뭐", question) and not PASSWORD_GUIDANCE.search(question)
+                and not _compound_parts(question))
 
 
 def answer(question: dict, trace: Trace) -> dict:
@@ -379,36 +671,96 @@ def answer(question: dict, trace: Trace) -> dict:
     found = detect_models(text)
     # 대상 10개 모델이 하나도 없고, 범위 밖 모델(표지에만 있음) 또는 두 PDF 어디에도 없는 모델명만 있으면
     # 다른 모델의 근거로 답하지 않도록 검색 없이 거부한다. 모델명이 아예 없는 질문은 두 PDF 전체를 검색한다.
+    refusal = ""
     if not found["targets"] and (found["out_of_scope"] or found["unknown"]):
-        generated = _generator().generate(text, [], [], trace)
+        refusal = "요청한 제품은 이번 평가 대상 10개 모델에 포함되지 않습니다."
+    elif _asks_for_current_router_password(text):
+        refusal = "현재 공유기에 설정된 실제 무선 비밀번호는 제공된 설명서에서 확인할 수 없습니다."
+    if refusal:
+        generated = _generator().generate(text, [], found["targets"], trace)
         return {
             "status": "no_evidence",
-            "answer": generated["answer"] or "요청한 제품은 이번 평가 대상 10개 모델에 포함되지 않습니다.",
+            "answer": refusal,
             "citations": [],
             "meta": {"generator_model": generated["served_model"]},
         }
 
-    final = retrieve(text, found, trace)
+    fact = partial_fact = None
+    if (CONFIG["retrieval"].get("structured_spec_context") and len(found["targets"]) in {1, 2}
+            and not (found["unknown"] or found["out_of_scope"])):
+        try:
+            chunks = _chunks()[0]
+            if len(found["targets"]) == 2:
+                fact = find_manual_comparison(text, found["targets"], chunks)
+            else:
+                model = found["targets"][0]
+                fact = find_manual_fact(text, model, chunks)
+                parts = _compound_parts(strip_models(text))
+                if fact is None and parts:
+                    partial_fact = find_manual_fact(parts[0], model, chunks)
+        except FileNotFoundError as exc:
+            raise RetrievalError(str(exc)) from exc
+    lookup = fact or partial_fact
+    final = retrieve(text, found, trace, manual_chunk=lookup.chunk) if lookup else retrieve(text, found, trace)
     if not final:
         generated = _generator().generate(text, [], found["targets"], trace)
         return {
             "status": "no_evidence",
-            "answer": generated["answer"] or "제공된 설명서에서 해당 정보를 확인할 수 없습니다.",
+            "answer": "제공된 설명서에서 해당 정보를 확인할 수 없습니다.",
             "citations": [],
             "meta": {"generator_model": generated["served_model"]},
         }
 
     _, by_id = _chunks()
-    contexts = _contexts(final, by_id)
+    contexts = [{**fact.chunk, "prepared_answer": fact.answer}] if fact else _contexts(final, by_id)
+    if partial_fact:
+        source_id = partial_fact.chunk["chunk_id"]
+        contexts = [
+            {**context, "confirmed_fact": partial_fact.answer} if context["chunk_id"] == source_id else context
+            for context in contexts
+        ]
     if trace.retrieval is not None:
         trace.retrieval["final_context_ids"] = [c["chunk_id"] for c in contexts]
         trace.retrieval["context_chunk_ids"] = [c.get("context_chunk_ids", [c["chunk_id"]]) for c in contexts]
         trace.retrieval["citation_chunk_ids"] = [c.get("citation_chunk_ids", [c["chunk_id"]]) for c in contexts]
+        trace.retrieval["answer_route"] = "manual_fact" if fact else "rag"
     generated = _generator().generate(text, contexts, found["targets"], trace)
+    if fact:
+        if generated["status"] != "answered" or generated["answer"] != fact.answer or generated["used_evidence"] != [1]:
+            generated.update(
+                status="answered", answer=fact.answer, used_evidence=[1],
+                issues=[*generated.get("issues", []), "manual_fact_restored"],
+            )
+    elif len(found["targets"]) == 1:
+        model = found["targets"][0]
+        exclusion = supported_scope_exclusion(strip_models(text), model, contexts)
+        if exclusion is not None:
+            number, label = exclusion
+            generated.update(
+                status="answered",
+                answer=f"{model} 모델은 {label} 기능의 적용 대상 목록에 없어 해당 기능을 지원하지 않습니다.",
+                used_evidence=[number],
+                issues=[*generated.get("issues", []), "explicit_scope_exclusion"],
+            )
+        if generated["status"] == "no_evidence" and not (found["unknown"] or found["out_of_scope"]):
+            literal = _direct_specification(text, model, contexts)
+            if literal:
+                number, label, value = literal
+                generated.update(
+                    status="answered",
+                    answer=f"{model} 사양의 {label} 항목은 {value}입니다.",
+                    used_evidence=[number],
+                    issues=[*generated.get("issues", []), "direct_specification_restored"],
+                )
     citations = []
-    for index in generated["used_evidence"]:
-        citations.extend(_citations_for_context(contexts[index - 1], by_id))
-    citations = list({citation["chunk_id"]: citation for citation in citations}.values())
+    if generated["status"] == "answered":
+        used = _complete_alternative_citation(
+            contexts, generated["used_evidence"], generated["answer"],
+            (trace.retrieval or {}).get("alternative_scope_pair") or {},
+        )
+        for index in used:
+            citations.extend(_citations_for_context(contexts[index - 1], by_id))
+        citations = list({citation["chunk_id"]: citation for citation in citations}.values())
     return {
         "status": generated["status"],
         "answer": generated["answer"],

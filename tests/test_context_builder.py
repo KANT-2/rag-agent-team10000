@@ -8,7 +8,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from brag import official_pipeline as op  # noqa: E402
-from brag.context_builder import (PageIndex, build_page_contexts, diversify_pages, page_hits,  # noqa: E402
+from brag.context_builder import (PageIndex, alternative_table_rows, build_page_contexts, diversify_pages, page_hits,  # noqa: E402
                                   page_of)
 from brag.retrieval import BM25Retriever  # noqa: E402
 from brag.tracing import Trace  # noqa: E402
@@ -74,6 +74,32 @@ class PageContexts(unittest.TestCase):
     def setUp(self):
         self.index = PageIndex(CHUNKS)
 
+    def test_only_neighbors_of_the_selected_groups_are_kept(self):
+        anchor = row("laser_ko:p0625:001", 625, "속도 | 30매", sub="인쇄 사양")
+        sibling = note("laser_ko:p0625:002", 625, "단면 기준", sub="인쇄 사양")
+        unrelated = row("laser_ko:p0625:003", 625, "중량 | 7 kg", sub="일반 사양")
+        chunks = [anchor, sibling, unrelated]
+        by_id = {chunk["chunk_id"]: chunk for chunk in chunks}
+        final = [{"chunk_id": anchor["chunk_id"]}]
+        context = build_page_contexts(final, by_id, PageIndex(chunks), keep_hit_groups=True)[0]
+        self.assertIn("단면 기준", context["text"])
+        self.assertNotIn("중량", context["text"])
+        final[0]["page_hits"] = [unrelated["chunk_id"]]
+        context = build_page_contexts(final, by_id, PageIndex(chunks), keep_hit_groups=True)[0]
+        self.assertIn("중량", context["text"])
+
+    def test_alternative_table_rows_keep_the_media_and_same_input_limit(self):
+        def spec(cid, route, tray, name, value):
+            return row(cid, 625, value, sub="인쇄 용지 사양") | {
+                "cells": dict(zip(("route", "tray", "name", "value"), (route, tray, name, value)))}
+
+        duplex = spec("duplex", "양면", "자동 양면 인쇄", "용지 무게", "60 - 105 g/m2")
+        media = spec("media", "용지 입력", "수동 급지 슬롯", "용지 유형", "일반 용지, 두꺼운 용지")
+        weight = spec("weight", "용지 입력", "수동 급지 슬롯", "용지 무게", "60 - 230 g/m2")
+        other = spec("other", "용지 입력", "용지함", "용지 무게", "60 - 163 g/m2")
+        rows = alternative_table_rows([other, media, weight, duplex], duplex, "두꺼운 용지는?", [ALL[0]])
+        self.assertEqual(rows, ["media", "weight"])
+
     def test_block_is_single_page_and_keeps_anchor_citation_fields(self):
         final = [{"chunk_id": "laser_ko:p0625:019", "page_hits": ["laser_ko:p0625:019", "laser_ko:p0625:020"]},
                  {"chunk_id": "laser_ko:p0626:001"}]
@@ -90,7 +116,8 @@ class PageContexts(unittest.TestCase):
         ctx = build_page_contexts([{"chunk_id": "laser_ko:p0625:019"}], BY_ID, self.index, page_chars=800)[0]
         self.assertEqual(ctx["applicable_models"], ALL)
         self.assertIn("[적용 모델: MFC-L2885DW] 자동 양면 송신", ctx["text"])
-        self.assertNotIn("[적용 모델: HL-L2464DW", ctx["text"])
+        self.assertIn("[범위 근거: 문서 기본값 (document_default)]", ctx["text"])
+        self.assertNotIn(f"[적용 모델: {', '.join(ALL)}] 스캔 너비", ctx["text"])
 
     def test_budget_limits_neighbours_but_keeps_hits(self):
         ctx = build_page_contexts([{"chunk_id": "laser_ko:p0625:020"}], BY_ID, self.index, page_chars=10)[0]
@@ -104,7 +131,8 @@ class PageContexts(unittest.TestCase):
         ctx = build_page_contexts([{"chunk_id": "laser_ko:p0626:001"}], BY_ID, self.index)[0]
         self.assertTrue(ctx["text"].startswith("(PDF 625쪽에서 이어지는 표의 안내) 이 기능은 MFC 모델에서 사용할 수 있습니다."))
         self.assertEqual(ctx["page_pdf"], 626)
-        self.assertEqual(ctx["citation_chunk_ids"], ["laser_ko:p0626:001", "laser_ko:p0625:013"])
+        self.assertEqual(ctx["citation_chunk_ids"],
+                         ["laser_ko:p0626:001", "laser_ko:p0626:002", "laser_ko:p0625:013"])
         off = build_page_contexts([{"chunk_id": "laser_ko:p0626:001"}], BY_ID, self.index, carry_scope_notes=False)[0]
         self.assertNotIn("MFC 모델에서", off["text"])
 
@@ -173,6 +201,38 @@ class OfficialAnswerWithPageContexts(unittest.TestCase):
         self.assertTrue(all(len(ids) >= 1 for ids in trace.retrieval["context_chunk_ids"]))
         self.assertEqual(trace.retrieval["citation_chunk_ids"],
                          [c["citation_chunk_ids"] for c in gen.contexts])
+
+
+class ScopedTableRows(unittest.TestCase):
+    def test_for_requested_model_skip_explicit_region_exclusion(self):
+        from brag.context_builder import scoped_table_rows
+
+        def row(cid, scope):
+            return {"chunk_id": cid, "chunk_type": "table_row",
+                    "cells": {"kind": "소모품", "scope": scope}}
+
+        chunks = [
+            row("other-model", "MFC-L2885DW"),
+            row("excluded", "(인도, 한국 및 필리핀 제외) MFC-L2805DW"),
+            row("standard", "MFC-L2805DW/MFC-L2885DW"),
+            row("regional", "(한국의 경우) MFC-L2805DW"),
+            row("free-text", "MFC-L2805DW의 참고용 수치입니다."),
+        ]
+        selected = scoped_table_rows(chunks, [c["chunk_id"] for c in chunks],
+                                     ["MFC-L2805DW"], "한국에서 산 모델의 소모품을 알려 주세요.")
+        self.assertEqual(selected, ["regional", "standard"])
+
+    def test_named_rows_come_from_the_same_table_group(self):
+        from brag.context_builder import named_table_rows
+
+        rows = [
+            {"chunk_id": "paper", "cells": {"group": "급지 슬롯", "item": "일반 용지"}},
+            {"chunk_id": "photo", "cells": {"group": "급지 슬롯", "item": "광택지 2, Photo 2"}},
+            {"chunk_id": "thick", "cells": {"group": "급지 슬롯", "item": "두꺼운 용지"}},
+            {"chunk_id": "other", "cells": {"group": "다른 용지함", "item": "광택지 2, Photo 2"}},
+        ]
+        found = named_table_rows(rows, rows[0], "급지 슬롯에 광택지를 몇 장까지 넣나요?")
+        self.assertEqual(found, ["photo"])
 
 
 if __name__ == "__main__":

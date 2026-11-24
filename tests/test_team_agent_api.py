@@ -100,6 +100,55 @@ class TeamAgentContract(unittest.TestCase):
         self.assertTrue(body["answer"])
         self.assertEqual(body["evidence"], [])
 
+    def test_abstention_drops_citations_at_api_boundary(self):
+        def inconsistent_answer(question, trace):
+            result = fake_answer(question, trace)
+            return {**result, "status": "no_evidence", "answer": "  "}
+
+        with patch("app.team_agent_api.answer", side_effect=inconsistent_answer):
+            with TestClient(app) as client:
+                response = client.post("/agent/invoke", json={"question": "질문", "request_id": "r-4"})
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()["abstained"])
+        self.assertEqual(response.json()["evidence"], [])
+        self.assertTrue(response.json()["answer"].strip())
+
+    def test_nonempty_abstention_preserves_its_citation(self):
+        def cited_abstention(question, trace):
+            result = fake_abstention(question, trace)
+            result["citations"] = [{"document_id": "MAN-LASER-CVL2508", "pdf_page": 622}]
+            return result
+
+        with patch("app.team_agent_api.answer", side_effect=cited_abstention):
+            with TestClient(app) as client:
+                response = client.post("/agent/invoke", json={"question": "질문", "request_id": "r-7"})
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()["abstained"])
+        self.assertEqual([item["pdf_page"] for item in response.json()["evidence"]], [622])
+
+    def test_evidence_preserves_distinct_pages(self):
+        def duplicate_citations(question, trace):
+            result = fake_answer(question, trace)
+            first = result["citations"][0]
+            result["citations"] = [first] * 5 + [{**first, "pdf_page": 623}]
+            return result
+
+        with patch("app.team_agent_api.answer", side_effect=duplicate_citations):
+            with TestClient(app) as client:
+                response = client.post("/agent/invoke", json={"question": "질문", "request_id": "r-5"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([item["pdf_page"] for item in response.json()["evidence"]], [622, 623])
+
+    def test_deadline_exhaustion_returns_504(self):
+        def exhausted(question, trace):
+            trace.deadline = 0
+            trace.call_timeout(45)
+
+        with patch("app.team_agent_api.answer", side_effect=exhausted):
+            with TestClient(app) as client:
+                response = client.post("/agent/invoke", json={"question": "질문", "request_id": "r-6"})
+        self.assertEqual(response.status_code, 504)
+
 
     def test_request_deadline_returns_504(self):
         with patch(

@@ -9,8 +9,8 @@
   검색에 걸린 청크(최대 max_hits_per_page 개)를 중심으로 page_chars 글자까지 넓힌다. 표 행이
   걸리면 같은 표의 안내문·각주(짧은 text 청크)를 먼저 넣는다. 적용 모델이 다른 행에는
   "[적용 모델: …]" 표시를 붙여 모델 구분 근거가 사라지지 않게 한다.
-  반환 값은 앵커 청크를 복사하되, 생성 본문에 실제로 넣은 검색 hit·앞쪽 범위 안내의 청크 ID를
-  citation_chunk_ids 에 별도로 보존한다. 공식 evidence 는 이 목록을 펼쳐 실제 원본 쪽을 추적한다.
+  반환 값은 앵커 청크를 복사하되 생성 본문에 실제로 포함된 원본 청크 ID를
+  citation_chunk_ids 에 보존한다. 공식 evidence 는 이 목록을 펼쳐 원본 쪽을 추적한다.
 
 청크 파일(chunks.jsonl)은 바꾸지 않는다. 질의 시점에 같은 쪽 청크를 다시 모으는 방식이다.
 설정: configs/official.yaml 의 max_chunks_per_page, context_mode, context_page_chars,
@@ -24,6 +24,72 @@ from collections import Counter, OrderedDict, defaultdict
 NO_TARGET = "대상 모델 없음(범위 밖 모델 전용)"
 # 표 머리의 적용 범위 안내문. 표가 다음 쪽으로 이어지면 그 쪽 행에도 적용된다.
 SCOPE_NOTE_RE = re.compile(r"모델에서 사용할 수 있습니다|모델만 해당|관련 모델")
+MODEL_CODE = re.compile(r"(?:DCP|MFC|HL)-[A-Z]\d{3,5}[A-Z0-9]*", re.IGNORECASE)
+
+
+def scoped_table_rows(page_chunks: list[dict], hits: list[str], targets: list[str], question: str) -> list[str]:
+    """마지막 셀이 원문 적용 모델 목록인 행을 질문 모델과 지역 조건으로 고른다."""
+    if len(targets) != 1:
+        return []
+    question_terms = {re.sub(r"(?:에서|용|의)$", "", token) for token in re.findall(r"[가-힣]+", question)}
+    hit_order = {cid: rank for rank, cid in enumerate(hits)}
+    matches = []
+    for chunk in page_chunks:
+        cells = chunk.get("cells") or {}
+        if chunk.get("chunk_type") != "table_row" or len(cells) < 2:
+            continue
+        scope = next(reversed(cells.values())) or ""
+        qualifiers = re.findall(r"\(([^()]*)\)", scope)
+        unqualified = re.sub(r"\([^()]*\)", "", scope)
+        models = {model.upper() for model in MODEL_CODE.findall(unqualified)}
+        if targets[0] not in models or MODEL_CODE.sub("", unqualified).strip(" /,·\t\r\n"):
+            continue
+        requested = [qualifier for qualifier in qualifiers
+                     if question_terms & set(re.findall(r"[가-힣]+", qualifier.replace("의 경우", "")))]
+        if any("제외" in qualifier for qualifier in requested):
+            continue
+        cid = chunk["chunk_id"]
+        matches.append((not requested, hit_order.get(cid, len(hits)), cid))
+    return [cid for _, _, cid in sorted(matches)] if len(matches) >= 2 else []
+
+
+def named_table_rows(page_chunks: list[dict], anchor: dict, question: str) -> list[str]:
+    """머리글을 공유하는 표에서 질문에 직접 나온 항목 이름이 있는 행을 찾는다."""
+    anchor_cells = anchor.get("cells") or {}
+    group = next(iter(anchor_cells.values()), None)
+    if not group:
+        return []
+    rows = []
+    for chunk in page_chunks:
+        values = list((chunk.get("cells") or {}).values())
+        if not values or values[0] != group:
+            continue
+        names = {word.casefold() for cell in values[1:] if cell and len(cell) <= 24
+                 for word in re.findall(r"[가-힣A-Za-z]{2,}", cell)}
+        rows.append((chunk["chunk_id"], names))
+    counts = Counter(name for _, names in rows for name in names)
+    folded_question = question.casefold()
+    return [cid for cid, names in rows if any(counts[name] == 1 and name in folded_question for name in names)]
+
+
+def alternative_table_rows(page_chunks: list[dict], anchor: dict, question: str, targets: list[str]) -> list[str]:
+    """대체 방법을 묻는 질문에서 같은 표의 다른 방법과 해당 제약 값을 찾는다."""
+    anchor_cells = tuple((anchor.get("cells") or {}).values())
+    if len(anchor_cells) < 4 or len(targets) != 1:
+        return []
+    rows = []
+    for chunk in page_chunks:
+        cells = tuple((chunk.get("cells") or {}).values())
+        if (len(cells) == len(anchor_cells) and _group(chunk) == _group(anchor)
+                and cells[:2] != anchor_cells[:2] and targets[0] in chunk.get("applicable_models", ())):
+            rows.append((chunk["chunk_id"], cells))
+    for cid, cells in rows:
+        options = [item.strip() for item in (cells[-1] or "").split(",")]
+        if not any(len(option.split()) >= 2 and option in question for option in options):
+            continue
+        limits = [key for key, values in rows if values[:2] == cells[:2] and values[-2] == anchor_cells[-2]]
+        return list(dict.fromkeys([cid, *limits]))
+    return []
 
 
 def page_of(chunk: dict) -> tuple[str, int]:
@@ -79,38 +145,19 @@ def _tag(models: tuple[str, ...]) -> str:
 def _settings_section_scope(c: dict) -> bool:
     if c.get("models_source") != "section_related_models":
         return False
-
     section = " ".join(c.get("section_path") or [])
     heading = _heading(c)
-
-    return any(
-        term in section or term in heading
-        for term in (
-            "\uc124\uc815 \ubc0f \uae30\ub2a5 \ud45c",
-            "\uc124\uc815 \ud14c\uc774\ube14",
-            "\uc124\uc815\ud45c",
-        )
-    )
+    return any(term in section or term in heading for term in ("설정 및 기능 표", "설정 테이블", "설정표"))
 
 
 def _scope_tag(c: dict) -> str:
     source = c.get("models_source")
     explicit = {
-        "section_related_models",
-        "table_cell_models",
-        "model_group",
-        "subsection_scope",
+        "section_related_models", "table_cell_models", "model_group", "subsection_scope",
         "adf_usage_section",
     }
-
-    if source in explicit:
-        label = "\uc6d0\ubb38 \uba85\uc2dc"
-    elif source == "document_default":
-        label = "\ubb38\uc11c \uae30\ubcf8\uac12"
-    else:
-        label = "\ubbf8\ud655\uc778"
-
-    return f"[\ubc94\uc704 \uadfc\uac70: {label} ({source or 'unknown'})]"
+    label = "원문 명시" if source in explicit else "문서 기본값" if source == "document_default" else "미확인"
+    return f"[범위 근거: {label} ({source or 'unknown'})]"
 
 
 def _cost(c: dict) -> int:
@@ -118,10 +165,9 @@ def _cost(c: dict) -> int:
 
 
 def select_members(hit_ids: list[str], page_chunks: list[dict], page_chars: int, notes_chars: int = 300) -> list[dict]:
-    """hit 청크는 항상 넣고, 표 행 hit 의 안내문·각주, 그다음 가까운 청크를 넣는다.
+    """hit는 항상 넣고 표 안내·각주와 가까운 청크를 page_chars 소프트 목표까지 넣는다.
 
-    page_chars 는 이웃 청크를 추가하는 소프트 목표다. 검색 hit 자체는 근거 손실을 막기 위해 목표를
-    초과해도 유지되며, 렌더링 시 붙는 제목·범위 태그와 앞쪽 페이지 안내문도 이 값에 포함되지 않는다.
+    검색 hit 자체, 렌더링 태그와 다른 쪽에서 가져온 범위 안내는 목표를 초과할 수 있다.
     """
     by_id = {c["chunk_id"]: c for c in page_chunks}
     order = {c["chunk_id"]: i for i, c in enumerate(page_chunks)}
@@ -181,24 +227,17 @@ def render_members(members: list[dict]) -> tuple[str, tuple[str, ...], str | Non
             continue
         if _settings_section_scope(c):
             models = ", ".join(_models(c)) or NO_TARGET
-            lines.append(
-                f"[\uc124\uc815\ud45c \ub300\uc0c1 \ubaa8\ub378: {models}; "
-                "\uac1c\ubcc4 \uae30\ub2a5 \uc9c0\uc6d0 \ubaa9\ub85d \uc544\ub2d8]"
-            )
+            lines.append(f"[설정표 대상 모델: {models}; 개별 기능 지원 목록 아님]")
         else:
             lines.append(_scope_tag(c))
-
-        if not _settings_section_scope(c) and c.get("models_source") in {
-            "section_related_models",
-            "table_cell_models",
-            "model_group",
-            "subsection_scope",
-            "adf_usage_section",
-        }:
-            if c.get("chunk_type") == "table_row":
-                body = f"{_tag(_models(c))} {body}"
-            else:
-                lines.append(_tag(_models(c)))
+            if c.get("models_source") in {
+                "section_related_models", "table_cell_models", "model_group", "subsection_scope",
+                "adf_usage_section",
+            }:
+                if c.get("chunk_type") == "table_row":
+                    body = f"{_tag(_models(c))} {body}"
+                else:
+                    lines.append(_tag(_models(c)))
         out = []
         for line in body.split("\n"):
             if line.startswith("주") and ")" in line[:4]:
@@ -221,7 +260,7 @@ def page_hits(fused: list[dict], by_id: dict, depth: int = 50) -> dict[tuple[str
 
 def build_page_contexts(final: list[dict], by_id: dict, index: PageIndex, page_chars: int = 800,
                         max_hits_per_page: int = 3, notes_chars: int = 300,
-                        carry_scope_notes: bool = True) -> list[dict]:
+                        carry_scope_notes: bool = True, keep_hit_groups: bool = False) -> list[dict]:
     """final 의 순서대로 쪽마다 근거 하나. item["page_hits"](같은 쪽의 다른 검색 hit)가 있으면 함께
     중심으로 삼는다. 같은 쪽이 final 에 여러 번 있으면 처음 것 하나로 합친다."""
     contexts, done = [], set()
@@ -232,9 +271,15 @@ def build_page_contexts(final: list[dict], by_id: dict, index: PageIndex, page_c
             continue
         done.add(key)
         hits = [anchor["chunk_id"]] + [h for h in item.get("page_hits") or [] if h != anchor["chunk_id"]]
-        members = select_members(hits[:max_hits_per_page], index.pages[key], page_chars, notes_chars)
+        hit_limit = max(max_hits_per_page, item.get("required_context_hits", 0))
+        selected_hits = hits[:hit_limit]
+        members = select_members(selected_hits, index.pages[key], page_chars, notes_chars)
+        if keep_hit_groups:
+            hit_groups = {_group(c) for c in members if c["chunk_id"] in selected_hits}
+            if hit_groups:
+                members = [c for c in members if _group(c) in hit_groups]
         text, header, source = render_members(members)
-        carried = carried_scope_notes(hits[:max_hits_per_page], key, index, by_id) if carry_scope_notes else []
+        carried = carried_scope_notes(selected_hits, key, index, by_id) if carry_scope_notes else []
         if carried:
             lead = [f"(PDF {c['page_pdf']}쪽에서 이어지는 표의 안내) {_body(c)}" for c in carried]
             text = "\n".join(dict.fromkeys(lead)) + "\n" + text
@@ -243,12 +288,13 @@ def build_page_contexts(final: list[dict], by_id: dict, index: PageIndex, page_c
             "text": text,
             "applicable_models": list(header),
             "models_source": source,
+            "anchor_applicable_models": anchor.get("applicable_models", []),
+            "anchor_models_source": anchor.get("models_source"),
             "context_chunk_ids": [c["chunk_id"] for c in members] + [c["chunk_id"] for c in carried],
-            # 모델이 실제로 선택한 페이지 묶음을 공식 evidence 로 펼칠 때, 검색으로 직접 선택된 행과
-            # 다른 쪽에서 가져온 적용 범위 안내를 원본 청크·쪽 그대로 남긴다. 이웃 청크 전체를 evidence 로
-            # 내보내 응답이 과도하게 커지는 것은 피한다.
             "citation_chunk_ids": list(dict.fromkeys(
-                hits[:max_hits_per_page] + [c["chunk_id"] for c in carried]
+                [anchor["chunk_id"]]
+                + [c["chunk_id"] for c in members if c["chunk_id"] != anchor["chunk_id"]]
+                + [c["chunk_id"] for c in carried]
             )),
         })
     return contexts

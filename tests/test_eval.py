@@ -123,6 +123,13 @@ class ComputeDenominators(unittest.TestCase):
         self.assertEqual(g["public_dev"]["n_questions"], 2)
         self.assertEqual(g["extended"]["n_questions"], 3)
 
+    def test_false_answers_are_distinct_from_refusals_and_errors(self):
+        self.questions += [q("n2", "no_evidence", gold=()), q("n3", "no_evidence", gold=())]
+        self.answers += [ans("n2", "answered"), ans("n3", "timeout", timed_out=True)]
+        result = self.compute({})["groups"]["all"]
+        self.assertEqual(result["no_evidence_answer_rate"], round(1 / 3, 4))
+        self.assertEqual(result["no_evidence_refusal_rate"], round(1 / 3, 4))
+
     def test_missing_answer_counts_as_zero(self):
         res = M.compute(self.questions, self.answers[:-1], self.retrievals, {}, M2D)
         row = [x for x in res["per_question"] if x["question_id"] == "n1"][0]

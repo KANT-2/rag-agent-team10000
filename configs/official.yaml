@@ -9,6 +9,7 @@ embedding:
   model: text-embedding-3-small
   batch_size: 128
   cache_dir: indexes
+  query_timeout_s: 12
 retrieval:
   # 별도 시험용에서 B Hybrid가 C 재정렬보다 1문항 높고 약 400ms 빨랐던 결과를 시작점으로 사용한다.
   bm25_k1: 1.2
@@ -25,12 +26,15 @@ retrieval:
   #       넘을 수 있다. 적용 모델이 다른 행에는 [적용 모델: …] 표시.
   # chunk: 청크 그대로(이전 방식).
   context_mode: page
-  context_page_chars: 1600
-  context_hits_per_page: 6
-  link_error_procedures: true
+  context_page_chars: 650
+  context_hits_per_page: 2
   context_hit_depth: 50
   # 표가 다음 쪽으로 이어질 때 앞쪽 표 머리의 범위 안내문(예: '이 기능은 MFC 모델에서 사용할 수 있습니다.')을 함께 넣는다.
   context_carry_scope_notes: true
+  # 원문에 명확한 단일 사양·기능 지원 여부는 해당 근거와 답변 초안으로 생성한다.
+  structured_spec_context: true
+  # 검색에 걸린 청크와 같은 절·소제목에 속하는 인접 근거만 남긴다.
+  context_keep_hit_groups: true
   route_by_document: true
   strip_models: true
   # 사양 질문에서는 긴 모델 목록보다 표의 행 제목(인쇄 방법, 소비 전력, LAN 등)을
@@ -59,6 +63,12 @@ retrieval:
   spec_rows_only: true
   # 질문 쪽만 조사·어미·질문 틀 bigram을 뺀다(색인은 그대로). false 이면 기존 토큰화.
   bm25_query_normalize: true
+  # 설정 방법을 물으면 같은 기종의 번호 매긴 단계에서 질문의 메뉴 이름을 직접 찾은 청크를 올린다.
+  procedure_step_boost: 0.25
+  # 오류 표의 조치가 매뉴얼의 단계형 절을 가리키면 같은 기종의 절차를 함께 검색한다.
+  related_procedure_k: 2
+  # 문장으로 나뉜 복합 질문은 문장별 BM25 후보를 보태 한 부분의 근거가 밀리는 일을 줄인다.
+  compound_part_weight: 0.65
   spec_intent_terms:
     - "방식의 프린터"
     - "프린터 유형"

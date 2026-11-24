@@ -10,6 +10,7 @@ import asyncio
 import json
 import os
 import sys
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
@@ -44,7 +45,7 @@ class InvokeRequest(BaseModel):
 
 class Evidence(BaseModel):
     document_id: Literal["MAN-INKJET-CVT830", "MAN-LASER-CVL2508"]
-    pdf_page: int | None = None
+    pdf_page: int | None = Field(default=None, ge=1)
     title: str | None = None
     section: str | None = None
     url: str | None = None
@@ -149,19 +150,20 @@ def _build_response(result: dict, trace: Trace) -> InvokeResponse:
         for item in retrieval.get("final_ranking", [])
     ][:20]
 
-    # 답 문장이 비어 기본 안내 문구를 쓰는 경우는 거부로 표시하고, 그 거부 문구에는 인용을 붙이지 않는다
-    # (generate.parse_output 의 empty_answer 정책과 같음. 명시적 no_evidence 의 부정 근거 인용은 그대로 둔다)
-    empty_answer = not (result.get("answer") or "").strip()
+    answer_text = (result.get("answer") or "").strip()
+    abstained = result.get("status") == "no_evidence" or not answer_text
+    evidence = {}
+    if answer_text:
+        for item in result.get("citations", []):
+            citation = Evidence.model_validate(item)
+            location = citation.pdf_page if citation.pdf_page is not None else citation.section
+            evidence.setdefault((citation.document_id, location), citation)
+            if len(evidence) == 5:
+                break
     response = InvokeResponse(
-        answer=(
-            "제공된 설명서에서 해당 정보를 확인할 수 없습니다."
-            if empty_answer else result["answer"]
-        ),
-        evidence=[] if empty_answer else [
-            Evidence.model_validate(item)
-            for item in result.get("citations", [])[:5]
-        ],
-        abstained=result.get("status") == "no_evidence" or empty_answer,
+        answer=answer_text or "제공된 설명서에서 해당 정보를 확인할 수 없습니다.",
+        evidence=list(evidence.values()),
+        abstained=abstained,
         retrieved_chunk_ids=chunk_ids,
         usage=Usage(
             model=GENERATION_MODEL,
@@ -186,7 +188,7 @@ def _build_response(result: dict, trace: Trace) -> InvokeResponse:
 
 @app.post("/agent/invoke", response_model=InvokeResponse)
 async def invoke(request: InvokeRequest) -> InvokeResponse:
-    trace = Trace()
+    trace = Trace(deadline=time.monotonic() + REQUEST_TIMEOUT_S)
 
     try:
         with request_budget(REQUEST_TIMEOUT_S):
@@ -204,7 +206,7 @@ async def invoke(request: InvokeRequest) -> InvokeResponse:
 
         return _build_response(result, trace)
 
-    except asyncio.TimeoutError as exc:
+    except TimeoutError as exc:
         raise HTTPException(
             status_code=504,
             detail="agent request timed out",

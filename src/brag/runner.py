@@ -20,7 +20,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
 
-from .tracing import GenerationError, RetrievalError, RetryableError, Trace
+from .tracing import DeadlineExceeded, GenerationError, RetrievalError, RetryableError, Trace
 
 KST = timezone(timedelta(hours=9))
 DONE_STATUSES = {"answered", "no_evidence"}
@@ -101,13 +101,13 @@ def _run_with_deadline(fn: Callable, question: dict, trace: Trace, timeout_s: fl
 def run_one(fn: Callable, question: dict, timeout_s: float = 60, max_retries: int = 1,
             prices: dict | None = None) -> tuple[dict, dict]:
     """질문 1개 실행. (answers 레코드, retrieval 레코드)를 돌려준다."""
-    trace = Trace()
-    t0 = time.perf_counter()
+    t0 = time.monotonic()
+    trace = Trace(deadline=t0 + timeout_s)
     attempts, status, result, error = 0, None, None, None
 
     while True:
         attempts += 1
-        remaining = timeout_s - (time.perf_counter() - t0)
+        remaining = timeout_s - (time.monotonic() - t0)
         if remaining <= 0:
             status = "timeout"
             break
@@ -126,8 +126,10 @@ def run_one(fn: Callable, question: dict, timeout_s: float = 60, max_retries: in
         # outcome == "error"
         e = value
         error = {"type": type(e).__name__, "message": str(e)[:500]}
-        if isinstance(e, RetryableError):
-            if attempts <= max_retries and (timeout_s - (time.perf_counter() - t0)) > 0:
+        if isinstance(e, DeadlineExceeded):
+            status = "timeout"
+        elif isinstance(e, RetryableError):
+            if attempts <= max_retries and (timeout_s - (time.monotonic() - t0)) > 0:
                 continue  # 1회 재시도 (시간·토큰은 계속 누적)
             status = getattr(e, "stage", "generation") + "_error"
         elif isinstance(e, RetrievalError):
@@ -138,7 +140,7 @@ def run_one(fn: Callable, question: dict, timeout_s: float = 60, max_retries: in
             status = "pipeline_error"
         break
 
-    elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
+    elapsed_ms = round((time.monotonic() - t0) * 1000, 1)
     snap = trace.snapshot()
     calls = snap["calls"]
     costs = [call_cost(c, prices or {}) for c in calls]

@@ -4,7 +4,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from brag.official_pipeline import _is_spec_question, _spec_label_text
+from brag.official_pipeline import (_asks_for_current_router_password, _complete_alternative_citation,
+                                    _direct_specification, _exact_value_chunk, _is_spec_question, _named_menu_procedure,
+                                    _same_page_procedure, _scope_subject, _spec_label_text)
 
 
 class OfficialSpecRetrieval(unittest.TestCase):
@@ -23,6 +25,64 @@ class OfficialSpecRetrieval(unittest.TestCase):
         self.assertIn("소비 전력 (평균)", text)
         self.assertNotIn("아주 긴 모델별 값", text)
 
+    def test_same_page_procedure_prefers_the_first_matching_models_steps(self):
+        info = {"chunk_type": "text", "section_path": ["부록", "품질 개선"]}
+        other = {**info, "chunk_id": "0", "applicable_models": ["기종 B"], "text": "1. 설정\n2. 시작"}
+        overview = {**info, "chunk_id": "1", "applicable_models": ["기종 A"], "text": "청소 안내"}
+        main = {**overview, "chunk_id": "2", "text": "1. 메뉴\n2. 강도 선택\n3. 시작"}
+        special = {**overview, "chunk_id": "3", "text": "1. 특수 설정\n2. 시작"}
+        page = [other, overview, main, special]
+        self.assertEqual(_same_page_procedure(overview, page, "기종 A"), main)
+        self.assertEqual(_same_page_procedure(special, page, "기종 A"), main)
+        self.assertIsNone(_same_page_procedure(main, page, "기종 A"))
+
+    def test_exact_values_keep_the_matching_model_note(self):
+        chunks = [
+            {"chunk_id": "a", "text": "0.0.0.0인 경우 5분 기다립니다.", "applicable_models": ["기종 B"]},
+            {"chunk_id": "b", "text": "10.0.0.0인 경우 메뉴를 엽니다.", "applicable_models": ["기종 A"]},
+            {"chunk_id": "c", "text": "0.0.0.0인 경우 1분 기다립니다.", "applicable_models": ["기종 A"]},
+        ]
+        self.assertEqual(_exact_value_chunk(chunks, {"0.0.0.0"}, ["기종 A"]), "c")
+        self.assertIsNone(_exact_value_chunk(chunks, {"0.0.0"}, ["기종 A"]))
+
+    def test_named_menu_procedure_requires_a_matching_model_and_unique_page(self):
+        from unittest.mock import patch
+
+        title = ("원고", "스캔", "유형", "변경")
+        procedure = {"document_id": "laser_ko", "page_pdf": 10, "applicable_models": ["기종 A"],
+                     "text": "1. [설정] > [스캔] > [원고 유형]\n2. 유형을 선택합니다."}
+        question = "원고 스캔 종류를 변경하려면 어느 메뉴 순서로 들어가나요?"
+        with patch("brag.official_pipeline._procedure_index", return_value=[(title, procedure)]):
+            self.assertEqual(_named_menu_procedure(question, "기종 A"), procedure)
+            self.assertIsNone(_named_menu_procedure(question, "기종 B"))
+            self.assertIsNone(_named_menu_procedure("스캔 설정 메뉴 순서는 무엇인가요?", "기종 A"))
+            self.assertIsNone(_named_menu_procedure(f"{question} 그리고 메모리 용량은 얼마인가요?", "기종 A"))
+        other = {**procedure, "page_pdf": 11}
+        with patch("brag.official_pipeline._procedure_index", return_value=[(title, procedure), (title, other)]):
+            self.assertIsNone(_named_menu_procedure(question, "기종 A"))
+
+    def test_alternative_citation_requires_a_supported_explicit_denial(self):
+        subject = _scope_subject("다용도 용지함에 용지 적재", "다용도 용지함이 있나요")
+        self.assertEqual(subject, "다용도 용지함")
+        pair = {"primary": "original", "alternative": "fallback", "subject": subject}
+        contexts = [{"chunk_id": "original"}, {"chunk_id": "fallback"}]
+        self.assertEqual(_complete_alternative_citation(contexts, [2], "다용도 용지함이 없습니다.", pair), [2, 1])
+        self.assertEqual(_complete_alternative_citation(contexts, [2], "다용도 용지함이 지원되지 않습니다.", pair), [2, 1])
+        self.assertEqual(_complete_alternative_citation(contexts, [2], "다용도 용지함이 없지는 않습니다.", pair), [2])
+        self.assertEqual(_complete_alternative_citation(contexts, [2], "다용도 용지함이 장착됩니다.", pair), [2])
+        self.assertEqual(_complete_alternative_citation(contexts[1:], [1], "다용도 용지함이 없습니다.", pair), [1])
+
+    def test_a_direct_specification_must_match_an_unambiguous_table(self):
+        context = {"chunk_type": "table_row", "applicable_models": ["기종 A"],
+                   "cells": {"label": "인쇄 방법", "blank": "", "value": "전자사진 레이저 프린터"}}
+        question = "기종 A의 인쇄 방법은 무엇입니까?"
+        self.assertEqual(_direct_specification(question, "기종 A", [context]),
+                         (1, "인쇄 방법", "전자사진 레이저 프린터"))
+        self.assertIsNone(_direct_specification(question, "기종 B", [context]))
+        self.assertIsNone(_direct_specification("인쇄 방법을 어떻게 설정하나요?", "기종 A", [context]))
+        conflict = {**context, "cells": {"label": "인쇄 방법", "value": "잉크젯 프린터"}}
+        self.assertIsNone(_direct_specification(question, "기종 A", [context, conflict]))
+
 
 class OfficialAnswerRouting(unittest.TestCase):
     """대상 모델이 없고 범위 밖·미등록 모델명만 있으면 검색 없이 거부한다(생성 호출은 사용량 기록용으로 1회)."""
@@ -34,17 +94,28 @@ class OfficialAnswerRouting(unittest.TestCase):
         from brag.tracing import Trace
 
         fake = mock.Mock()
-        fake.generate.return_value = {"status": "no_evidence", "answer": "확인할 수 없습니다.",
+        fake.generate.return_value = {"status": "answered", "answer": "근거 없이 쓰인 모델 사양",
                                       "used_evidence": [], "served_model": "gpt-6-luna"}
         with mock.patch.object(op, "_generator", return_value=fake), \
                 mock.patch.object(op, "retrieve", return_value=[]) as retrieve:
             out = op.answer({"question": text}, Trace())
         return out, retrieve, fake
 
+    def test_current_router_password_is_refused_before_retrieval(self):
+        result, retrieve, generator = self._run("MFC-L2885DW에 연결된 공유기의 현재 무선 비밀번호 값은 무엇인가요?")
+        self.assertEqual(result["status"], "no_evidence")
+        self.assertEqual(result["citations"], [])
+        retrieve.assert_not_called()
+        generator.generate.assert_called_once()
+        self.assertFalse(_asks_for_current_router_password("공유기의 현재 무선 비밀번호를 어디에서 확인하나요?"))
+        self.assertFalse(_asks_for_current_router_password("공유기의 기본 무선 비밀번호는 무엇인가요?"))
+
     def test_unknown_model_only_abstains_without_retrieval(self):
         for text in ["MFC-J4540DW의 무게는?", "DCP-T830DWXL의 무게는?", "HL-L2350DW 무게는?"]:
             out, retrieve, fake = self._run(text)
             self.assertEqual(out["status"], "no_evidence", text)
+            self.assertIn("포함되지 않습니다", out["answer"])
+            self.assertEqual(out["citations"], [])
             retrieve.assert_not_called()
             fake.generate.assert_called_once()
 
@@ -57,6 +128,40 @@ class OfficialAnswerRouting(unittest.TestCase):
             with self.subTest(text=text):
                 _, retrieve, _ = self._run(text)
                 retrieve.assert_called_once()
+
+    def test_verified_fact_adds_its_source_before_the_hybrid_candidates(self):
+        from unittest.mock import Mock, patch
+
+        from brag import official_pipeline as op
+        from brag.tracing import Trace
+
+        alternate = {"chunk_id": "wireless", "document_id": "inkjet_ko", "page_pdf": 1,
+                     "chunk_type": "text", "text": "무선 설정"}
+        wired = {"chunk_id": "wired", "document_id": "inkjet_ko", "page_pdf": 5, "page_label": "5",
+                 "chunk_type": "table_row", "text": "인터페이스 사양\nLAN | 범주 5",
+                 "title": "설명서", "section_path": ["부록", "사양"], "subsection": "인터페이스 사양",
+                 "cells": {"col1": "LAN", "col2": "범주 5"}, "models_source": "table_cell_models",
+                 "applicable_models": ["DCP-T830DW"], "source_url": "https://example.invalid/manual"}
+        chunks = [alternate, wired]
+        by_id = {c["chunk_id"]: c for c in chunks}
+        bm25 = Mock()
+        bm25.search.return_value = [{"chunk_id": "wireless", "rank": 1}]
+        vector = Mock()
+        vector.search_many.side_effect = lambda queries, **kwargs: [[] for _ in queries]
+        generator = Mock()
+        generator.generate.return_value = {"status": "no_evidence", "answer": "확인할 수 없습니다.",
+                                           "used_evidence": [], "served_model": "gpt-6-luna"}
+        config = {**op.CONFIG["retrieval"], "structured_spec_context": True}
+        trace = Trace()
+        with patch.dict(op.CONFIG, retrieval=config), patch.object(op, "_chunks", return_value=(chunks, by_id)), \
+                patch.object(op, "_bm25", return_value=bm25), patch.object(op, "_vector", return_value=vector), \
+                patch.object(op, "_spec_label_weight", return_value=0), patch.object(op, "_generator", return_value=generator):
+            out = op.answer({"question": "DCP-T730DW를 랜선으로 공유기에 연결할 수 있나요?"}, trace)
+        self.assertEqual(trace.retrieval["answer_route"], "manual_fact")
+        self.assertEqual([r["chunk_id"] for r in trace.retrieval["final_ranking"]], ["wired", "wireless"])
+        self.assertEqual(out["status"], "answered")
+        self.assertIn("지원하지 않습니다", out["answer"])
+        self.assertEqual(out["citations"][0]["pdf_page"], 5)
 
 
 if __name__ == "__main__":
@@ -146,3 +251,111 @@ class RetrievalOverride(unittest.TestCase):
                 out = self._import_with(value)
                 self.assertNotEqual(out.returncode, 0, out.stdout)
                 self.assertIn(message, out.stderr)
+
+
+class EmbeddingFallback(unittest.TestCase):
+    def test_transient_embedding_failure_uses_bm25_with_bounded_time(self):
+        import time
+        from unittest.mock import Mock, patch
+
+        from brag import official_pipeline as op
+        from brag.models import detect_models
+        from brag.tracing import RetrievalError, RetryableError, Trace
+
+        chunk = {"chunk_id": "entry", "document_id": "laser_ko", "page_pdf": 1,
+                 "chunk_type": "text", "text": "제어판에서 절전 기능을 설정합니다."}
+        by_id = {"entry": chunk}
+        bm25 = Mock()
+        bm25.search.return_value = [{"chunk_id": "entry", "rank": 1}]
+        vector = Mock()
+        vector.search_many.side_effect = RetryableError("temporary", stage="retrieval")
+        question = "MFC-L2805DW에서 절전 기능을 설정하는 방법은?"
+        models = detect_models(question)
+        with patch.object(op, "_chunks", return_value=([chunk], by_id)), \
+                patch.object(op, "_bm25", return_value=bm25), \
+                patch.object(op, "_vector", return_value=vector), \
+                patch.object(op, "_spec_label_weight", return_value=0), \
+                patch.object(time, "monotonic", return_value=10):
+            trace = Trace(deadline=14)
+            ranking = op.retrieve(question, models, trace)
+            self.assertEqual([row["chunk_id"] for row in ranking], ["entry"])
+            self.assertTrue(trace.retrieval["vector_fallback"])
+            encoder = vector.search_many.call_args.kwargs["encode_queries"]
+            self.assertEqual(encoder.keywords, {"timeout": 4})
+
+            bm25.search.return_value = []
+            with self.assertRaises(RetryableError):
+                op.retrieve(question, models, Trace(deadline=14))
+
+            vector.search_many.side_effect = RetrievalError("bad configuration")
+            with self.assertRaises(RetrievalError):
+                op.retrieve(question, models, Trace(deadline=14))
+
+
+class ControlPanelProcedureRetrieval(unittest.TestCase):
+    def test_error_remedy_links_to_matching_model_steps(self):
+        from unittest.mock import Mock, patch
+
+        from brag import official_pipeline as op
+        from brag.models import detect_models
+        from brag.tracing import Trace
+
+        common = {"document_id": "laser_ko", "applicable_models": ["DCP-L2640DW"]}
+        source = {**common, "chunk_id": "notice", "page_pdf": 1, "chunk_type": "table_row",
+                  "text": "원인과 조치", "cells": {"오류 메시지": "[유지 보수]", "조치": "용지 사용 카운터를 초기화하십시오."}}
+        procedure = {**common, "chunk_id": "steps", "page_pdf": 21, "chunk_type": "text",
+                     "text": "1. 카운터를 선택합니다.\n2. 확인을 누릅니다."}
+        other = {**procedure, "chunk_id": "other", "page_pdf": 20, "applicable_models": ["MFC-L2885DW"]}
+        by_id = {chunk["chunk_id"]: chunk for chunk in (source, procedure, other)}
+        bm25 = Mock()
+        bm25.search.return_value = [{"chunk_id": "notice", "rank": 1}]
+        vector = Mock()
+        vector.search_many.side_effect = lambda queries, **kwargs: [[] for _ in queries]
+        title = ("용지", "카운터", "초기화")
+        with patch.object(op, "_chunks", return_value=(list(by_id.values()), by_id)), \
+                patch.object(op, "_bm25", return_value=bm25), \
+                patch.object(op, "_vector", return_value=vector), \
+                patch.object(op, "_spec_label_weight", return_value=0), \
+                patch.object(op, "_procedure_index", return_value=[(title, other), (title, procedure)]):
+            question = "DCP-L2640DW에서 [유지 보수] 메시지가 뜨면 어떻게 조치합니까?"
+            trace = Trace()
+            ranked = op.retrieve(question, detect_models(question), trace)
+            self.assertEqual([r["chunk_id"] for r in ranked], ["notice", "steps"])
+            self.assertEqual(trace.retrieval["related_procedure_ids"], ["steps"])
+
+    def test_prioritizes_numbered_instructions_for_the_requested_model(self):
+        from unittest.mock import Mock, patch
+
+        from brag import official_pipeline as op
+        from brag.models import detect_models
+        from brag.tracing import Trace
+
+        document = {"document_id": "laser_ko", "applicable_models": ["MFC-L2805DW"]}
+        chunks = [
+            {**document, "chunk_id": "table", "page_pdf": 1, "chunk_type": "table_row",
+             "text": "[자동 절전 설정] | 이 메뉴에서 절전 시간을 변경합니다."},
+            {**document, "chunk_id": "other-model", "page_pdf": 2, "chunk_type": "text",
+             "text": "1. [자동 절전 설정]을 선택합니다.\n2. 확인을 누릅니다.",
+             "applicable_models": ["MFC-L2885DW"]},
+            {**document, "chunk_id": "steps", "page_pdf": 3, "chunk_type": "text",
+             "text": "1. [자동  절전 설정]을 선택합니다.\n2. 원하는 시간을 선택해 확인을 누릅니다."},
+        ]
+        by_id = {c["chunk_id"]: c for c in chunks}
+        bm25 = Mock()
+        bm25.search.return_value = [{"chunk_id": c["chunk_id"], "rank": rank}
+                                   for rank, c in enumerate(chunks, 1)]
+        vector = Mock()
+        vector.search_many.side_effect = lambda queries, **kwargs: [[] for _ in queries]
+        cfg = {**op.CONFIG["retrieval"], "procedure_step_boost": 0.25}
+        with patch.object(op, "_chunks", return_value=(chunks, by_id)), \
+                patch.object(op, "_bm25", return_value=bm25), \
+                patch.object(op, "_vector", return_value=vector), \
+                patch.object(op, "_spec_label_weight", return_value=0), \
+                patch.dict(op.CONFIG, retrieval=cfg):
+            question = "MFC-L2805DW에서 [자동 절전 설정]을 어떻게 변경합니까?"
+            ranking = op.retrieve(question, detect_models(question), Trace())
+            self.assertEqual([r["chunk_id"] for r in ranking], ["steps", "table", "other-model"])
+
+            question = "MFC-L2805DW는 [자동 절전 설정]을 지원합니까?"
+            ranking = op.retrieve(question, detect_models(question), Trace())
+            self.assertEqual([r["chunk_id"] for r in ranking], ["table", "other-model", "steps"])

@@ -212,9 +212,11 @@ class VectorRetriever:
                doc_ids: list[str] | None = None) -> list[dict]:
         return self.search_many([query], k=k, doc_ids=doc_ids)[0]
 
-    def search_many(self, queries: list[str], k: int = 50, doc_ids: list[str] | None = None) -> list[list[dict]]:
+    def search_many(self, queries: list[str], k: int = 50, doc_ids: list[str] | None = None,
+                    *, encode_queries=None) -> list[list[dict]]:
         """질의 여러 개를 임베딩 호출 한 번으로 찾는다(공식 경로의 원문·모델명 뺀 질의: API 왕복 2번 → 1번)."""
-        return [self._rank(q, k, doc_ids) for q in self.encode(list(queries))] if queries else []
+        encode = self.encode if encode_queries is None else encode_queries
+        return [self._rank(q, k, doc_ids) for q in encode(list(queries))] if queries else []
 
     def _rank(self, q, k: int, doc_ids: list[str] | None) -> list[dict]:
         import numpy as np

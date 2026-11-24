@@ -31,10 +31,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from brag import official_pipeline as op  # noqa: E402
-from brag.generate import build_prompt  # noqa: E402
 from brag.metrics import chunk_page, gold_pages  # noqa: E402
 from brag.models import detect_models  # noqa: E402
-from brag.openai_models import OFFICIAL_SYSTEM_PROMPT  # noqa: E402
+from brag.openai_models import OFFICIAL_SYSTEM_PROMPT, build_official_prompt  # noqa: E402
 from brag.tracing import Trace  # noqa: E402
 
 SETS = {"dev": "dev_questions", "extended": "extended_questions", "heldout": "heldout_questions"}
@@ -69,7 +68,7 @@ def check(q: dict, checks: dict, by_id: dict) -> dict:
     with mock.patch.object(op, "_vector", return_value=NoVector()), \
             mock.patch.object(op, "_generator", return_value=gen):
         op.answer({"question": q["question"], "question_id": q["question_id"]}, trace)
-    user = build_prompt(q["question"], gen.contexts, detect_models(q["question"])["targets"])
+    user = build_official_prompt(q["question"], gen.contexts, detect_models(q["question"])["targets"])
     row = {"qid": q["question_id"], "chars": len(OFFICIAL_SYSTEM_PROMPT) + len(user)}
     gold = gold_pages(q)
     if q.get("type") == "no_evidence" or not gold:
