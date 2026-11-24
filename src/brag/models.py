@@ -23,10 +23,18 @@ SOURCES = Path(__file__).resolve().parents[2] / "configs" / "sources.yaml"
 # 시리즈 문자는 T/L 외(J·B 등, 예: MFC-J4540DW)와 없는 경우(HL-1210W)도 잡는다 → 대상이 아니면 unknown 으로 돌려준다.
 _FULL = re.compile(r"(?<![A-Za-z0-9])(DCP|MFC|HL)[\s\-_]*([A-Z]?)[\s\-_]*(\d{3,4})[\s\-_]*([A-Z]{0,4})(?![A-Za-z0-9])", re.I)
 
+# 시리즈 문자가 생략된 표기(예: HL-1210W)는 실제 제품 접미사일 때만 모델 후보로 본다.
+# 그렇지 않으면 "MFC 1200 dpi", "HL 600 DPI" 같은 사양 단위가 미등록 모델로 오인되어
+# official_pipeline 의 unknown-only 보호 분기에서 검색 자체를 차단한다.
+_SERIESLESS_SUFFIXES = {"D", "N", "W", "DN", "DW", "DWXL"}
+
 
 def _full_matches(text: str):
     """전체 표기 후보. 시리즈 문자도 접미사도 없으면('DCP 250매') 모델명으로 보지 않는다."""
-    return [m for m in _FULL.finditer(text or "") if m[2] or m[4]]
+    return [
+        m for m in _FULL.finditer(text or "")
+        if m[2] or (m[4] and m[4].upper() in _SERIESLESS_SUFFIXES)
+    ]
 
 
 # 줄인 표기: T830, t830dw, L2805, L2880DWXL  (한글 조사가 바로 붙어도 인식: "T830에서")

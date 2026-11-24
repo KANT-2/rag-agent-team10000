@@ -12,6 +12,8 @@
 from __future__ import annotations
 
 import argparse
+import json
+import hashlib
 import sys
 import time
 from datetime import datetime
@@ -24,6 +26,33 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from brag.runner import git_state, load_pipeline, load_questions, run_questions, sha256_file  # noqa: E402
+
+
+
+def collect_data_identity(chunks_path, index_path):
+    raw = chunks_path.read_bytes()
+    rows = [
+        json.loads(line)
+        for line in raw.decode("utf-8-sig").splitlines()
+        if line.strip()
+    ]
+
+    if not rows:
+        raise ValueError("No chunks available for evaluation")
+
+    return {
+        "chunks_sha256": hashlib.sha256(raw).hexdigest(),
+        "chunk_count": len(rows),
+        "chunker_versions": sorted({
+            str(row.get("chunker_version", "unknown"))
+            for row in rows
+        }),
+        "document_ids": sorted({
+            row["document_id"] for row in rows
+        }),
+        "index_file": index_path.name,
+        "index_sha256": sha256_file(index_path),
+    }
 
 
 def main() -> int:
@@ -59,12 +88,24 @@ def main() -> int:
     # 파이프라인에 warmup() 이 있으면 먼저 부른다: 모델·색인 로딩은 서비스 시작 때 한 번이라 질문별 지연에서 뺀다.
     warm = None
     mod = sys.modules[fn.__module__]
+    official = args.pipeline == "brag.official_pipeline:answer"
+    chunks_before = sha256_file(mod.CHUNKS_PATH) if official else None
+    data_identity = None
     if hasattr(mod, "warmup"):
         print("워밍업(모델·색인 불러오기) 중…")
         t0 = time.perf_counter()
         warm = mod.warmup() or {}
         warm["total_ms"] = round((time.perf_counter() - t0) * 1000)
         print(f"워밍업 완료: {warm}")
+    if official:
+        data_identity = collect_data_identity(
+            mod.CHUNKS_PATH, mod._vector_cache_path()
+        )
+        if data_identity["chunks_sha256"] != chunks_before:
+            raise RuntimeError("Chunks changed during warmup")
+
+        print(f"Data identity: {data_identity}")
+
     short = args.pipeline.split(":")[0].split(".")[-1]
     run_id = args.run_id or f"{datetime.now():%m%d_%H%M%S}_{short}"
     out_dir = ROOT / "runs" / run_id
@@ -76,7 +117,8 @@ def main() -> int:
         pipeline_config=getattr(sys.modules[fn.__module__], "CONFIG", None),
         extra_meta={"questions_path": str(args.questions).replace("\\", "/"),
                     "questions_sha256": sha256_file(args.questions),
-                    "skipped_unverified": skipped, "limit": args.limit, "overrides": overrides, "git": git_state(ROOT), "warmup": warm},
+                    "skipped_unverified": skipped, "limit": args.limit, "overrides": overrides, "git": git_state(ROOT), "warmup": warm,
+                    "data_identity": data_identity},
     )
     print(f"완료: {out_dir.relative_to(ROOT)}  (설정 해시 {meta['config_hash']})")
     print(f"다음: python scripts/score_run.py runs/{run_id}")

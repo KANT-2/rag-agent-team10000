@@ -150,5 +150,207 @@ class TeamAgentContract(unittest.TestCase):
         self.assertEqual(response.status_code, 504)
 
 
+    def test_request_deadline_returns_504(self):
+        with patch(
+            "app.team_agent_api.answer",
+            side_effect=TimeoutError("Deadline exceeded"),
+        ):
+            with TestClient(app) as client:
+                response = client.post(
+                    "/agent/invoke",
+                    json={"question": "test", "request_id": "timeout-1"},
+                )
+        self.assertEqual(response.status_code, 504)
+
+
+
+class CitationPriorityRegression(unittest.TestCase):
+    """공식 파이프라인과 HTTP 인용 우선순위 회귀 테스트."""
+
+    @staticmethod
+    def chunk(document, page, number=1, text="테스트 근거"):
+        return {
+            "chunk_id": f"{document}:p{page:04d}:{number:03d}",
+            "document_id": document,
+            "page_pdf": page,
+            "chunk_type": "text",
+            "text": text,
+            "section_path": ["테스트"],
+        }
+
+    def invoke(self, anchors, supplements, status="answered",
+               answer_text="테스트 답변"):
+        from brag import official_pipeline as op
+        from unittest.mock import Mock
+
+        chunks = []
+        contexts = []
+
+        for i, anchor in enumerate(anchors):
+            members = [anchor, *supplements.get(i, [])]
+            chunks.extend(members)
+            ids = [c["chunk_id"] for c in members]
+            contexts.append({
+                **anchor,
+                "context_chunk_ids": ids,
+                "citation_chunk_ids": list(dict.fromkeys(ids)),
+            })
+
+        by_id = {c["chunk_id"]: c for c in chunks}
+        captured = {}
+
+        def retrieve(question, found, trace):
+            final = [
+                {"chunk_id": c["chunk_id"], "rank": i}
+                for i, c in enumerate(anchors, 1)
+            ]
+            trace.retrieval = {"final_ranking": final}
+            return final
+
+        def generate(question, contexts, targets, trace):
+            trace.add_call("gpt-6-luna", 100, 20)
+            return {
+                "status": status,
+                "answer": answer_text,
+                "used_evidence": list(range(1, len(contexts) + 1)),
+                "served_model": "gpt-6-luna",
+            }
+
+        generator = Mock()
+        generator.generate.side_effect = generate
+
+        def run_pipeline(question, trace):
+            result = op.answer(question, trace)
+            captured["result"] = result
+            captured["retrieval"] = trace.retrieval
+            return result
+
+        config = {
+            **op.CONFIG["retrieval"],
+            "structured_spec_context": False,
+        }
+
+        with (
+            patch.dict(op.CONFIG, retrieval=config),
+            patch.object(op, "retrieve", side_effect=retrieve),
+            patch.object(op, "_chunks", return_value=(chunks, by_id)),
+            patch.object(op, "_contexts", return_value=contexts),
+            patch.object(op, "_generator", return_value=generator),
+            patch("app.team_agent_api.answer", side_effect=run_pipeline),
+        ):
+            with TestClient(app) as client:
+                response = client.post(
+                    "/agent/invoke",
+                    json={
+                        "question": "설정 방법은?",
+                        "request_id": "citation-test",
+                    },
+                )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        self.assertEqual(body["usage"]["total_tokens"], 120)
+        self.assertLessEqual(len(body["evidence"]), 5)
+        generator.generate.assert_called_once()
+
+        return body, captured
+
+    def test_five_anchors_are_not_displaced_by_carried_page(self):
+        anchors = [
+            self.chunk("laser_ko", page)
+            for page in range(101, 106)
+        ]
+        carried = self.chunk("laser_ko", 100)
+
+        body, captured = self.invoke(anchors, {0: [carried]})
+
+        self.assertEqual(
+            [c["pdf_page"] for c in body["evidence"]],
+            [101, 102, 103, 104, 105],
+        )
+        self.assertEqual(
+            [c["pdf_page"] for c in captured["result"]["citations"]],
+            [101, 102, 103, 104, 105, 100],
+        )
+        self.assertFalse(body["abstained"])
+
+    def test_remaining_slots_preserve_carried_scope_and_documents(self):
+        anchors = [
+            self.chunk("laser_ko", 101),
+            self.chunk("inkjet_ko", 101),
+            self.chunk("laser_ko", 102),
+        ]
+
+        same_page = self.chunk("laser_ko", 101, 2)
+        scope = self.chunk(
+            "laser_ko", 100, text="관련 모델 적용 범위 안내"
+        )
+        extra = self.chunk("inkjet_ko", 100)
+        overflow = self.chunk("laser_ko", 99)
+
+        body, captured = self.invoke(
+            anchors,
+            {0: [same_page, scope, scope], 1: [extra, overflow]},
+        )
+
+        self.assertEqual(
+            [(c["document_id"], c["pdf_page"]) for c in body["evidence"]],
+            [
+                ("MAN-LASER-CVL2508", 101),
+                ("MAN-INKJET-CVT830", 101),
+                ("MAN-LASER-CVL2508", 102),
+                ("MAN-LASER-CVL2508", 100),
+                ("MAN-INKJET-CVT830", 100),
+            ],
+        )
+
+        log = captured["retrieval"]
+
+        self.assertEqual(
+            log["final_context_ids"],
+            [c["chunk_id"] for c in anchors],
+        )
+        self.assertIn(scope["chunk_id"], log["context_chunk_ids"][0])
+        self.assertIn(scope["chunk_id"], log["citation_chunk_ids"][0])
+        self.assertEqual(
+            log["citation_chunk_ids"][0].count(scope["chunk_id"]),
+            1,
+        )
+
+    def test_duplicate_anchor_pages_do_not_consume_slots(self):
+        anchors = [
+            self.chunk("laser_ko", 101),
+            self.chunk("laser_ko", 101, 2),
+        ]
+        carried = self.chunk("laser_ko", 100)
+
+        body, _ = self.invoke(anchors, {0: [carried]})
+
+        self.assertEqual(
+            [c["pdf_page"] for c in body["evidence"]],
+            [101, 100],
+        )
+
+    def test_empty_answer_drops_evidence(self):
+        body, _ = self.invoke(
+            [self.chunk("laser_ko", 101)],
+            {},
+            answer_text="   ",
+        )
+        self.assertTrue(body["abstained"])
+        self.assertEqual(body["evidence"], [])
+
+    def test_no_evidence_preserves_empty_citations(self):
+        body, captured = self.invoke(
+            [self.chunk("laser_ko", 101)],
+            {},
+            status="no_evidence",
+            answer_text="확인할 수 없습니다.",
+        )
+        self.assertTrue(body["abstained"])
+        self.assertEqual(body["evidence"], [])
+        self.assertEqual(captured["result"]["citations"], [])
+
+
 if __name__ == "__main__":
     unittest.main()

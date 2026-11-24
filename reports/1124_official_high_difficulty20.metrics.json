@@ -1,0 +1,605 @@
+{
+  "k": 5,
+  "timeout_s": 60,
+  "groups": {
+    "all": {
+      "n_questions": 20,
+      "n_attempted": 20,
+      "status_counts": {
+        "answered": 18,
+        "no_evidence": 2
+      },
+      "answer_accuracy": 0.775,
+      "answer_accuracy_pending": 0,
+      "answer_accuracy_graded_only": 0.775,
+      "evidence_accuracy": 0.8889,
+      "evidence_accuracy_pending": 0,
+      "evidence_accuracy_denominator": 18,
+      "hit_at_5": 0.95,
+      "hit_at_5_denominator": 20,
+      "answerable_without_gold": 0,
+      "abstention_accuracy": 0.9,
+      "no_evidence_refusal_rate": null,
+      "no_evidence_denominator": 0,
+      "unjust_refusals": 2,
+      "answered_without_citation_rate": 0.0,
+      "cross_doc_citations": 0,
+      "latency": {
+        "n_completed": 20,
+        "mean_ms": 3554.2,
+        "p50_ms": 3304.7,
+        "p95_ms": 5324.6
+      },
+      "errors": 0,
+      "timeouts": 0,
+      "retries": 0,
+      "success_rate": 1.0,
+      "timeout_rate": 0.0,
+      "usage": {
+        "input_tokens": 91691,
+        "output_tokens": 2897,
+        "total_tokens": 94588,
+        "avg_input_tokens": 4584.55,
+        "avg_output_tokens": 144.85,
+        "avg_total_tokens": 4729.4,
+        "questions_with_estimated_tokens": 0,
+        "total_cost": 0.010618,
+        "cost_per_question": 0.0005,
+        "cost_currency": "USD",
+        "cost_unknown_questions": []
+      },
+      "cache": {
+        "hit": {
+          "n": 0,
+          "latency": {
+            "n_completed": 0,
+            "mean_ms": null,
+            "p50_ms": null,
+            "p95_ms": null
+          },
+          "usage": {
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "total_tokens": 0,
+            "avg_input_tokens": null,
+            "avg_output_tokens": null,
+            "avg_total_tokens": null,
+            "questions_with_estimated_tokens": 0,
+            "total_cost": 0,
+            "cost_per_question": null,
+            "cost_currency": null,
+            "cost_unknown_questions": []
+          }
+        },
+        "miss": {
+          "n": 20,
+          "latency": {
+            "n_completed": 20,
+            "mean_ms": 3554.2,
+            "p50_ms": 3304.7,
+            "p95_ms": 5324.6
+          },
+          "usage": {
+            "input_tokens": 91691,
+            "output_tokens": 2897,
+            "total_tokens": 94588,
+            "avg_input_tokens": 4584.55,
+            "avg_output_tokens": 144.85,
+            "avg_total_tokens": 4729.4,
+            "questions_with_estimated_tokens": 0,
+            "total_cost": 0.010618,
+            "cost_per_question": 0.0005,
+            "cost_currency": "USD",
+            "cost_unknown_questions": []
+          }
+        }
+      }
+    },
+    "extended": {
+      "n_questions": 20,
+      "n_attempted": 20,
+      "status_counts": {
+        "answered": 18,
+        "no_evidence": 2
+      },
+      "answer_accuracy": 0.775,
+      "answer_accuracy_pending": 0,
+      "answer_accuracy_graded_only": 0.775,
+      "evidence_accuracy": 0.8889,
+      "evidence_accuracy_pending": 0,
+      "evidence_accuracy_denominator": 18,
+      "hit_at_5": 0.95,
+      "hit_at_5_denominator": 20,
+      "answerable_without_gold": 0,
+      "abstention_accuracy": 0.9,
+      "no_evidence_refusal_rate": null,
+      "no_evidence_denominator": 0,
+      "unjust_refusals": 2,
+      "answered_without_citation_rate": 0.0,
+      "cross_doc_citations": 0,
+      "latency": {
+        "n_completed": 20,
+        "mean_ms": 3554.2,
+        "p50_ms": 3304.7,
+        "p95_ms": 5324.6
+      },
+      "errors": 0,
+      "timeouts": 0,
+      "retries": 0,
+      "success_rate": 1.0,
+      "timeout_rate": 0.0,
+      "usage": {
+        "input_tokens": 91691,
+        "output_tokens": 2897,
+        "total_tokens": 94588,
+        "avg_input_tokens": 4584.55,
+        "avg_output_tokens": 144.85,
+        "avg_total_tokens": 4729.4,
+        "questions_with_estimated_tokens": 0,
+        "total_cost": 0.010618,
+        "cost_per_question": 0.0005,
+        "cost_currency": "USD",
+        "cost_unknown_questions": []
+      },
+      "cache": {
+        "hit": {
+          "n": 0,
+          "latency": {
+            "n_completed": 0,
+            "mean_ms": null,
+            "p50_ms": null,
+            "p95_ms": null
+          },
+          "usage": {
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "total_tokens": 0,
+            "avg_input_tokens": null,
+            "avg_output_tokens": null,
+            "avg_total_tokens": null,
+            "questions_with_estimated_tokens": 0,
+            "total_cost": 0,
+            "cost_per_question": null,
+            "cost_currency": null,
+            "cost_unknown_questions": []
+          }
+        },
+        "miss": {
+          "n": 20,
+          "latency": {
+            "n_completed": 20,
+            "mean_ms": 3554.2,
+            "p50_ms": 3304.7,
+            "p95_ms": 5324.6
+          },
+          "usage": {
+            "input_tokens": 91691,
+            "output_tokens": 2897,
+            "total_tokens": 94588,
+            "avg_input_tokens": 4584.55,
+            "avg_output_tokens": 144.85,
+            "avg_total_tokens": 4729.4,
+            "questions_with_estimated_tokens": 0,
+            "total_cost": 0.010618,
+            "cost_per_question": 0.0005,
+            "cost_currency": "USD",
+            "cost_unknown_questions": []
+          }
+        }
+      }
+    }
+  },
+  "per_question": [
+    {
+      "question_id": "hd-multi-001",
+      "origin": "extended",
+      "type": "complex",
+      "answerable": true,
+      "status": "answered",
+      "answer_score": 1.0,
+      "evidence_score": 1.0,
+      "evidence_applicable": true,
+      "has_gold": true,
+      "hit_rank": 2,
+      "cited_pages": [
+        "laser_ko:p262",
+        "inkjet_ko:p226"
+      ],
+      "cross_doc_citation": false,
+      "unjust_refusal": false,
+      "answered_without_citation": false,
+      "latency_ms_total": 6446.8,
+      "attempts": 1
+    },
+    {
+      "question_id": "hd-multi-002",
+      "origin": "extended",
+      "type": "model_diff",
+      "answerable": true,
+      "status": "answered",
+      "answer_score": 1.0,
+      "evidence_score": 1.0,
+      "evidence_applicable": true,
+      "has_gold": true,
+      "hit_rank": 1,
+      "cited_pages": [
+        "laser_ko:p626",
+        "laser_ko:p627"
+      ],
+      "cross_doc_citation": false,
+      "unjust_refusal": false,
+      "answered_without_citation": false,
+      "latency_ms_total": 2685.9,
+      "attempts": 1
+    },
+    {
+      "question_id": "hd-multi-003",
+      "origin": "extended",
+      "type": "complex",
+      "answerable": true,
+      "status": "answered",
+      "answer_score": 0.5,
+      "evidence_score": 0.5,
+      "evidence_applicable": true,
+      "has_gold": true,
+      "hit_rank": 1,
+      "cited_pages": [
+        "laser_ko:p626"
+      ],
+      "cross_doc_citation": false,
+      "unjust_refusal": false,
+      "answered_without_citation": false,
+      "latency_ms_total": 2995.8,
+      "attempts": 1
+    },
+    {
+      "question_id": "hd-multi-004",
+      "origin": "extended",
+      "type": "complex",
+      "answerable": true,
+      "status": "answered",
+      "answer_score": 1.0,
+      "evidence_score": 1.0,
+      "evidence_applicable": true,
+      "has_gold": true,
+      "hit_rank": 1,
+      "cited_pages": [
+        "inkjet_ko:p224",
+        "laser_ko:p260"
+      ],
+      "cross_doc_citation": false,
+      "unjust_refusal": false,
+      "answered_without_citation": false,
+      "latency_ms_total": 2995.4,
+      "attempts": 1
+    },
+    {
+      "question_id": "hd-condition-001",
+      "origin": "extended",
+      "type": "complex",
+      "answerable": true,
+      "status": "answered",
+      "answer_score": 0.5,
+      "evidence_score": 0.5,
+      "evidence_applicable": true,
+      "has_gold": true,
+      "hit_rank": 5,
+      "cited_pages": [
+        "inkjet_ko:p462",
+        "inkjet_ko:p75"
+      ],
+      "cross_doc_citation": false,
+      "unjust_refusal": false,
+      "answered_without_citation": false,
+      "latency_ms_total": 2882.2,
+      "attempts": 1
+    },
+    {
+      "question_id": "hd-condition-002",
+      "origin": "extended",
+      "type": "complex",
+      "answerable": true,
+      "status": "answered",
+      "answer_score": 1.0,
+      "evidence_score": 1.0,
+      "evidence_applicable": true,
+      "has_gold": true,
+      "hit_rank": 4,
+      "cited_pages": [
+        "laser_ko:p625"
+      ],
+      "cross_doc_citation": false,
+      "unjust_refusal": false,
+      "answered_without_citation": false,
+      "latency_ms_total": 3952.9,
+      "attempts": 1
+    },
+    {
+      "question_id": "hd-condition-003",
+      "origin": "extended",
+      "type": "complex",
+      "answerable": true,
+      "status": "answered",
+      "answer_score": 1.0,
+      "evidence_score": 1.0,
+      "evidence_applicable": true,
+      "has_gold": true,
+      "hit_rank": 1,
+      "cited_pages": [
+        "inkjet_ko:p461",
+        "inkjet_ko:p99"
+      ],
+      "cross_doc_citation": false,
+      "unjust_refusal": false,
+      "answered_without_citation": false,
+      "latency_ms_total": 2641.9,
+      "attempts": 1
+    },
+    {
+      "question_id": "hd-condition-004",
+      "origin": "extended",
+      "type": "howto",
+      "answerable": true,
+      "status": "answered",
+      "answer_score": 1.0,
+      "evidence_score": 1.0,
+      "evidence_applicable": true,
+      "has_gold": true,
+      "hit_rank": 2,
+      "cited_pages": [
+        "inkjet_ko:p124"
+      ],
+      "cross_doc_citation": false,
+      "unjust_refusal": false,
+      "answered_without_citation": false,
+      "latency_ms_total": 5265.5,
+      "attempts": 1
+    },
+    {
+      "question_id": "hd-false-001",
+      "origin": "extended",
+      "type": "model_diff",
+      "answerable": true,
+      "status": "answered",
+      "answer_score": 1.0,
+      "evidence_score": 1.0,
+      "evidence_applicable": true,
+      "has_gold": true,
+      "hit_rank": 2,
+      "cited_pages": [
+        "laser_ko:p587",
+        "laser_ko:p191"
+      ],
+      "cross_doc_citation": false,
+      "unjust_refusal": false,
+      "answered_without_citation": false,
+      "latency_ms_total": 3455.2,
+      "attempts": 1
+    },
+    {
+      "question_id": "hd-false-002",
+      "origin": "extended",
+      "type": "model_diff",
+      "answerable": true,
+      "status": "no_evidence",
+      "answer_score": 0.0,
+      "evidence_score": null,
+      "evidence_applicable": false,
+      "has_gold": true,
+      "hit_rank": 3,
+      "cited_pages": [
+        "laser_ko:p386",
+        "laser_ko:p388",
+        "laser_ko:p385",
+        "laser_ko:p387"
+      ],
+      "cross_doc_citation": false,
+      "unjust_refusal": true,
+      "answered_without_citation": false,
+      "latency_ms_total": 3067.7,
+      "attempts": 1
+    },
+    {
+      "question_id": "hd-false-003",
+      "origin": "extended",
+      "type": "model_diff",
+      "answerable": true,
+      "status": "no_evidence",
+      "answer_score": 0.0,
+      "evidence_score": null,
+      "evidence_applicable": false,
+      "has_gold": true,
+      "hit_rank": null,
+      "cited_pages": [],
+      "cross_doc_citation": false,
+      "unjust_refusal": true,
+      "answered_without_citation": false,
+      "latency_ms_total": 3491.5,
+      "attempts": 1
+    },
+    {
+      "question_id": "hd-false-004",
+      "origin": "extended",
+      "type": "model_diff",
+      "answerable": true,
+      "status": "answered",
+      "answer_score": 1.0,
+      "evidence_score": 1.0,
+      "evidence_applicable": true,
+      "has_gold": true,
+      "hit_rank": 2,
+      "cited_pages": [
+        "laser_ko:p629",
+        "laser_ko:p260"
+      ],
+      "cross_doc_citation": false,
+      "unjust_refusal": false,
+      "answered_without_citation": false,
+      "latency_ms_total": 2968.8,
+      "attempts": 1
+    },
+    {
+      "question_id": "hd-procedure-001",
+      "origin": "extended",
+      "type": "howto",
+      "answerable": true,
+      "status": "answered",
+      "answer_score": 0.5,
+      "evidence_score": 0.5,
+      "evidence_applicable": true,
+      "has_gold": true,
+      "hit_rank": 1,
+      "cited_pages": [
+        "laser_ko:p46"
+      ],
+      "cross_doc_citation": false,
+      "unjust_refusal": false,
+      "answered_without_citation": false,
+      "latency_ms_total": 3507.1,
+      "attempts": 1
+    },
+    {
+      "question_id": "hd-procedure-002",
+      "origin": "extended",
+      "type": "howto",
+      "answerable": true,
+      "status": "answered",
+      "answer_score": 1.0,
+      "evidence_score": 1.0,
+      "evidence_applicable": true,
+      "has_gold": true,
+      "hit_rank": 2,
+      "cited_pages": [
+        "laser_ko:p194",
+        "laser_ko:p557"
+      ],
+      "cross_doc_citation": false,
+      "unjust_refusal": false,
+      "answered_without_citation": false,
+      "latency_ms_total": 4184.5,
+      "attempts": 1
+    },
+    {
+      "question_id": "hd-procedure-003",
+      "origin": "extended",
+      "type": "howto",
+      "answerable": true,
+      "status": "answered",
+      "answer_score": 0.5,
+      "evidence_score": 0.5,
+      "evidence_applicable": true,
+      "has_gold": true,
+      "hit_rank": 2,
+      "cited_pages": [
+        "inkjet_ko:p128",
+        "inkjet_ko:p129"
+      ],
+      "cross_doc_citation": false,
+      "unjust_refusal": false,
+      "answered_without_citation": false,
+      "latency_ms_total": 3883.8,
+      "attempts": 1
+    },
+    {
+      "question_id": "hd-procedure-004",
+      "origin": "extended",
+      "type": "howto",
+      "answerable": true,
+      "status": "answered",
+      "answer_score": 1.0,
+      "evidence_score": 1.0,
+      "evidence_applicable": true,
+      "has_gold": true,
+      "hit_rank": 1,
+      "cited_pages": [
+        "inkjet_ko:p180"
+      ],
+      "cross_doc_citation": false,
+      "unjust_refusal": false,
+      "answered_without_citation": false,
+      "latency_ms_total": 3247.5,
+      "attempts": 1
+    },
+    {
+      "question_id": "hd-partial-001",
+      "origin": "extended",
+      "type": "complex",
+      "answerable": true,
+      "status": "answered",
+      "answer_score": 1.0,
+      "evidence_score": 1.0,
+      "evidence_applicable": true,
+      "has_gold": true,
+      "hit_rank": 1,
+      "cited_pages": [
+        "inkjet_ko:p461"
+      ],
+      "cross_doc_citation": false,
+      "unjust_refusal": false,
+      "answered_without_citation": false,
+      "latency_ms_total": 3259.9,
+      "attempts": 1
+    },
+    {
+      "question_id": "hd-partial-002",
+      "origin": "extended",
+      "type": "complex",
+      "answerable": true,
+      "status": "answered",
+      "answer_score": 1.0,
+      "evidence_score": 1.0,
+      "evidence_applicable": true,
+      "has_gold": true,
+      "hit_rank": 1,
+      "cited_pages": [
+        "laser_ko:p387"
+      ],
+      "cross_doc_citation": false,
+      "unjust_refusal": false,
+      "answered_without_citation": false,
+      "latency_ms_total": 3032.6,
+      "attempts": 1
+    },
+    {
+      "question_id": "hd-partial-003",
+      "origin": "extended",
+      "type": "complex",
+      "answerable": true,
+      "status": "answered",
+      "answer_score": 1.0,
+      "evidence_score": 1.0,
+      "evidence_applicable": true,
+      "has_gold": true,
+      "hit_rank": 1,
+      "cited_pages": [
+        "inkjet_ko:p181"
+      ],
+      "cross_doc_citation": false,
+      "unjust_refusal": false,
+      "answered_without_citation": false,
+      "latency_ms_total": 3349.5,
+      "attempts": 1
+    },
+    {
+      "question_id": "hd-partial-004",
+      "origin": "extended",
+      "type": "complex",
+      "answerable": true,
+      "status": "answered",
+      "answer_score": 0.5,
+      "evidence_score": 1.0,
+      "evidence_applicable": true,
+      "has_gold": true,
+      "hit_rank": 1,
+      "cited_pages": [
+        "laser_ko:p204",
+        "laser_ko:p203"
+      ],
+      "cross_doc_citation": false,
+      "unjust_refusal": false,
+      "answered_without_citation": false,
+      "latency_ms_total": 3770.3,
+      "attempts": 1
+    }
+  ]
+}

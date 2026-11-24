@@ -58,6 +58,13 @@ class DetectModels(unittest.TestCase):
         self.assertEqual(detect_models("HL-1210W 무게")["unknown"], ["HL-1210W"])
         self.assertEqual(detect_models("DCP 250매 용지함")["unknown"], [])  # 시리즈 문자·접미사 없는 숫자는 모델명 아님
 
+    def test_spec_units_are_not_model_names(self):
+        for text in ["MFC 1200 dpi 해상도는?", "HL 600 DPI 인쇄가 되나요?"]:
+            found = detect_models(text)
+            self.assertEqual(found["targets"], [], text)
+            self.assertEqual(found["out_of_scope"], [], text)
+            self.assertEqual(found["unknown"], [], text)
+
     def test_no_false_positive_on_ink_codes_or_numbers(self):
         self.assertEqual(self.t("BTD100BK 잉크와 TN2560 토너, 2805매 출력"), [])
         self.assertEqual(self.t("모델명 없이 묻는 질문"), [])

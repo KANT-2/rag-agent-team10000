@@ -31,16 +31,55 @@ CONFIG = yaml.safe_load((ROOT / "configs" / "official.yaml").read_text(encoding=
 # 실험용: 파일을 고치지 않고 검색 설정을 바꾼다. 예) BRAG_OFFICIAL_RETRIEVAL='{"context_mode": "chunk"}'
 # 바뀐 값은 CONFIG 에 들어가므로 run_eval.py 가 남기는 설정 해시(run_meta.json)에도 반영된다.
 RETRIEVAL_OVERRIDE = json.loads(os.environ.get("BRAG_OFFICIAL_RETRIEVAL") or "{}")
+if not isinstance(RETRIEVAL_OVERRIDE, dict):
+    raise ValueError("BRAG_OFFICIAL_RETRIEVAL 은 JSON 객체여야 합니다.")
 if set(RETRIEVAL_OVERRIDE) - set(CONFIG["retrieval"]):  # 오타 난 키가 조용히 무시되지 않게
     raise ValueError(f"BRAG_OFFICIAL_RETRIEVAL 에 없는 retrieval 키: {sorted(set(RETRIEVAL_OVERRIDE) - set(CONFIG['retrieval']))}")
 CONFIG["retrieval"].update(RETRIEVAL_OVERRIDE)
-# 실험용: 생성 모델에 넘길 근거 수(context_k)만 바꿔 비교한다. 값은 run_meta 의 설정과 해시에 그대로 남는다.
-# (2026-11-23 코드·보안 점검: 검색 상위 5개 중 4개만 전달해 5위 정답 근거가 빠지는 문제의 4개/5개 비교)
-if os.environ.get("BRAG_OFFICIAL_CONTEXT_K"):
-    _k = int(os.environ["BRAG_OFFICIAL_CONTEXT_K"])
-    if not 1 <= _k <= CONFIG["retrieval"]["final_k"]:
-        raise ValueError(f"BRAG_OFFICIAL_CONTEXT_K 는 1~final_k({CONFIG['retrieval']['final_k']}) 이어야 합니다: {_k}")
-    CONFIG["retrieval"]["context_k"] = _k
+
+
+def _validate_retrieval_config(cfg: dict) -> None:
+    """실험 설정의 타입 혼동과 무효 범위를 운영 시작 전에 차단한다."""
+    for key in {
+        "per_retriever_k", "rrf_k", "final_k", "context_k", "context_page_chars",
+        "context_hits_per_page", "context_hit_depth",
+    }:
+        value = cfg[key]
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise ValueError(f"retrieval.{key} 는 1 이상의 정수여야 합니다: {value!r}")
+    for key in {"max_chunks_per_page", "related_procedure_k"}:
+        value = cfg[key]
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise ValueError(f"retrieval.{key} 는 0 이상의 정수여야 합니다: {value!r}")
+    if cfg["context_k"] > cfg["final_k"]:
+        raise ValueError(
+            f"retrieval.context_k 는 final_k({cfg['final_k']}) 이하여야 합니다: {cfg['context_k']}"
+        )
+    if cfg["context_mode"] not in {"page", "chunk"}:
+        raise ValueError(f"retrieval.context_mode 는 page 또는 chunk 여야 합니다: {cfg['context_mode']!r}")
+    for key in {
+        "context_carry_scope_notes", "structured_spec_context", "context_keep_hit_groups",
+        "route_by_document", "strip_models", "spec_rows_only", "bm25_query_normalize",
+    }:
+        if not isinstance(cfg[key], bool):
+            raise ValueError(f"retrieval.{key} 는 boolean 이어야 합니다: {cfg[key]!r}")
+    for key in {
+        "bm25_k1", "spec_label_weight", "spec_label_default_weight", "spec_label_procedure_weight",
+        "procedure_step_boost", "compound_part_weight",
+    }:
+        value = cfg[key]
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
+            raise ValueError(f"retrieval.{key} 는 0 이상의 숫자여야 합니다: {value!r}")
+    value = cfg["bm25_b"]
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 1:
+        raise ValueError(f"retrieval.bm25_b 는 0~1 숫자여야 합니다: {value!r}")
+    for key in {"spec_section_markers", "spec_procedure_patterns", "spec_intent_terms"}:
+        value = cfg[key]
+        if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+            raise ValueError(f"retrieval.{key} 는 문자열 배열이어야 합니다: {value!r}")
+
+
+_validate_retrieval_config(CONFIG["retrieval"])
 CHUNKS_PATH = ROOT / "data" / "processed" / "chunks.jsonl"
 OFFICIAL_DOCUMENT_IDS = {
     "inkjet_ko": "MAN-INKJET-CVT830",
@@ -245,6 +284,19 @@ def _citation(chunk: dict) -> dict:
         "section": " > ".join(chunk.get("section_path") or []) or None,
         "url": chunk.get("source_url") or None,
     }
+
+
+def _citations_for_context(context: dict, by_id: dict[str, dict]) -> list[dict]:
+    """쪽 묶음에 포함되어 모델이 읽은 각 원본 청크를 실제 쪽으로 인용한다."""
+    chunk_ids = context.get("citation_chunk_ids") or [context["chunk_id"]]
+    citations = []
+    for chunk_id in dict.fromkeys(chunk_ids):
+        source = by_id.get(chunk_id)
+        if source is None and chunk_id == context["chunk_id"]:
+            source = context
+        if source is not None:
+            citations.append(_citation(source))
+    return citations
 
 
 def _menu_labels(text: str) -> set[str]:
@@ -605,7 +657,8 @@ def retrieve(question: str, found: dict, trace: Trace, *, manual_chunk: dict | N
 
 def _contexts(final: list[dict], by_id: dict) -> list[dict]:
     """생성 모델에 줄 근거. context_mode=page 이면 final 의 쪽마다 근거 1개(같은 쪽 행·안내문·각주를
-    context_page_chars 글자까지), chunk 이면 예전처럼 청크 그대로. 인용은 어느 쪽이든 앵커 청크의 쪽이다."""
+    context_page_chars 글자까지), chunk 이면 예전처럼 청크 그대로. page 묶음의 공식 evidence는
+    묶음에 포함된 원본 청크의 위치를 보존한다."""
     cfg = CONFIG["retrieval"]
     selected = final[:cfg["context_k"]]
     if cfg.get("context_mode", "chunk") == "page":
@@ -691,6 +744,7 @@ def answer(question: dict, trace: Trace) -> dict:
     if trace.retrieval is not None:
         trace.retrieval["final_context_ids"] = [c["chunk_id"] for c in contexts]
         trace.retrieval["context_chunk_ids"] = [c.get("context_chunk_ids", [c["chunk_id"]]) for c in contexts]
+        trace.retrieval["citation_chunk_ids"] = [c.get("citation_chunk_ids", [c["chunk_id"]]) for c in contexts]
         trace.retrieval["answer_route"] = "manual_fact" if fact else "rag"
     generated = _generator().generate(text, contexts, found["targets"], trace)
     if fact:
@@ -726,7 +780,21 @@ def answer(question: dict, trace: Trace) -> dict:
             contexts, generated["used_evidence"], generated["answer"],
             (trace.retrieval or {}).get("alternative_scope_pair") or {},
         )
-        citations = [_citation(contexts[index - 1]) for index in used]
+        anchors, supplementary = [], []
+        for index in used:
+            context = contexts[index - 1]
+            for citation in _citations_for_context(context, by_id):
+                if citation["chunk_id"] == context["chunk_id"]:
+                    anchors.append(citation)
+                else:
+                    supplementary.append(citation)
+
+        # 공식 API의 최대 5페이지 제한에서 주요 근거를 먼저 보호한다.
+        # 보조 근거도 원본 청크 추적을 위해 내부 인용에 보존한다.
+        citations = list({
+            citation["chunk_id"]: citation
+            for citation in [*anchors, *supplementary]
+        }.values())
     return {
         "status": generated["status"],
         "answer": generated["answer"],

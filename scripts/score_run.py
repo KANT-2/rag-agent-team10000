@@ -15,6 +15,8 @@ UTF-8 CSV로 저장한 뒤 이 명령을 다시 실행한다. auto_answer_score 
 from __future__ import annotations
 
 import argparse
+import csv
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -26,6 +28,35 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from brag import metrics as M  # noqa: E402
 from brag.runner import load_questions  # noqa: E402
+
+
+
+
+def validate_ids(rows, label, expected=None, require_all=False):
+    ids = [row["question_id"] for row in rows]
+
+    if len(ids) != len(set(ids)):
+        raise ValueError(f"{label}: duplicate question IDs")
+
+    if expected is not None:
+        unexpected = set(ids) - set(expected)
+        if unexpected:
+            raise ValueError(f"{label}: unexpected IDs {sorted(unexpected)}")
+
+        missing = set(expected) - set(ids)
+        if require_all and missing:
+            raise ValueError(f"{label}: missing IDs {sorted(missing)}")
+
+
+def validate_question_hash(path, meta):
+    expected = meta.get("questions_sha256")
+    if not expected:
+        raise ValueError("Missing original questions SHA256")
+
+    actual = hashlib.sha256(path.read_bytes()).hexdigest()
+    if actual != expected:
+        raise ValueError("Question file SHA256 mismatch")
+
 
 
 def main() -> int:
@@ -41,9 +72,25 @@ def main() -> int:
     run_dir = args.run_dir if args.run_dir.is_absolute() else ROOT / args.run_dir
     meta = json.loads((run_dir / "run_meta.json").read_text(encoding="utf-8"))
     qpath = args.questions or ROOT / meta["questions_path"]
-    questions, _ = load_questions(qpath, include_unverified=True)
-    answers = M.read_jsonl(run_dir / "answers.jsonl")
-    retrievals = M.read_jsonl(run_dir / "retrieval.jsonl")
+    try:
+        validate_question_hash(qpath, meta)
+
+        questions, _ = load_questions(qpath, include_unverified=True)
+        answers = M.read_jsonl(run_dir / "answers.jsonl")
+        retrievals = M.read_jsonl(run_dir / "retrieval.jsonl")
+
+        expected = meta["question_ids"]
+        validate_ids(
+            [{"question_id": qid} for qid in expected],
+            "run metadata",
+        )
+        validate_ids(questions, "question file")
+        validate_ids(answers, "answer log", expected)
+        validate_ids(retrievals, "retrieval log", expected)
+
+    except (ValueError, OSError, KeyError) as exc:
+        print(f"Integrity validation failed: {exc}")
+        return 1
     # 채점 대상 = 실행기가 실행하려던 질문(run_meta.question_ids). 실행 중 멈춰 기록이 없는 질문은 'missing'으로 0점.
     by_id = {q["question_id"]: q for q in questions}
     missing_q = [i for i in meta["question_ids"] if i not in by_id]
@@ -57,6 +104,18 @@ def main() -> int:
     if args.regrade_sheet or not sheet.exists():
         M.write_grading_sheet(sheet, questions, {a["question_id"]: a for a in answers}, m2d)
         print(f"채점표 생성: {sheet.relative_to(ROOT)}")
+    try:
+        with sheet.open(encoding="utf-8-sig", newline="") as f:
+            validate_ids(
+                list(csv.DictReader(f)),
+                "grading sheet",
+                expected,
+                require_all=True,
+            )
+    except (ValueError, OSError, KeyError) as exc:
+        print(f"Integrity validation failed: {exc}")
+        return 1
+
     grades = M.load_grades(sheet)
 
     eval_cfg = meta.get("eval_config", {})

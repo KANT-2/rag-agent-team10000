@@ -9,8 +9,8 @@
   검색에 걸린 청크(최대 max_hits_per_page 개)를 중심으로 page_chars 글자까지 넓힌다. 표 행이
   걸리면 같은 표의 안내문·각주(짧은 text 청크)를 먼저 넣는다. 적용 모델이 다른 행에는
   "[적용 모델: …]" 표시를 붙여 모델 구분 근거가 사라지지 않게 한다.
-  반환 값은 앵커 청크를 복사해 text·applicable_models·models_source 만 바꾼 dict 이므로
-  generate.build_prompt() 와 official_pipeline._citation() 을 그대로 쓸 수 있다(인용 = 앵커 쪽).
+  반환 값은 앵커 청크를 복사하되 생성 본문에 실제로 포함된 원본 청크 ID를
+  citation_chunk_ids 에 보존한다. 공식 evidence 는 이 목록을 펼쳐 원본 쪽을 추적한다.
 
 청크 파일(chunks.jsonl)은 바꾸지 않는다. 질의 시점에 같은 쪽 청크를 다시 모으는 방식이다.
 설정: configs/official.yaml 의 max_chunks_per_page, context_mode, context_page_chars,
@@ -142,12 +142,33 @@ def _tag(models: tuple[str, ...]) -> str:
     return f"[적용 모델: {', '.join(models) if models else NO_TARGET}]"
 
 
+def _settings_section_scope(c: dict) -> bool:
+    if c.get("models_source") != "section_related_models":
+        return False
+    section = " ".join(c.get("section_path") or [])
+    heading = _heading(c)
+    return any(term in section or term in heading for term in ("설정 및 기능 표", "설정 테이블", "설정표"))
+
+
+def _scope_tag(c: dict) -> str:
+    source = c.get("models_source")
+    explicit = {
+        "section_related_models", "table_cell_models", "model_group", "subsection_scope",
+        "adf_usage_section",
+    }
+    label = "원문 명시" if source in explicit else "문서 기본값" if source == "document_default" else "미확인"
+    return f"[범위 근거: {label} ({source or 'unknown'})]"
+
+
 def _cost(c: dict) -> int:
     return len(_body(c)) + 1
 
 
 def select_members(hit_ids: list[str], page_chunks: list[dict], page_chars: int, notes_chars: int = 300) -> list[dict]:
-    """hit 청크는 항상 넣고, 표 행 hit 의 안내문·각주, 그다음 가까운 청크 순으로 page_chars 까지 넣는다."""
+    """hit는 항상 넣고 표 안내·각주와 가까운 청크를 page_chars 소프트 목표까지 넣는다.
+
+    검색 hit 자체, 렌더링 태그와 다른 쪽에서 가져온 범위 안내는 목표를 초과할 수 있다.
+    """
     by_id = {c["chunk_id"]: c for c in page_chunks}
     order = {c["chunk_id"]: i for i, c in enumerate(page_chunks)}
     hits = [h for h in dict.fromkeys(hit_ids) if h in by_id]
@@ -196,23 +217,27 @@ def render_members(members: list[dict]) -> tuple[str, tuple[str, ...], str | Non
         source.setdefault(_models(c), c.get("models_source"))
     header = weight.most_common(1)[0][0] if weight else ()
     lines, last_heading, seen_notes = [], None, set()
-    prior_table_scope = header
     for c in members:
         h = _heading(c)
         if h != last_heading:
             lines.append(h)
             last_heading = h
-            prior_table_scope = header
         body = _body(c) if "\n" in (c.get("text") or "") else ""
         if not body:
             continue
-        scope = _models(c)
-        if c.get("chunk_type") == "table_row":
-            if scope != header or scope != prior_table_scope:
-                body = f"{_tag(scope)} {body}"
-            prior_table_scope = scope
-        elif scope != header:
-            lines.append(_tag(scope))
+        if _settings_section_scope(c):
+            models = ", ".join(_models(c)) or NO_TARGET
+            lines.append(f"[설정표 대상 모델: {models}; 개별 기능 지원 목록 아님]")
+        else:
+            lines.append(_scope_tag(c))
+            if c.get("models_source") in {
+                "section_related_models", "table_cell_models", "model_group", "subsection_scope",
+                "adf_usage_section",
+            }:
+                if c.get("chunk_type") == "table_row":
+                    body = f"{_tag(_models(c))} {body}"
+                else:
+                    lines.append(_tag(_models(c)))
         out = []
         for line in body.split("\n"):
             if line.startswith("주") and ")" in line[:4]:
@@ -266,5 +291,10 @@ def build_page_contexts(final: list[dict], by_id: dict, index: PageIndex, page_c
             "anchor_applicable_models": anchor.get("applicable_models", []),
             "anchor_models_source": anchor.get("models_source"),
             "context_chunk_ids": [c["chunk_id"] for c in members] + [c["chunk_id"] for c in carried],
+            "citation_chunk_ids": list(dict.fromkeys(
+                [anchor["chunk_id"]]
+                + [c["chunk_id"] for c in members if c["chunk_id"] != anchor["chunk_id"]]
+                + [c["chunk_id"] for c in carried]
+            )),
         })
     return contexts
