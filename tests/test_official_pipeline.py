@@ -5,7 +5,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from brag.official_pipeline import (_asks_for_current_router_password, _complete_alternative_citation,
-                                    _direct_specification, _exact_value_chunk, _is_spec_question,
+                                    _direct_specification, _exact_value_chunk, _is_spec_question, _named_menu_procedure,
                                     _same_page_procedure, _scope_subject, _spec_label_text)
 
 
@@ -44,6 +44,22 @@ class OfficialSpecRetrieval(unittest.TestCase):
         ]
         self.assertEqual(_exact_value_chunk(chunks, {"0.0.0.0"}, ["기종 A"]), "c")
         self.assertIsNone(_exact_value_chunk(chunks, {"0.0.0"}, ["기종 A"]))
+
+    def test_named_menu_procedure_requires_a_matching_model_and_unique_page(self):
+        from unittest.mock import patch
+
+        title = ("원고", "스캔", "유형", "변경")
+        procedure = {"document_id": "laser_ko", "page_pdf": 10, "applicable_models": ["기종 A"],
+                     "text": "1. [설정] > [스캔] > [원고 유형]\n2. 유형을 선택합니다."}
+        question = "원고 스캔 종류를 변경하려면 어느 메뉴 순서로 들어가나요?"
+        with patch("brag.official_pipeline._procedure_index", return_value=[(title, procedure)]):
+            self.assertEqual(_named_menu_procedure(question, "기종 A"), procedure)
+            self.assertIsNone(_named_menu_procedure(question, "기종 B"))
+            self.assertIsNone(_named_menu_procedure("스캔 설정 메뉴 순서는 무엇인가요?", "기종 A"))
+            self.assertIsNone(_named_menu_procedure(f"{question} 그리고 메모리 용량은 얼마인가요?", "기종 A"))
+        other = {**procedure, "page_pdf": 11}
+        with patch("brag.official_pipeline._procedure_index", return_value=[(title, procedure), (title, other)]):
+            self.assertIsNone(_named_menu_procedure(question, "기종 A"))
 
     def test_alternative_citation_requires_a_supported_explicit_denial(self):
         subject = _scope_subject("다용도 용지함에 용지 적재", "다용도 용지함이 있나요")

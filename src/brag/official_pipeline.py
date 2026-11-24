@@ -48,6 +48,9 @@ OFFICIAL_DOCUMENT_IDS = {
 }
 MENU_LABEL = re.compile(r"\[([^\[\]\r\n]+)\]")
 NUMBERED_STEP = re.compile(r"^[ \t]*\d{1,2}\.[ \t]+(.+)$", re.MULTILINE)
+MENU_PATH_REQUEST = re.compile(r"메뉴\s*(?:경로|순서)")
+MENU_PATH_STEP = re.compile(r"\[[^\]\r\n]+\](?:\s*>\s*\[[^\]\r\n]+\]){2,}")
+MENU_TITLE_COMMON = {"메뉴", "방법", "설정", "순서", "단계", "사용", "제품", "기능", "프린터"}
 EXACT_MANUAL_VALUE = re.compile(r"(?<![\w.])(?:\d+(?:\.\d+){2,}|[A-Z]{2,5}-[A-Z]?\d{2,6})(?![A-Za-z0-9.])")
 ROUTER_PASSWORD = re.compile(r"(?:공유기|라우터).*?(?:비밀번호|비번|암호|네트워크\s*키)", re.IGNORECASE)
 PASSWORD_GUIDANCE = re.compile(r"기본|초기|어디|찾는|변경|재설정|설정\s*(?:법|방법)|바꾸|어떻게\s*확인")
@@ -273,6 +276,24 @@ def _procedure_index() -> list[tuple[tuple[str, ...], dict]]:
     return entries
 
 
+def _named_menu_procedure(question: str, model: str) -> dict | None:
+    """유일한 모델별 절차에 제목의 핵심 단어와 번호 매긴 메뉴 경로가 함께 있어야 연결한다."""
+    if not MENU_PATH_REQUEST.search(question) or _compound_parts(question):
+        return None
+    words = _action_words(re.sub(r"(?:하려면|하는지|하려고)", " ", question))
+    terms = {"종류" if word == "유형" else word for word in words} - MENU_TITLE_COMMON
+    matches = {}
+    for title, procedure in _procedure_index():
+        if model not in procedure.get("applicable_models", ()):
+            continue
+        if not any(MENU_PATH_STEP.search(step) for step in NUMBERED_STEP.findall(procedure["text"])):
+            continue
+        signature = {"종류" if word == "유형" else word for word in title}
+        if len(terms & signature) >= 3:
+            matches[page_of(procedure)] = procedure
+    return next(iter(matches.values())) if len(matches) == 1 else None
+
+
 def _linked_procedures(fused: list[dict], by_id: dict, question: str,
                        targets: list[str], limit: int) -> list[dict]:
     if limit <= 0 or len(targets) != 1 or not _is_procedure_question(question):
@@ -479,7 +500,13 @@ def retrieve(question: str, found: dict, trace: Trace, *, manual_chunk: dict | N
         for page, candidates in hits.items():
             first_for_each_part = [pages[page][0] for pages in part_page_hits if page in pages]
             hits[page] = list(dict.fromkeys(first_for_each_part + candidates))
-    procedures = _linked_procedures(fused, by_id, question, found["targets"], cfg.get("related_procedure_k", 0))
+    procedure_limit = cfg.get("related_procedure_k", 0)
+    procedures = _linked_procedures(fused, by_id, question, found["targets"], procedure_limit)
+    if len(found["targets"]) == 1 and procedure_limit > 0:
+        named_procedure = _named_menu_procedure(rewritten or question, found["targets"][0])
+        if named_procedure and page_of(named_procedure) not in {page_of(procedure) for procedure in procedures}:
+            procedures.insert(0, named_procedure)
+            procedures = procedures[:procedure_limit]
     alternate_pair = _alternate_procedure(fused, by_id, parts, found["targets"])
     scope_pair = {}
     if alternate_pair:
