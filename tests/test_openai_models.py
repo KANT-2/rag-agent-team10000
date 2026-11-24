@@ -117,6 +117,14 @@ class OpenAIModels(unittest.TestCase):
         self.assertIn("[근거 1] 검색된 원문 행·소절의 모델 목록에 없음: 기종 B", prompt)
         self.assertNotIn("[근거 2] 검색된 원문 행·소절의 모델 목록에 없음", prompt)
 
+    def test_confirmed_subquestion_keeps_its_evidence_and_the_remaining_question(self):
+        contexts = [{"text": "유선 LAN 범위", "confirmed_fact": "이 모델은 유선 LAN을 지원하지 않습니다."},
+                    {"text": "Wi-Fi > WPS"}]
+        prompt = build_official_prompt("랜선 연결이 되나요? WPS 메뉴도 알려주세요.", contexts, ["기종 A"])
+        self.assertIn("[근거 1] 이 모델은 유선 LAN을 지원하지 않습니다.", prompt)
+        self.assertIn("WPS 메뉴도 알려주세요", prompt)
+        self.assertIn("Wi-Fi > WPS", prompt)
+
     def test_explicit_feature_section_and_shared_menu_have_different_scope(self):
         feature = {"text": "직접 스캔 절차", "section_title": "문서 직접 스캔",
                    "models_source": "section_related_models", "applicable_models": ["기종 A"]}

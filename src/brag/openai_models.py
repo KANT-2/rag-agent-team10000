@@ -37,7 +37,10 @@ MANUAL_FACT_SYSTEM_PROMPT = (
 
 def build_official_prompt(question: str, contexts: list[dict], detected_models: list[str]) -> str:
     scope = []
+    confirmed = []
     for number, context in enumerate(contexts, 1):
+        if context.get("confirmed_fact"):
+            confirmed.append(f"[근거 {number}] {context['confirmed_fact']}")
         models = explicit_feature_scope(context)
         if models is None:
             continue
@@ -49,6 +52,9 @@ def build_official_prompt(question: str, contexts: list[dict], detected_models: 
     prompt = build_prompt(question, contexts, detected_models, prompt_version="p3")
     if scope:
         prompt += "\n\n모델별 정보 (질문한 기능과 같은 행·소절에만 적용)\n" + "\n".join(scope)
+    if confirmed:
+        prompt += ("\n\n표에서 확인한 질문 항목과 근거를 포함하고 나머지 요청에도 답하세요.\n"
+                   + "\n".join(confirmed))
     return prompt
 
 

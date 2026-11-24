@@ -605,14 +605,20 @@ def answer(question: dict, trace: Trace) -> dict:
             "meta": {"generator_model": generated["served_model"]},
         }
 
-    fact = None
+    fact = partial_fact = None
     if (CONFIG["retrieval"].get("structured_spec_context") and len(found["targets"]) == 1
             and not (found["unknown"] or found["out_of_scope"])):
         try:
-            fact = find_manual_fact(text, found["targets"][0], _chunks()[0])
+            chunks = _chunks()[0]
+            model = found["targets"][0]
+            fact = find_manual_fact(text, model, chunks)
+            parts = _compound_parts(strip_models(text))
+            if fact is None and parts:
+                partial_fact = find_manual_fact(parts[0], model, chunks)
         except FileNotFoundError as exc:
             raise RetrievalError(str(exc)) from exc
-    final = retrieve(text, found, trace, manual_chunk=fact.chunk) if fact else retrieve(text, found, trace)
+    lookup = fact or partial_fact
+    final = retrieve(text, found, trace, manual_chunk=lookup.chunk) if lookup else retrieve(text, found, trace)
     if not final:
         generated = _generator().generate(text, [], found["targets"], trace)
         return {
@@ -624,6 +630,12 @@ def answer(question: dict, trace: Trace) -> dict:
 
     _, by_id = _chunks()
     contexts = [{**fact.chunk, "prepared_answer": fact.answer}] if fact else _contexts(final, by_id)
+    if partial_fact:
+        source_id = partial_fact.chunk["chunk_id"]
+        contexts = [
+            {**context, "confirmed_fact": partial_fact.answer} if context["chunk_id"] == source_id else context
+            for context in contexts
+        ]
     if trace.retrieval is not None:
         trace.retrieval["final_context_ids"] = [c["chunk_id"] for c in contexts]
         trace.retrieval["context_chunk_ids"] = [c.get("context_chunk_ids", [c["chunk_id"]]) for c in contexts]
