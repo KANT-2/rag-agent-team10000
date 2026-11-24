@@ -152,7 +152,7 @@ def _build_response(result: dict, trace: Trace) -> InvokeResponse:
     answer_text = (result.get("answer") or "").strip()
     abstained = result.get("status") == "no_evidence" or not answer_text
     evidence = {}
-    if not abstained:
+    if answer_text:
         for item in result.get("citations", []):
             citation = Evidence.model_validate(item)
             location = citation.pdf_page if citation.pdf_page is not None else citation.section

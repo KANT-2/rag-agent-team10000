@@ -1397,6 +1397,30 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
 - (양성용·장충만) DEV 10 + extended 50 전체로 k=4/5를 비교해 `context_k`를 정한다.
 - (장충만) 채점표 사람 확인
 
+### 2026-11-24 — Claude (요청: 장충만) — PR #19 리뷰(양성용, 변경 요청) 반영
+
+**작업 내용**
+- `src/brag/generate.py::parse_output`
+  - 근거 번호는 항목마다 먼저 검사한다(유효 = bool 이 아닌 int, 1..근거 수). 유효한 정수만 중복 제거한다. 그래서 `[1, {}]`, `[1, []]`도 TypeError가 나지 않는다.
+  - `[1, True]`, `[1, 1.0]`, 리스트가 아닌 값(예: `"1"`)은 `invalid_evidence_dropped`로 기록한다. 정책: `used_evidence`가 없거나 null이면 빈 목록이고 기록하지 않는다. 유효한 번호의 중복은 정리만 하고 기록하지 않는다.
+  - 빈 답을 기본 거부 문구로 바꿀 때 기존 인용을 지운다(`used_evidence=[]`). 명시적 `no_evidence`의 부정 근거 인용은 그대로 둔다.
+  - 부분 거부 구분: 인용 없는 `answered`는 **모든 문장·절**이 '확인할 수 없다' 류일 때만 `no_evidence`로 바꾼다(`is_full_refusal`). "양면 인쇄는 지원하지만 속도는 확인할 수 없습니다" 같은 부분 답변은 `answered` + `uncited_answer`로 둔다. 절은 '…지만/…으나/…는데'와 쉼표로 나눈다. 애매하면 바꾸지 않는 쪽이다.
+- `app/team_agent_api.py`: 빈 답 방어 경로도 같은 정책이다. 기본 거부 문구 + `abstained=true` + `evidence=[]`.
+- 테스트 7개 추가·1개 보강: 중첩 객체/배열, bool/float 혼합, 비리스트·누락·null, 빈 답+인용(생성·API), 부분 거부+인용 없음, 여러 문장 전체 거부
+
+**검증 (실측)**
+- 전체 테스트 **128개 통과**(Python 3.12.10, 기준 main `53a04c8`)
+- API 호출 실험: 미실행(이번 변경은 예외 입력 처리라 단위 테스트로 확인)
+
+**미해결 문제**
+- `BRAG_OFFICIAL_CONTEXT_K`(이 PR)와 `BRAG_OFFICIAL_RETRIEVAL`(PR #20)이 겹친다. 양성용 제안대로 #19 병합 후 #20을 맞출 때 `BRAG_OFFICIAL_RETRIEVAL` 하나로 일원화하고, `answer_issues`·실제 `context_k` meta는 유지한다.
+- "목록에 없어, 확인할 수 없습니다"처럼 쉼표가 있는 거부는 이제 `uncited_answer`(answered)로 남는다. 보수적인 선택이다.
+
+**다음 할 일**
+- (양성용) PR #19 재리뷰 → 병합
+- (안중섭·장충만) PR #20을 최신 main에 맞춰 충돌 정리
+- (장충만) `1123_official_extended_c04_chungman` 50문항 채점 초안과 실패 유형 공유
+
 ### 2026-11-23 (밤) — Claude (안중섭 요청) · 공식 경로 검색·근거 개선 (브랜치 `perf/1123-official-retrieval-context`)
 
 **작업 내용과 변경 파일** (자세한 표: [오프라인 실측 보고서](reports/1123_official_retrieval_context_offline.md))

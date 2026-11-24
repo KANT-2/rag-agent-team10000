@@ -119,12 +119,31 @@ def build_prompt(question: str, contexts: list[dict], detected_models: list[str]
 DEFAULT_NO_EVIDENCE_ANSWER = "제공된 설명서에서 해당 정보를 확인할 수 없습니다."
 # 근거 인용 없이 'answered' 로 온 답변이 사실상 거부 문장인지 판단하는 표현 (2026-11-23 코드·보안 점검 반영)
 REFUSAL_RE = re.compile(
-    r"(?:(?:제공된 )?(?:설명서|매뉴얼|문서|근거)(?:에서(?:는)?|에는|만으로(?:는)?)\s*)?"
+    r"(?:(?:제공된 )?(?:설명서|매뉴얼|문서|근거)(?:에서(?:는)?|에(?:는)?|만으로(?:는)?)\s*)?"
     r"(?:(?:해당|관련|요청하신|질문하신)\s+)?"
     r"(?:(?:정보|내용|사양|항목|근거|답변)(?:를|을|는|은)\s+)?"
     r"(?:(?:확인할|찾을|알)\s*수\s*없(?:습니다|어요|다)|"
-    r"(?:찾지|확인하지)\s*못했습니다|(?:정보|근거)가\s*없(?:습니다|어요|다))[.!?]?"
+    r"(?:찾지|확인하지)\s*못했습니다|(?:정보|근거)가\s*없(?:습니다|어요|다)|"
+    r"(?:나와|포함되어|기재되어)\s*있지\s*않(?:습니다|아요|다))[.!?。]?"
 )
+
+
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?。])\s+|\n+")
+
+
+# 한 문장 안의 대조·나열 연결(…지만, …으나, …는데, 쉼표)로 절을 나눈다. 부분 답변을 찾기 위한 것.
+_CLAUSE_SPLIT_RE = re.compile(r"(?:지만|으나|는데)[,\s]+|[,;]\s*")
+
+
+def is_full_refusal(answer: str) -> bool:
+    """답의 모든 문장·절이 '확인할 수 없다' 류인가.
+
+    '자동 양면 인쇄는 지원하지만 최대 속도는 확인할 수 없습니다'처럼 일부만 거부인 부분 답변은 False.
+    애매하면 False 로 두어 status 를 바꾸지 않고 uncited_answer 로만 표시되게 한다.
+    """
+    clauses = [c.strip() for x in _SENTENCE_SPLIT_RE.split(answer or "")
+               for c in _CLAUSE_SPLIT_RE.split(x) if c.strip()]
+    return bool(clauses) and all(REFUSAL_RE.fullmatch(" ".join(clause.split())) for clause in clauses)
 
 
 def parse_output(text: str, n_contexts: int) -> dict:
@@ -132,9 +151,13 @@ def parse_output(text: str, n_contexts: int) -> dict:
 
     상태와 인용이 서로 맞도록 정리하고, 바꾼 이유를 issues 에 남긴다 (reports/1123_code_security_review.md 반영).
     - empty_answer: 답변 문장이 비어 있음 → 근거 부족(no_evidence)과 기본 안내 문구로 바꾼다.
-    - invalid_evidence_dropped: 범위 밖·정수가 아닌 근거 번호를 버렸다.
-    - refusal_marked_answered: 'answered' 인데 유효한 인용이 하나도 없고 답이 '확인할 수 없다' 류 문장 → no_evidence.
+      이때 새로 만든 거부 문구에는 기존 인용을 붙이지 않는다(used_evidence=[]).
+    - invalid_evidence_dropped: 항목 하나라도 유효하지 않으면 기록한다. 유효 = bool 이 아닌 int 이고 1..n_contexts.
+      (1.0·True·"1"·중첩 객체·범위 밖 번호는 버린다. 유효한 번호의 중복은 정리만 하고 기록하지 않는다)
+      used_evidence 가 없거나 null 이면 빈 목록으로 보고 기록하지 않는다. 리스트가 아닌 값이면 빈 목록 + 기록.
+    - refusal_marked_answered: 'answered' 인데 유효한 인용이 하나도 없고 답의 **모든 문장**이 '확인할 수 없다' 류 → no_evidence.
       (그대로 두면 API 에서 abstained=false + 근거 0개로 나가 부당한 '근거 없는 답'이 된다)
+      일부 문장만 거부인 부분 답변('양면 인쇄는 지원하지만 속도는 확인할 수 없습니다')은 거부로 바꾸지 않고 uncited_answer 로 둔다.
     - uncited_answer: 'answered' 인데 유효한 인용이 없다. 답 내용은 맞을 수 있어 오류로 바꾸지 않고 표시만 한다
       (생성 오류로 바꾸면 답변 점수가 확정 0점이 되기 때문). 근거 정확도에서는 0점이다.
     """
@@ -148,15 +171,16 @@ def parse_output(text: str, n_contexts: int) -> dict:
     raw = data.get("used_evidence")
     candidates = raw if isinstance(raw, list) else []
     valid = [i for i in candidates if type(i) is int and 1 <= i <= n_contexts]
-    used = list(dict.fromkeys(valid))
-    status, answer, issues = data["status"], data["answer"].strip(), []
+    issues: list[str] = []
     if len(valid) != len(candidates) or (raw is not None and not isinstance(raw, list)):
         issues.append("invalid_evidence_dropped")
+    used = list(dict.fromkeys(valid))  # 유효한 정수만 중복 제거 (해시 불가 객체로 TypeError 가 나지 않게)
+    status, answer = data["status"], data["answer"].strip()
     if not answer:
         issues.append("empty_answer")
-        status, answer = "no_evidence", DEFAULT_NO_EVIDENCE_ANSWER
+        status, answer, used = "no_evidence", DEFAULT_NO_EVIDENCE_ANSWER, []
     elif status == "answered" and not used:
-        if REFUSAL_RE.fullmatch(" ".join(answer.split())):
+        if is_full_refusal(answer):
             issues.append("refusal_marked_answered")
             status = "no_evidence"
         else:

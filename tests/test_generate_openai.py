@@ -210,6 +210,51 @@ class AnswerValidation(unittest.TestCase):
         result = self.parse({"status": "answered", "answer": "20매입니다.", "used_evidence": [[2], {"page": 2}, 1]})
         self.assertEqual((result["used_evidence"], result["issues"]), ([1], ["invalid_evidence_dropped"]))
 
+    # ---- PR #19 리뷰(양성용) 반영 회귀 테스트 ----
+    def test_nested_objects_in_evidence_do_not_crash(self):
+        for raw in ([1, {}], [1, []], [1, {"a": 1}, [2]]):
+            r = self.parse({"status": "answered", "answer": "20매입니다.", "used_evidence": raw})
+            self.assertEqual(r["used_evidence"], [1], raw)
+            self.assertIn("invalid_evidence_dropped", r["issues"], raw)
+
+    def test_bool_and_float_mixed_with_int_are_reported(self):
+        for raw in ([1, True], [1, 1.0], [2, False, 2.0]):
+            r = self.parse({"status": "answered", "answer": "20매입니다.", "used_evidence": raw})
+            self.assertEqual(r["used_evidence"], [raw[0]], raw)
+            self.assertIn("invalid_evidence_dropped", r["issues"], raw)
+
+    def test_duplicate_valid_ints_are_not_reported(self):
+        r = self.parse({"status": "answered", "answer": "20매입니다.", "used_evidence": [1, 1]})
+        self.assertEqual((r["used_evidence"], r["issues"]), ([1], []))
+
+    def test_non_list_evidence_is_reported_missing_is_not(self):
+        r = self.parse({"status": "answered", "answer": "20매입니다.", "used_evidence": "1"})
+        self.assertEqual(r["used_evidence"], [])
+        self.assertIn("invalid_evidence_dropped", r["issues"])
+        for payload in ({"status": "answered", "answer": "20매입니다."},
+                        {"status": "answered", "answer": "20매입니다.", "used_evidence": None}):
+            r = self.parse(payload)
+            self.assertNotIn("invalid_evidence_dropped", r["issues"])
+            self.assertIn("uncited_answer", r["issues"])
+
+    def test_empty_answer_drops_citations(self):
+        for status in ("answered", "no_evidence"):
+            r = self.parse({"status": status, "answer": " ", "used_evidence": [1]})
+            self.assertEqual((r["status"], r["used_evidence"]), ("no_evidence", []))
+
+    def test_partial_refusal_without_citation_is_not_turned_into_refusal(self):
+        r = self.parse({"status": "answered", "answer": "자동 양면 인쇄는 지원하지만 최대 속도는 확인할 수 없습니다.", "used_evidence": []})
+        self.assertEqual(r["status"], "answered")
+        self.assertIn("uncited_answer", r["issues"])
+        r = self.parse({"status": "answered", "answer": "자동 양면 인쇄를 지원합니다. 최대 속도는 확인할 수 없습니다.", "used_evidence": []})
+        self.assertEqual(r["status"], "answered")
+        self.assertIn("uncited_answer", r["issues"])
+
+    def test_multi_sentence_full_refusal_without_citation_becomes_no_evidence(self):
+        r = self.parse({"status": "answered", "answer": "제공된 근거에 나와 있지 않습니다. 설명서에서 확인할 수 없습니다.", "used_evidence": []})
+        self.assertEqual(r["status"], "no_evidence")
+        self.assertIn("refusal_marked_answered", r["issues"])
+
     def test_no_evidence_keeps_negative_evidence_citation(self):
         r = self.parse({"status": "no_evidence", "answer": "확인할 수 없습니다.", "used_evidence": [1]})
         self.assertEqual((r["status"], r["used_evidence"], r["issues"]), ("no_evidence", [1], []))
