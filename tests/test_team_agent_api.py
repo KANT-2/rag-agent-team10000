@@ -88,7 +88,8 @@ class TeamAgentContract(unittest.TestCase):
         def empty_answered(question, trace):
             trace.retrieval = {"final_ranking": [{"chunk_id": "laser_ko:p0622:001", "rank": 1}]}
             trace.add_call("gpt-6-luna", 30, 5)
-            return {"status": "answered", "answer": "", "citations": []}
+            # 빈 답에 인용이 붙어 와도 기본 거부 문구에는 인용을 붙이지 않는다 (PR #19 리뷰 3번)
+            return {"status": "answered", "answer": "  ", "citations": [{"document_id": "MAN-LASER-CVL2508", "pdf_page": 622}]}
 
         with patch("app.team_agent_api.answer", side_effect=empty_answered):
             with TestClient(app) as client:
@@ -97,6 +98,7 @@ class TeamAgentContract(unittest.TestCase):
         body = response.json()
         self.assertTrue(body["abstained"])
         self.assertTrue(body["answer"])
+        self.assertEqual(body["evidence"], [])
 
 
 if __name__ == "__main__":
