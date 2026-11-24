@@ -1,4 +1,6 @@
-# 데이터 규약 (초안 v0.5)
+# 데이터 규약 (초안 v0.6)
+
+- v0.6 (2026-11-24): 생성 근거와 원본 청크 인용 규약을 명시했다.
 
 - v0.2 (2026-11-20, Claude): `관련 모델:` 줄이 없는 절을 전 모델 적용으로 단정하지 않는다. `unresolved`(미확인) 값을 추가했다(근거: 0절 실측, `docs/TEAM_TASK_GUIDE.md` 검증 기록).
 - v0.3 (2026-11-20, Claude): 조각 v0.1(`src/brag/ingest.py`) 구현에 맞춰 2절을 실제 출력 형식으로 고쳤다. `models_source` 값에 `model_group`, `table_cell_models`를 추가했다. 필드 `page_pdf_end`, `section_title`, `mentioned_models`, `excluded_reason`, `cells`를 추가했다.
@@ -114,12 +116,45 @@ PDF를 실제로 열어본 뒤 데이터 담당이 수정한다. 바꿀 때는 �
     "reranked": [{"chunk_id": "...", "rank": 1, "score": 4.1, "rank_before": 3}]
   },
   "final_ranking": [{"chunk_id": "...", "rank": 1, "score": 9.8, "rank_before": 1, "page_pdf": 47, "page_pdf_end": 48}],
-  "final_context_ids": ["..."],
+  "final_context_ids": ["inkjet_ko:p0101:001"],
+  "context_chunk_ids": [
+    ["inkjet_ko:p0101:001", "inkjet_ko:p0101:002", "inkjet_ko:p0100:001"]
+  ],
+  "citation_chunk_ids": [
+    ["inkjet_ko:p0101:001", "inkjet_ko:p0101:002", "inkjet_ko:p0100:001"]
+  ],
   "documents": ["inkjet_ko"],
   "detected_models": {"targets": ["DCP-T830DW"], "out_of_scope": [], "unknown": []},
   "latency_ms": {"vector": 0, "bm25": 0, "fusion": 0, "rerank": 0}
 }
 ```
+
+### 3.1 생성 근거와 원본 청크 인용 규약
+
+| 필드 | 자료형 | 의미 |
+| --- | --- | --- |
+| `final_context_ids` | `list[str]` | 생성 모델에 전달된 각 근거의 대표 청크(앵커) ID |
+| `context_chunk_ids` | `list[list[str]]` | 각 생성 근거를 구성하는 원본 청크 ID 목록 |
+| `citation_chunk_ids` | `list[list[str]]` | 각 생성 근거에서 인용 가능한 원본 청크 ID 목록. 앵커 우선, 중복 ID 제거 |
+
+- 세 필드는 생성 근거 순서에 대응한다.
+- 청크 단위 근거는 별도 구성 정보가 없으면 대표 청크 ID 하나를 사용한다.
+- 페이지 단위 근거는 같은 페이지의 표 행, 안내문, 각주와 앞 페이지에서 가져온 모델 적용 범위 안내를 포함할 수 있다.
+- `citation_chunk_ids`는 생성 모델이 최종 선택한 인용 목록 자체가 아니라 각 근거에서 인용 가능한 원본 청크 목록이다.
+- 공식 파이프라인은 `Trace.retrieval`에 기록하고 평가 실행기는 `runs/<run_id>/retrieval.jsonl`에 저장한다.
+- 검색 없이 거부하거나 근거 구성 전에 종료된 경우 해당 필드가 없을 수 있다.
+
+**예시 (가상 청크 ID)**
+
+PDF 101쪽의 표를 설명하기 위해 PDF 100쪽의 모델 적용 범위 안내를 함께 사용하는 경우:
+
+- 앵커: `inkjet_ko:p0101:001`
+- 동일 페이지 보조 근거: `inkjet_ko:p0101:002`
+- 앞 페이지 보조 근거: `inkjet_ko:p0100:001`
+
+생성 모델에는 하나의 묶음 근거로 전달하지만 인용은 원본 청크와 실제 PDF 페이지를 추적한다.
+
+공식 응답은 선택된 근거의 앵커를 우선 인용하고 남은 자리에 보조 페이지를 포함한다. 문서 ID와 PDF 페이지의 조합으로 중복을 제거하며 최대 5개 페이지를 반환한다. 제한을 초과한 보조 근거도 내부 청크 추적 정보에는 보존된다.
 
 ## 4. 답변 로그 (`runs/<run_id>/answers.jsonl`)
 

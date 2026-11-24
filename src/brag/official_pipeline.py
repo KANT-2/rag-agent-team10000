@@ -780,9 +780,21 @@ def answer(question: dict, trace: Trace) -> dict:
             contexts, generated["used_evidence"], generated["answer"],
             (trace.retrieval or {}).get("alternative_scope_pair") or {},
         )
+        anchors, supplementary = [], []
         for index in used:
-            citations.extend(_citations_for_context(contexts[index - 1], by_id))
-        citations = list({citation["chunk_id"]: citation for citation in citations}.values())
+            context = contexts[index - 1]
+            for citation in _citations_for_context(context, by_id):
+                if citation["chunk_id"] == context["chunk_id"]:
+                    anchors.append(citation)
+                else:
+                    supplementary.append(citation)
+
+        # 공식 API의 최대 5페이지 제한에서 주요 근거를 먼저 보호한다.
+        # 보조 근거도 원본 청크 추적을 위해 내부 인용에 보존한다.
+        citations = list({
+            citation["chunk_id"]: citation
+            for citation in [*anchors, *supplementary]
+        }.values())
     return {
         "status": generated["status"],
         "answer": generated["answer"],
