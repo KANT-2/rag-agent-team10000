@@ -105,6 +105,40 @@ class OfficialAnswerRouting(unittest.TestCase):
         _, retrieve, _ = self._run("잉크젯 복합기의 무게는 얼마인가요?")
         retrieve.assert_called_once()
 
+    def test_verified_fact_adds_its_source_before_the_hybrid_candidates(self):
+        from unittest.mock import Mock, patch
+
+        from brag import official_pipeline as op
+        from brag.tracing import Trace
+
+        alternate = {"chunk_id": "wireless", "document_id": "inkjet_ko", "page_pdf": 1,
+                     "chunk_type": "text", "text": "무선 설정"}
+        wired = {"chunk_id": "wired", "document_id": "inkjet_ko", "page_pdf": 5, "page_label": "5",
+                 "chunk_type": "table_row", "text": "인터페이스 사양\nLAN | 범주 5",
+                 "title": "설명서", "section_path": ["부록", "사양"], "subsection": "인터페이스 사양",
+                 "cells": {"col1": "LAN", "col2": "범주 5"}, "models_source": "table_cell_models",
+                 "applicable_models": ["DCP-T830DW"], "source_url": "https://example.invalid/manual"}
+        chunks = [alternate, wired]
+        by_id = {c["chunk_id"]: c for c in chunks}
+        bm25 = Mock()
+        bm25.search.return_value = [{"chunk_id": "wireless", "rank": 1}]
+        vector = Mock()
+        vector.search_many.side_effect = lambda queries, **kwargs: [[] for _ in queries]
+        generator = Mock()
+        generator.generate.return_value = {"status": "no_evidence", "answer": "확인할 수 없습니다.",
+                                           "used_evidence": [], "served_model": "gpt-6-luna"}
+        config = {**op.CONFIG["retrieval"], "structured_spec_context": True}
+        trace = Trace()
+        with patch.dict(op.CONFIG, retrieval=config), patch.object(op, "_chunks", return_value=(chunks, by_id)), \
+                patch.object(op, "_bm25", return_value=bm25), patch.object(op, "_vector", return_value=vector), \
+                patch.object(op, "_spec_label_weight", return_value=0), patch.object(op, "_generator", return_value=generator):
+            out = op.answer({"question": "DCP-T730DW를 랜선으로 공유기에 연결할 수 있나요?"}, trace)
+        self.assertEqual(trace.retrieval["answer_route"], "manual_fact")
+        self.assertEqual([r["chunk_id"] for r in trace.retrieval["final_ranking"]], ["wired", "wireless"])
+        self.assertEqual(out["status"], "answered")
+        self.assertIn("지원하지 않습니다", out["answer"])
+        self.assertEqual(out["citations"][0]["pdf_page"], 5)
+
 
 if __name__ == "__main__":
     unittest.main()

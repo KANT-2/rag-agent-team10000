@@ -413,7 +413,7 @@ def _direct_specification(question: str, model: str, contexts: list[dict]) -> tu
     return None
 
 
-def retrieve(question: str, found: dict, trace: Trace) -> list[dict]:
+def retrieve(question: str, found: dict, trace: Trace, *, manual_chunk: dict | None = None) -> list[dict]:
     cfg = CONFIG["retrieval"]
     try:
         _, by_id = _chunks()
@@ -493,6 +493,12 @@ def retrieve(question: str, found: dict, trace: Trace) -> list[dict]:
         linked = [{"chunk_id": procedure["chunk_id"], "rank": None, "score": None,
                    "related_procedure": True} for procedure in procedures]
         ranked[2:2] = linked
+    if manual_chunk is not None:
+        # 표 조회가 확인한 원문을 실제 검색 결과에 올리고 같은 쪽의 다른 앵커를 제거한다.
+        page = page_of(manual_chunk)
+        ranked = [item for item in ranked if page_of(by_id[item["chunk_id"]]) != page]
+        ranked.insert(0, {"chunk_id": manual_chunk["chunk_id"], "rank": None, "score": None,
+                          "manual_table_match": True})
     final = [dict(item) for item in ranked[:cfg["final_k"]]]
     procedure_model = found["targets"][0] if len(found["targets"]) == 1 and _is_procedure_question(question) else None
     exact_values = set(EXACT_MANUAL_VALUE.findall(rewritten or question))
@@ -595,7 +601,14 @@ def answer(question: dict, trace: Trace) -> dict:
             "meta": {"generator_model": generated["served_model"]},
         }
 
-    final = retrieve(text, found, trace)
+    fact = None
+    if (CONFIG["retrieval"].get("structured_spec_context") and len(found["targets"]) == 1
+            and not (found["unknown"] or found["out_of_scope"])):
+        try:
+            fact = find_manual_fact(text, found["targets"][0], _chunks()[0])
+        except FileNotFoundError as exc:
+            raise RetrievalError(str(exc)) from exc
+    final = retrieve(text, found, trace, manual_chunk=fact.chunk) if fact else retrieve(text, found, trace)
     if not final:
         generated = _generator().generate(text, [], found["targets"], trace)
         return {
@@ -606,13 +619,6 @@ def answer(question: dict, trace: Trace) -> dict:
         }
 
     _, by_id = _chunks()
-    fact = None
-    if (CONFIG["retrieval"].get("structured_spec_context") and len(found["targets"]) == 1
-            and not (found["unknown"] or found["out_of_scope"])):
-        pages = dict.fromkeys(page_of(by_id[item["chunk_id"]]) for item in final)
-        index = _page_index()
-        evidence = (chunk for page in pages for chunk in index.pages[page])
-        fact = find_manual_fact(text, found["targets"][0], evidence)
     contexts = [{**fact.chunk, "prepared_answer": fact.answer}] if fact else _contexts(final, by_id)
     if trace.retrieval is not None:
         trace.retrieval["final_context_ids"] = [c["chunk_id"] for c in contexts]
