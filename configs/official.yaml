@@ -97,27 +97,27 @@ retrieval:
   #   가리킴: 고른 근거의 '…참조' 문장에 후보의 절 제목(공백 뺀 4글자 이상, 절 경로 두 단계 이상)이 있거나,
   #   후보가 고른 근거의 상위 절이고 그 관련 모델 줄이 질문 모델을 뺀다(하위 근거에 그 범위가 아직 없을 때만).
   # false = 끔(지금과 같음).
-  context_follow_refs: false
+  context_follow_refs: true
   # true = 단일 모델 질문(사양 질문 제외)에서 고른 근거에 그 모델이 든 관련 모델 절이나 모델 묶음 절차가 없으면, 상위 근거와
   #   같은 장에서 절 제목에 질문 낱말이 있고 일부 모델 전용(관련 모델 줄)이며 질문 모델이 든 번호 절차 절 하나를 채움 자리에
   #   넣는다. 위 context_follow_refs 와 같은 자리를 쓴다(그것 다음, 한도는 그대로). 설정 메뉴 표 아래 절은 뺀다.
   #   false = 끔(지금과 같음).
-  context_model_sections: false
+  context_model_sections: true
   # true = 표 행이 걸린 쪽에서 같은 절·같은 적용 모델에 소제목만 다른 표(조건별 표)의 같은 행 이름 행(2개까지)을 앵커
   #   바로 뒤에 함께 넣는다. 앵커·후보 모두 칸 셋 이상·채운 칸 셋 이상, 설정 메뉴 표 제외. false = 끔(지금과 같음).
-  context_parallel_rows: false
+  context_parallel_rows: true
   # true = 청크를 읽을 때, 행 이름 칸이 각주 번호로 끝나고 그 행 글에 '주N) <기능> 모델(에)만 해당' 줄이 있는 문서 기본값·
   #   미확인 표 행의 적용 모델을 같은 문서에서 절 제목에 그 기능 이름이 든 관련 모델 절들의 모델로 좁힌다
   #   (models_source=subsection_scope, scope_patch=feature_note. 청크 파일·임베딩 저장본은 그대로).
   #   근거 고르기의 모델별 자리·검색의 모델 균형·사양 행 구제·'모델 목록에 없음' 표시도 좁힌 목록을 쓴다(그 표시의 행 이름은
   #   값 칸을 뺀 행 이름 칸 전부). false = 끔(지금과 같음).
-  context_feature_note_scope: false
+  context_feature_note_scope: true
   # 0 보다 크면 절차 질문의 첫 근거에서, 보낸 모델 묶음 절차 조각(질문 모델 포함) 바로 뒤에 이어지는 같은 쪽·같은 절·같은
   #   모델 묶음 글 조각을 이 글자 수까지 더한다(다른 묶음·절·표 행에서 멈춘다. 설명서만). 0 = 끔(지금과 같음).
-  context_group_tail_chars: 0
+  context_group_tail_chars: 600
   # 위 context_match_chars 더하기에서 점수가 같은 청크의 순서. 따옴표로 쓴다.
   # "position" = 쪽 안 위치 순서(지금과 같음). "subsection" = 근거에 이미 든 청크와 소제목·종류(표 행/글)가 같은 청크 먼저.
-  context_match_tiebreak: "position"
+  context_match_tiebreak: "subsection"
   # true = 절차 질문에서, 번호 단계가 없는 절 첫머리 안내의 '…전에/먼저 …해야 합니다/하십시오.' 문장(글머리 '•'·'하려면'
   #   문장 제외)을 같은 절의 다음 조각이 번호 절차일 때 1단계 앞에 '0. (절차 전) <문장>'으로 한 번 더 쓴다(청크·인용 그대로).
   # false = 끔(지금과 같음).
