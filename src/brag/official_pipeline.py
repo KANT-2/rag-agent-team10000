@@ -1358,11 +1358,12 @@ def _referenced_context(contexts: list[dict], selected: list[int], pool: set[int
 
 
 def _model_section_context(contexts: list[dict], pool: set[int], selected: list[int], model: str) -> int | None:
-    """단일 모델 질문에서 고른 근거에 그 모델이 든 원문 관련 모델 절이 없으면, 상위 세 근거와 같은 장(절 경로 앞 두
-    단계)에서 일부 모델 전용(관련 모델 줄이 같은 문서 모델 전부가 아님)이고 질문 모델이 든, 번호 단계 둘 이상인 절 하나
-    (검색 순위 순, 2026-11-26 retrieval.context_model_sections). 설정 메뉴 표 장은 뺀다. pool 은 고를 수 있는 후보."""
-    if any(_anchor_scope(contexts[i])[0] == "section_related_models" and model in _anchor_scope(contexts[i])[1]
-           for i in selected):
+    """단일 모델 질문에서 고른 근거에 그 모델이 든 원문 관련 모델 절이나 모델 묶음 절차가 없으면, 상위 세 근거와 같은
+    장(절 경로 앞 두 단계)에서 일부 모델 전용(관련 모델 줄이 같은 문서 모델 전부가 아님)이고 질문 모델이 든, 번호 단계
+    둘 이상인 절 하나(검색 순위 순, 2026-11-26 retrieval.context_model_sections). 설정 메뉴 표 아래 절은 뺀다.
+    pool 은 고를 수 있는 후보. 그 모델의 모델 묶음 절차가 이미 있으면 같은 장의 다른 기능·특수한 경우를 더하게 되므로 쓰지 않는다."""
+    if any(_anchor_scope(contexts[i])[0] in ("section_related_models", "model_group")
+           and model in _anchor_scope(contexts[i])[1] for i in selected):
         return None
     document = catalog()["targets"].get(model)
     family = {m for m, d in catalog()["targets"].items() if d == document}
@@ -1371,7 +1372,8 @@ def _model_section_context(contexts: list[dict], pool: set[int], selected: list[
         source, scope = _anchor_scope(contexts[j])
         chapter = tuple((contexts[j].get("section_path") or ())[:2])
         if (source == "section_related_models" and model in scope and not family <= set(scope)
-                and len(chapter) == 2 and chapter in chapters and not under_settings_table(chapter)
+                and len(chapter) == 2 and chapter in chapters
+                and not under_settings_table(contexts[j].get("section_path"))
                 and len(NUMBERED_STEP.findall(contexts[j].get("text") or "")) >= 2):
             return j
     return None
@@ -1412,21 +1414,6 @@ def _budget_context_indices(question: str, contexts: list[dict], models: list[st
             pool.remove(scoped[0])
         if len(selected) == limit:
             return sorted(selected)
-    # 2026-11-26: 고른 근거가 가리키는 절(context_follow_refs)과 질문 모델 전용 절(context_model_sections)을 하나씩까지
-    # 채움 자리에 먼저 넣는다(한도는 그대로).
-    extra = []
-    if CONFIG["retrieval"].get("context_follow_refs"):
-        extra.append(_referenced_context(contexts, selected, pool, models))
-    if CONFIG["retrieval"].get("context_model_sections") and len(models) == 1 and not _is_spec_question(question):
-        extra.append(_model_section_context(contexts, {j for j in pool if title_matches[j]}, selected, models[0]))
-    extra = [index for index in dict.fromkeys(extra) if index is not None]
-    if extra:
-        for index in extra:
-            if len(selected) < limit:
-                selected.append(index)
-                pool.remove(index)
-        if len(selected) == limit:
-            return sorted(selected)
     if len(documents_for(models)) > 1:
         keys = [_comparison_row_key(context) for context in contexts]
         preferred = {key for key in keys[:3] if key is not None}
@@ -1438,6 +1425,18 @@ def _budget_context_indices(question: str, contexts: list[dict], models: list[st
         if peer is not None:
             selected.append(peer)
             pool.remove(peer)
+    # 2026-11-26: 고른 근거가 가리키는 절(context_follow_refs)과 질문 모델 전용 절(context_model_sections)을 하나씩까지
+    # 낱말 채움 전에 채움 자리에 넣는다(한도는 그대로). 모델 전용 절은 앞의 것까지 고른 근거로 보고 찾는다.
+    extra = []
+    if CONFIG["retrieval"].get("context_follow_refs"):
+        extra.append(_referenced_context(contexts, selected, pool, models))
+    if CONFIG["retrieval"].get("context_model_sections") and len(models) == 1 and not _is_spec_question(question):
+        chosen = selected + [index for index in extra if index is not None]
+        extra.append(_model_section_context(contexts, {j for j in pool if title_matches[j]}, chosen, models[0]))
+    for index in dict.fromkeys(index for index in extra if index is not None):
+        if len(selected) < limit:
+            selected.append(index)
+            pool.remove(index)
     while len(selected) < limit:
         covered = set().union(*(body_matches[i] for i in selected))
         index = max(pool, key=lambda i: (

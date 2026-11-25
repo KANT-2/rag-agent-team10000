@@ -16,6 +16,7 @@ from brag import official_pipeline as op  # noqa: E402
 from brag.context_builder import (DEFAULT_RENDER, PageIndex, RenderOptions, build_page_contexts,  # noqa: E402
                                   group_tail_chunks, matching_page_chunks, parallel_table_rows,
                                   prerequisite_sentence, render_members)
+from brag.openai_models import build_official_prompt  # noqa: E402
 from brag.support_scope import apply_feature_note_scope  # noqa: E402
 from brag.tracing import Trace  # noqa: E402
 
@@ -187,6 +188,7 @@ class ModelSections(unittest.TestCase):
             "번호 단계 하나": dict(body="1. 하나"),
             "다른 장": dict(section=("다른 장", "용지 넣기", "보조 용지함에 용지 넣기")),
             "설정 메뉴 표 장": dict(chapter=("설정 테이블", "용지 넣기")),   # 상위 근거도 같은 장
+            "설정 메뉴 표 아래": dict(section=("용지", "용지 넣기", "설정 테이블", "보조 용지함에 용지 넣기")),
             "질문 모델 없음": dict(models=["MFC-T930DW"]),
         }
         for name, target in cases.items():
@@ -198,9 +200,11 @@ class ModelSections(unittest.TestCase):
         contexts = self.contexts()
         spec = "DCP-T830DW 보조 용지함 무게는?"
         self.assertEqual(self.run_budget(contexts, spec, context_model_sections=True), self.run_budget(contexts, spec))
-        scoped = self.contexts()
-        scoped[1] = context({**scoped[1], "models_source": "section_related_models", "applicable_models": [self.MODEL]})
-        self.assertEqual(self.run_budget(scoped, context_model_sections=True), self.run_budget(scoped))
+        for source in ("section_related_models", "model_group"):   # 그 모델의 관련 모델 절·모델 묶음 절차가 이미 있다
+            with self.subTest(source):
+                scoped = self.contexts()
+                scoped[1] = context({**scoped[1], "models_source": source, "applicable_models": [self.MODEL]})
+                self.assertEqual(self.run_budget(scoped, context_model_sections=True), self.run_budget(scoped))
 
     def test_both_extras_share_the_slots_without_exceeding_the_limit(self):
         contexts = self.contexts()
@@ -302,6 +306,30 @@ class FeatureNoteScope(unittest.TestCase):
         for c in self.chunks:
             if c["chunk_id"] != "laser_ko:p0090:001":
                 self.assertIs(out[c["chunk_id"]], c, c["chunk_id"])
+
+    def test_several_marks_narrow_in_turn_and_an_empty_result_leaves_the_row(self):
+        spec = dict(section=("부록", "사양"), subsection="크기 사양", source="unresolved")
+        sections = [chunk(20, 1, "글", section=("기능", "기능X 쓰기"), models=LASER[2:], source="section_related_models"),
+                    chunk(40, 1, "글", section=("기능", "기능Z 쓰기"), models=LASER[1:4], source="section_related_models"),
+                    chunk(41, 1, "글", section=("기능", "기능W 쓰기"), models=LASER[:2], source="section_related_models")]
+        both = row(90, 1, ["크기", "폭 1 2", "1 mm"], **spec)
+        both["text"] += "\n주1) 기능X 모델에만 해당\n주2) 기능Z 모델만 해당"
+        empty = row(90, 2, ["크기", "폭 1 2", "2 mm"], **spec)
+        empty["text"] += "\n주1) 기능X 모델에만 해당\n주2) 기능W 모델만 해당"
+        out = {c["chunk_id"]: c for c in apply_feature_note_scope([*sections, both, empty])}
+        self.assertEqual(out[both["chunk_id"]]["applicable_models"], LASER[2:4])   # 기능X 절 ∩ 기능Z 절
+        self.assertEqual(out[both["chunk_id"]]["models_source_page_pdf"], 20)
+        self.assertIs(out[empty["chunk_id"]], empty)   # 기능X 절 ∩ 기능W 절이 비면 그대로
+
+    def test_scope_footer_names_every_label_cell_of_a_patched_row(self):
+        patched = apply_feature_note_scope(self.chunks)[3]
+        self.assertEqual(patched.get("scope_patch"), "feature_note")
+        footer = "검색된 원문 행·소절의 모델 목록에 없음: HL-L2464DW (행·절: {})"
+        prompt = build_official_prompt("HL-L2464DW 폭은?", [context(patched)], ["HL-L2464DW"], compact=True)
+        self.assertIn(footer.format("크기 | 폭"), prompt)   # 첫 칸 '크기'는 여러 행의 묶음 이름이다
+        plain = {**patched, "scope_patch": None}   # 다른 범위 행은 지금처럼 첫 칸
+        self.assertIn(footer.format("크기") + "\n", build_official_prompt("HL-L2464DW 폭은?", [context(plain)],
+                                                                         ["HL-L2464DW"], compact=True) + "\n")
 
     def test_main_chunks_apply_it_only_when_switched_on(self):
         for on in (False, True):

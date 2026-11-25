@@ -15,7 +15,7 @@ from .generate import (
 )
 from .request_budget import request_timeout_kwargs
 from .models import document_for, primary_document
-from .support_scope import explicit_feature_scope
+from .support_scope import LABEL_MARKS_RE, explicit_feature_scope
 from .tracing import GenerationError, RetrievalError, RetryableError, Trace
 
 
@@ -195,7 +195,12 @@ def build_official_prompt(
         missing = [model for model in detected_models
                    if model not in models and (document is None or document_for(model) in {None, document})]
         if missing:
-            title = next(iter((context.get("cells") or {}).values()), None) or context.get("section_title")
+            cells = list((context.get("cells") or {}).values())
+            title = next(iter(cells), None) or context.get("section_title")
+            if context.get("scope_patch") == "feature_note":
+                # 각주로 좁힌 행(retrieval.context_feature_note_scope)의 첫 칸은 여러 행의 묶음 이름일 수 있어, 값 칸을 뺀
+                # 행 이름 칸을 모두(각주 번호 뺌) 쓴다. 그 행만 빠졌다는 뜻이 되게 한다.
+                title = " | ".join(LABEL_MARKS_RE.sub("", cell).strip() for cell in cells[:-1] if cell) or title
             label = f" (행·절: {title})" if title else ""
             scope.append(f"[근거 {number}] 검색된 원문 행·소절의 모델 목록에 없음: {', '.join(missing)}{label}")
     if compact:
