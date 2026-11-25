@@ -26,6 +26,8 @@ from .models import primary_document
 NO_TARGET = "대상 모델 없음(범위 밖 모델 전용)"
 # 표 머리의 적용 범위 안내문. 표가 다음 쪽으로 이어지면 그 쪽 행에도 적용된다.
 SCOPE_NOTE_RE = re.compile(r"모델에서 사용할 수 있습니다|모델만 해당|관련 모델")
+# 표 아래 각주 조각('주1) …'). 값·조건·모델 제한이 각주에만 있는 경우가 있어 근거 줄이기에서 빼지 않는다.
+FOOTNOTE_RE = re.compile(r"(?:^|\n)\s*주\s*\d+\)")
 MODEL_CODE = re.compile(r"(?:DCP|MFC|HL)-[A-Z]\d{3,5}[A-Z0-9]*", re.IGNORECASE)
 
 
@@ -407,8 +409,22 @@ def prune_page_context(context: dict, by_id: dict, words: list[str]) -> dict:
         return any(w in text for w in words)
 
     anchor = context.get("chunk_id")
-    kept = [c for c in members
-            if c["chunk_id"] == anchor or hits(c) or (c.get("chunk_type") == "text" and SCOPE_NOTE_RE.search(_body(c)))]
+    keep = set()
+    header_open = False
+    for c in members:
+        matched = c["chunk_id"] == anchor or hits(c)
+        if matched or (c.get("chunk_type") == "text"
+                       and (SCOPE_NOTE_RE.search(_body(c)) or FOOTNOTE_RE.search(_body(c)))):
+            keep.add(c["chunk_id"])
+        if c.get("chunk_type") != "table_row":
+            header_open = False
+        elif header_open:
+            keep.add(c["chunk_id"])
+        elif matched and not re.search(r"\d", _body(c)):
+            # 숫자 없는 표 행(표 제목·열 이름 행)이 질문과 겹치면 뒤에 이어지는 값 행도 남긴다. 값 행에는 열 이름이 없다
+            # (예: '대략적인 수명 (페이지 출력량)' 열 이름 행 뒤의 '약 15,000페이지' 행). 다음 글 조각이 나오면 멈춘다.
+            header_open = True
+    kept = [c for c in members if c["chunk_id"] in keep]
     carried = [c for c in others if c["page_pdf"] < key[1]]
     following = [c for c in others if c["page_pdf"] > key[1] and hits(c)]
     if len(kept) == len(members) and len(following) == len(others) - len(carried):

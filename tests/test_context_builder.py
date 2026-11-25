@@ -373,6 +373,24 @@ class PrunePageContext(unittest.TestCase):
         self.assertIs(prune_page_context(ctx, {}, ["전력"]), ctx)
         self.assertIs(prune_page_context(ctx, {}, []), ctx)
 
+    def test_value_rows_after_a_matching_header_row_are_kept(self):
+        """값 행에는 열 이름이 없으므로, 질문과 겹치는 숫자 없는 열 이름 행 뒤의 표 행을 함께 남긴다(ext-spec-005)."""
+        from brag.context_builder import prune_page_context
+        def row(i, text, kind="table_row"):
+            return {"chunk_id": f"laser_ko:p0631:{i:03d}", "document_id": "laser_ko", "page_pdf": 631,
+                    "chunk_type": kind, "text": f"비품\n{text}", "section_path": ["부록", "비품"], "subsection": "",
+                    "applicable_models": ["HL-L2464DW"], "models_source": "document_default"}
+        chunks = [row(1, "토너 카트리지 안내", "text"), row(2, "제품 코드 | 대략적인 수명 (페이지 출력량) | 적용 모델"),
+                  row(3, "DR2560 | 약 15,000페이지 | HL-L2464DW"), row(4, "주2) 각주 안내", "text"),
+                  row(5, "TN2560 | 약 1,200페이지 | HL-L2464DW")]
+        by_id = {c["chunk_id"]: c for c in chunks}
+        ctx = {**chunks[0], "text": "전체", "context_chunk_ids": [c["chunk_id"] for c in chunks],
+               "citation_chunk_ids": [c["chunk_id"] for c in chunks]}
+        out = prune_page_context(ctx, by_id, ["드럼", "대략적인", "수명"])
+        self.assertIn("15,000페이지", out["text"])
+        self.assertNotIn("1,200페이지", out["text"])
+        self.assertIn("주2) 각주 안내", out["text"])   # 각주는 질문 낱말이 없어도 남긴다
+
     def test_quick_setup_guide_page_is_not_pruned(self):
         """가이드 쪽은 단계를 빼면 순서가 끊기므로 질문 낱말과 겹치지 않아도 그대로 둔다."""
         from brag.context_builder import prune_page_context
