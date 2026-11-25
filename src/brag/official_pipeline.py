@@ -18,7 +18,8 @@ from pathlib import Path
 import yaml
 
 from .context_builder import (PageIndex, alternative_table_rows, build_page_contexts, diversify_pages,
-                              named_table_rows, page_hits, page_of, scoped_table_rows, prune_page_context)
+                              matching_page_chunks, named_table_rows, page_hits, page_of, scoped_table_rows,
+                              prune_page_context)
 from .manual_facts import find_manual_comparison, find_manual_fact
 from .models import companion_documents, detect_models, documents_for, official_document_ids, strip_models
 from .openai_models import OpenAIEmbedder, OpenAIResponseGenerator
@@ -1203,11 +1204,17 @@ def _generate_grounded(question: str, contexts: list[dict], models: list[str], t
         indices = _budget_context_indices(question, contexts, models)
         selected = [contexts[i] for i in indices]
         keep_full = int(CONFIG["retrieval"].get("context_prune_from_rank", 0) or 0)
-        if keep_full > 0:
+        match_chars = int(CONFIG["retrieval"].get("context_match_chars", 0) or 0)
+        if keep_full > 0 or match_chars > 0:
             # 상위 keep_full 개 근거는 그대로, 그 아래는 질문과 겹치는 청크만 남긴다(토큰 절약 실험).
+            # match_chars > 0 이면 각 근거 쪽에서 빠져 있던, 질문과 맞는 청크를 그만큼 더 넣는다(정확도 실험).
             words = query_words(strip_models(question))
             by_id = _chunks()[1]
-            selected = [c if n < keep_full else prune_page_context(c, by_id, words) for n, c in enumerate(selected)]
+            index = _page_index()
+            selected = [prune_page_context(
+                c, by_id, words,
+                extra=matching_page_chunks(c, index, words, match_chars) if match_chars > 0 else (),
+                prune=keep_full > 0 and n >= keep_full) for n, c in enumerate(selected)]
         result = generator.generate(question, selected, models, trace)
         result["used_evidence"] = [indices[i - 1] + 1 for i in result["used_evidence"]]
         return result

@@ -391,6 +391,29 @@ class PrunePageContext(unittest.TestCase):
         self.assertNotIn("1,200페이지", out["text"])
         self.assertIn("주2) 각주 안내", out["text"])   # 각주는 질문 낱말이 없어도 남긴다
 
+    def test_matching_rows_missing_from_the_page_context_are_added_in_page_order(self):
+        """쪽 뒤쪽에 있어 글자 수 한도에 밀린, 질문과 맞는 표 행을 더 넣는다(F25-14 원격 명령 98 | 3 팩스만)."""
+        from brag.context_builder import PageIndex, matching_page_chunks, prune_page_context
+        def row(i, text):
+            return {"chunk_id": f"laser_ko:p0206:{i:03d}", "document_id": "laser_ko", "page_pdf": 206,
+                    "chunk_type": "table_row", "text": f"원격 검색 명령\n{text}", "section_path": ["팩스"],
+                    "subsection": "", "applicable_models": ["MFC-L2805DW"], "models_source": "document_default"}
+        chunks = [row(1, "원격 명령: 95 | 옵션: 2 팩스 전달 | 변경이 적용"),
+                  row(2, "원격 명령: 97 | 옵션: 1 팩스 | 수신 여부 확인"),
+                  row(3, "원격 명령: 98 | 옵션: 수신 모드 변경"),
+                  row(4, "원격 명령: 98 | 옵션: 3 팩스만 | 긴 비프음이 1회 울리면 변경이 적용")]
+        by_id = {c["chunk_id"]: c for c in chunks}
+        index = PageIndex(chunks)
+        ctx = {**chunks[0], "text": "95행", "context_chunk_ids": [chunks[0]["chunk_id"]],
+               "citation_chunk_ids": [chunks[0]["chunk_id"]]}
+        words = ["원격", "수신", "모드", "팩스만", "명령", "옵션", "변경"]
+        extra = matching_page_chunks(ctx, index, words, 250)
+        self.assertEqual([c["chunk_id"] for c in extra], ["laser_ko:p0206:003", "laser_ko:p0206:004"])
+        out = prune_page_context(ctx, by_id, words, extra=extra, prune=False)
+        self.assertEqual(out["context_chunk_ids"], ["laser_ko:p0206:001", "laser_ko:p0206:003", "laser_ko:p0206:004"])
+        self.assertIn("3 팩스만", out["text"])
+        self.assertEqual(matching_page_chunks(ctx, index, words, 0), [])
+
     def test_quick_setup_guide_page_is_not_pruned(self):
         """가이드 쪽은 단계를 빼면 순서가 끊기므로 질문 낱말과 겹치지 않아도 그대로 둔다."""
         from brag.context_builder import prune_page_context

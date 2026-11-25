@@ -383,7 +383,45 @@ def build_page_contexts(final: list[dict], by_id: dict, index: PageIndex, page_c
     return contexts
 
 
-def prune_page_context(context: dict, by_id: dict, words: list[str]) -> dict:
+def matching_page_chunks(context: dict, index: "PageIndex", words: list[str], limit_chars: int = 250) -> list[dict]:
+    """같은 쪽에서 근거 묶음에 빠진 청크 가운데 질문과 맞는 것을 limit_chars 까지 고른다(2026-11-25 실험).
+
+    근거 묶음은 쪽 안에서 위치 순서로 글자 수 한도까지 담기 때문에, 질문과 맞는 표 행이 쪽 뒤쪽에 있으면 빠진다
+    (예: 원격 명령 표의 '98 | 3 팩스만' 행, F25-14). 낱말마다 그 쪽에서 몇 개 청크에 나오는지 세어
+    드문 낱말일수록 높게 점수를 매긴다(1/쪽 안 등장 청크 수의 합, 쪽의 절반 넘게 나오는 낱말 제외). 서로 다른 질문 낱말 2개 이상, 점수 1 이상인
+    청크만 고른다. 빠른 설정 가이드 쪽은 고르지 않는다.
+    """
+    words = list(dict.fromkeys(w.casefold() for w in words if len(w) >= 2))
+    document = context.get("document_id")
+    if not words or limit_chars <= 0 or primary_document(document) != document:
+        return []
+    key = page_of(context)
+    have = set(context.get("context_chunk_ids") or [])
+    page = index.pages.get(key, [])
+    texts = {c["chunk_id"]: (c.get("text") or "").casefold() for c in page}
+    df = {w: sum(1 for t in texts.values() if w in t) for w in words}
+    scored = []
+    for c in page:
+        if c["chunk_id"] in have:
+            continue
+        found = [w for w in words if df[w] and w in texts[c["chunk_id"]]]
+        # 쪽의 절반 넘는 청크에 나오는 낱말(예: 원격 명령 표의 '원격'·'명령')은 행을 가려 주지 못하므로 점수에서 뺀다.
+        score = sum(1 / df[w] for w in found if df[w] * 2 <= len(page))
+        if len(found) >= 2 and score >= 1:
+            scored.append((score, c))
+    scored.sort(key=lambda item: (-item[0], index.pos[item[1]["chunk_id"]]))
+    out, used = [], 0
+    for _, c in scored:
+        cost = len(_body(c))
+        if used + cost > limit_chars:
+            continue
+        out.append(c)
+        used += cost
+    return sorted(out, key=lambda c: index.pos[c["chunk_id"]])
+
+
+def prune_page_context(context: dict, by_id: dict, words: list[str], extra: list[dict] | tuple = (),
+                       prune: bool = True) -> dict:
     """질문과 겹치지 않는 같은 쪽 청크를 뺀 근거 묶음(토큰 절약, 2026-11-25 실험).
 
     RECOMP(Xu et al., 2023)·LongLLMLingua(Jiang et al., ACL 2024)의 '질문 관련 정보만 남기기'를 단순화했다.
@@ -391,6 +429,7 @@ def prune_page_context(context: dict, by_id: dict, words: list[str]) -> dict:
     남기는 것: 묶음의 중심 청크, 질문 내용어가 하나라도 들어 있는 청크, 범위 안내문(SCOPE_NOTE_RE),
     앞쪽에서 이어지는 표의 범위 안내. 다음 쪽 이어짐은 질문과 겹칠 때만 남긴다.
     빠른 설정 가이드(보조 문서) 쪽은 줄이지 않는다.
+    extra(matching_page_chunks 결과, 같은 쪽 청크)는 쪽 순서대로 끼워 넣는다. prune=False 면 기존 청크는 빼지 않는다.
     """
     words = [w.casefold() for w in words if len(w) >= 2]
     ids = context.get("context_chunk_ids") or []
@@ -401,8 +440,14 @@ def prune_page_context(context: dict, by_id: dict, words: list[str]) -> dict:
         # 빠른 설정 가이드 쪽은 짧은 단계 절차라 단계를 빼면 순서가 끊긴다(모델 묶음 바꾸기도 이미 끝난 상태). 그대로 둔다.
         return context
     key = page_of(context)
+    added = [c for c in extra if page_of(c) == key and c["chunk_id"] not in set(ids)]
+    if not prune and not added:
+        return context
     members = [by_id[i] for i in ids if i in by_id and page_of(by_id[i]) == key]
+    if added:
+        members = sorted(members + added, key=lambda c: c["chunk_id"])   # 쪽 안 순서(청크 번호)대로 끼워 넣는다
     others = [by_id[i] for i in ids if i in by_id and page_of(by_id[i]) != key]
+    added_ids = {c["chunk_id"] for c in added}
 
     def hits(c: dict) -> bool:
         text = (c.get("text") or "").casefold()
@@ -413,7 +458,7 @@ def prune_page_context(context: dict, by_id: dict, words: list[str]) -> dict:
     header_open = False
     for c in members:
         matched = c["chunk_id"] == anchor or hits(c)
-        if matched or (c.get("chunk_type") == "text"
+        if not prune or c["chunk_id"] in added_ids or matched or (c.get("chunk_type") == "text"
                        and (SCOPE_NOTE_RE.search(_body(c)) or FOOTNOTE_RE.search(_body(c)))):
             keep.add(c["chunk_id"])
         if c.get("chunk_type") != "table_row":
@@ -426,8 +471,8 @@ def prune_page_context(context: dict, by_id: dict, words: list[str]) -> dict:
             header_open = True
     kept = [c for c in members if c["chunk_id"] in keep]
     carried = [c for c in others if c["page_pdf"] < key[1]]
-    following = [c for c in others if c["page_pdf"] > key[1] and hits(c)]
-    if len(kept) == len(members) and len(following) == len(others) - len(carried):
+    following = [c for c in others if c["page_pdf"] > key[1] and (hits(c) or not prune)]
+    if not added and len(kept) == len(members) and len(following) == len(others) - len(carried):
         return context
     text, header, source = render_members(kept)
     if carried:
@@ -443,7 +488,7 @@ def prune_page_context(context: dict, by_id: dict, words: list[str]) -> dict:
         "applicable_models": list(header) if kept else context.get("applicable_models", []),
         "models_source": source if kept else context.get("models_source"),
         "context_chunk_ids": kept_ids,
-        "citation_chunk_ids": [cid for cid in context.get("citation_chunk_ids", kept_ids) if cid in set(kept_ids)]
-                              or kept_ids,
+        "citation_chunk_ids": [cid for cid in [*context.get("citation_chunk_ids", kept_ids), *(c["chunk_id"] for c in added)]
+                               if cid in set(kept_ids)] or kept_ids,
         "pruned_from": len(ids),
     }
