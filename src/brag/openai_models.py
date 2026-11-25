@@ -14,6 +14,7 @@ from .generate import (
     ANSWER_SCHEMA, DEFAULT_NO_EVIDENCE_ANSWER, EXPLICIT_MODEL_SOURCES, build_prompt, parse_output,
 )
 from .request_budget import request_timeout_kwargs
+from .models import document_for
 from .support_scope import explicit_feature_scope
 from .tracing import GenerationError, RetrievalError, RetryableError, Trace
 
@@ -172,7 +173,10 @@ def build_official_prompt(
         models = explicit_feature_scope(context)
         if models is None:
             continue
-        missing = [model for model in detected_models if model not in models]
+        # 다른 설명서(잉크젯↔레이저)의 절은 그 모델에 대해 아무것도 말하지 않는다. 같은 설명서 모델만 비교한다.
+        document = context.get("document_id")
+        missing = [model for model in detected_models
+                   if model not in models and (document is None or document_for(model) in {None, document})]
         if missing:
             title = next(iter((context.get("cells") or {}).values()), None) or context.get("section_title")
             label = f" (행·절: {title})" if title else ""
@@ -192,7 +196,8 @@ def build_official_prompt(
 BUDGET_SYSTEM_PROMPT = """Brother 설명서 기술지원. 한국어로 질문에서 요청한 사실만 답하세요.
 질문의 모델·기능·동작·조건을 원문 행·단계와 맞추세요. 적용 모델 제한은 그 행·소절에만 적용합니다. 별도 제한이 없는 문서 공통 사양은 대상 기종에도 적용됩니다. 명시적 기능 범위에서 제외된 모델은 그 근거를 써서 미지원으로 답하세요.
 절차에는 필요한 선택·확정 단계까지 포함하세요. 비교 답변의 answer에 각 모델명과 해당 값·지원 여부를 명시하세요. 여러 모델의 값이 같아도 어떤 모델들에 적용되는지 쓰세요.
-허용·권장·기본 사양과 실제 설치·사용·운송 기록을 구분하세요. 매뉴얼 수치로 실제값을 대신 추정하지 마세요."""
+허용·권장·기본 사양과 실제 설치·사용·운송 기록을 구분하세요. 매뉴얼 수치로 실제값을 대신 추정하지 마세요.
+질문 기능을 다룬 근거가 [범위 근거: 원문 명시]이고 그 [적용 모델]에 질문 모델이 없으면, "그 모델은 해당 기능을 지원하지 않음"이 답입니다(answered, 그 근거 번호). 질문이 그 모델에 없는 기능을 전제하면 전제가 맞지 않다고 답하고 그 모델용 절차를 만들지 마세요. 적용 모델이 문서 기본값·미확인뿐이면 그것만으로 미지원을 단정하지 마세요. no_evidence는 질문 주제를 다룬 근거 자체가 없을 때만 씁니다."""
 
 BUDGET_ITEM_INSTRUCTIONS = """
 독립 요청마다 topic, status, answer, used_evidence를 반환하세요. 실제로 답하거나 미지원이 확인되면 answered와 직접 근거 번호를 쓰세요. 같은 근거로 여러 항목을 답할 수 있습니다.
@@ -215,7 +220,7 @@ class OpenAIEmbedder:
         for start in range(0, len(texts), self.batch_size):
             yield texts[start:start + self.batch_size]
 
-    def __call__(self, texts: list[str], *, timeout: float | None = None):
+    def __call__(self, texts: list[str], *, timeout: float | None = None, trace: Trace | None = None):
         import numpy as np
 
         if not texts:
@@ -234,11 +239,28 @@ class OpenAIEmbedder:
                     **options,
                 )
             except (self.sdk.APITimeoutError, self.sdk.APIConnectionError) as exc:
+                if trace is not None:
+                    trace.add_embedding_call(self.model, None, None, reason=f"연결·시간 초과: {type(exc).__name__}")
                 raise RetryableError(f"OpenAI 임베딩 연결 오류: {exc}", stage="retrieval") from exc
             except self.sdk.APIStatusError as exc:
+                if trace is not None:
+                    trace.add_embedding_call(self.model, None, None, getattr(exc, "request_id", None),
+                                             reason=f"HTTP {exc.status_code}")
                 if exc.status_code in RETRYABLE_HTTP_STATUS:
                     raise RetryableError(f"OpenAI 임베딩 서버 오류 {exc.status_code}", stage="retrieval") from exc
                 raise RetrievalError(f"OpenAI 임베딩 API 오류 {exc.status_code}") from exc
+            if trace is not None:
+                usage = getattr(response, "usage", None)
+                prompt_tokens = getattr(usage, "prompt_tokens", None)
+                total_tokens = getattr(usage, "total_tokens", None)
+                request_id = getattr(response, "_request_id", None)
+                trace.add_embedding_call(
+                    self.model,
+                    prompt_tokens if type(prompt_tokens) is int else None,
+                    total_tokens if type(total_tokens) is int else None,
+                    request_id if isinstance(request_id, str) else None,
+                    reason=None if type(total_tokens) is int else "응답에 usage 없음",
+                )
             ordered = sorted(response.data, key=lambda item: item.index)
             rows.extend(item.embedding for item in ordered)
         matrix = np.asarray(rows, dtype="float32")
@@ -302,8 +324,10 @@ class OpenAIResponseGenerator:
                 },
             )
         except (self.sdk.APITimeoutError, self.sdk.APIConnectionError) as exc:
+            trace.add_failed_call(self.model, f"연결·시간 초과: {type(exc).__name__}")
             raise RetryableError(f"OpenAI 생성 연결 오류: {exc}", stage="generation") from exc
         except self.sdk.APIStatusError as exc:
+            trace.add_failed_call(self.model, f"HTTP {exc.status_code}", getattr(exc, "request_id", None))
             if exc.status_code in RETRYABLE_HTTP_STATUS:
                 raise RetryableError(f"OpenAI 생성 서버 오류 {exc.status_code}", stage="generation") from exc
             raise GenerationError(f"OpenAI 생성 API 오류 {exc.status_code}") from exc
@@ -311,10 +335,16 @@ class OpenAIResponseGenerator:
         usage = getattr(response, "usage", None)
         input_tokens = getattr(usage, "input_tokens", None)
         output_tokens = getattr(usage, "output_tokens", None)
+        http_request_id = getattr(response, "_request_id", None)
+        if not isinstance(http_request_id, str):
+            http_request_id = None
         if type(input_tokens) is not int or input_tokens <= 0 or type(output_tokens) is not int or output_tokens < 0:
+            trace.add_failed_call(self.model, "응답에 유효한 usage 없음", http_request_id)
             raise GenerationError("OpenAI 응답에 유효한 입력·출력 사용량이 없습니다.")
         served_model = getattr(response, "model", self.model)
-        trace.add_call(served_model, input_tokens, output_tokens, purpose="generation", measured=True)
+        response_id = getattr(response, "id", None)
+        trace.add_call(served_model, input_tokens, output_tokens, purpose="generation", measured=True,
+                       request_id=http_request_id, response_id=response_id if isinstance(response_id, str) else None)
 
         if getattr(response, "status", "completed") != "completed":
             raise GenerationError(f"OpenAI 응답이 완료되지 않았습니다: {getattr(response, 'status', None)}")

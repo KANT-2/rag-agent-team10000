@@ -1752,3 +1752,59 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
 
 - `reports/1125_submission_candidate_compare.md`, `eval/README.md`: 표현 바꾼 118문항은 시험용(heldout)에서 만든 변형이라 독립 개발 세트가 아니다. 결과를 **탐색용**으로 표시하고 설정 선택 근거에서 제외했다. standard 권장은 이미 철회했다(토큰 감점).
 - 검증: 문서만 변경, 테스트 미실행.
+### 2026-11-25 — Claude (조영우 요청) · budget 프롬프트 범위 규칙 보완 + 호출 로그 (브랜치 `fix/1125-answer-guards`)
+
+**작업 내용과 변경 파일**
+- `src/brag/openai_models.py`: budget 프롬프트에 원문 명시 적용 모델 미지원·잘못된 전제 규칙 추가
+- `src/brag/tracing.py`, `src/brag/openai_models.py`, `app/team_agent_api.py`, `.gitignore`: 호출별 공급자 요청 ID·시각·사용량을 `logs/usage_calls.jsonl`에 원문 없이 기록(실패 요청 포함), `logs/` Git 제외
+- `tests/test_openai_models.py`, `tests/test_team_agent_api.py`: 규칙·로그 테스트
+- `docs/START_HERE.md`: Windows에서 PyMuPDF 1.28.2 사용 가능, 2.1 금지 안내
+- `reports/1125_budget_scope_prompt.md`: 수정 전후 238문항 비교
+
+**검증 (실측)**
+- 전체 테스트 268개 통과(PyMuPDF 1.28.2 청크)
+- 238문항 블라인드 AI 채점 Answer: 88.0% → 93.9%. model_diff 66.7% → 94.1%. 정답형 거부 22 → 6. 근거 없음 문항 거부 17/17 유지
+- 토큰 문항 평균 2,854 → 2,987(+4.6%). 오류·시간 초과 0
+
+**미해결 문제**
+- `hd-false-003` 유형(설명서에 언급이 없는 기능 전제)은 여전히 거부한다. 답변 규칙을 더 넓히면 근거 없음 문항 오답 위험이 있어 보류했다.
+- 근거 없음 거부 경로의 생성 호출(약 400토큰)은 API의 "정상 응답에는 실제 usage 필요" 규칙 때문에 그대로 두었다. 운영진에 0토큰 보고가 허용되는지 Q&A로 확인할 수 있다(제안).
+- 채점은 AI 초안이고, 원본 정답 오류 2건(`ho-no_evidence-004`, `ho-spec-009`)은 팀이 PDF로 확인해야 한다.
+
+**다음 할 일**
+- 팀원 리뷰 후 병합 → 운영 서버를 병합 커밋으로 재시작 → Portal 사전 테스트 → 제출
+- 하루에 토큰이 많은 설정(standard)은 제출하지 않는다. 대표 제출이 기본 점수 최고 제출이라 그 토큰으로 감점된다.
+
+### 2026-11-25 — Claude (조영우 요청) · PR #30 보완 (Codex 검증, 장충만·양성용 리뷰 반영)
+
+**작업 내용과 변경 파일**
+- `src/brag/openai_models.py`: 다른 설명서 절로 "모델 목록에 없음"을 표시하지 않게 수정(PC-FAX 오답, Codex 지적). 테스트 `CrossManualScopeSummary`
+- `src/brag/tracing.py`, `src/brag/openai_models.py`, `app/team_agent_api.py`: HTTP 요청 ID·응답 ID 기록, usage 없는 실패 호출 사유 기록, 동시 기록 잠금. `tests/test_team_agent_api.py`: 모듈 전체 임시 로그 경로, 동시 기록 테스트
+- `eval/heldout_questions.jsonl`·`.checks.json`·`.md`: 정답 2건 정정(`ho-no_evidence-004` → spec, `ho-spec-009` 353.6/355.6 모두 인정). PDF 원문 확인
+- `reports/1125_budget_scope_prompt.md`: 평가셋 오염 주의, 보완 내역
+
+**검증 (실측)**
+- 전체 테스트 270개 통과. PR #28과 합친 상태 277개 통과(`AI_WORKLOG.md`만 충돌, 양쪽 보존)
+- PC-FAX 문항 3회 모두 정답. 55문항 점검: 정답형 거부 3(`hd-false-003`류), 근거 없음 오답 0(정정 라벨 기준)
+- 실제 API 경로 1회: 로그에 `req_…`, `resp_…`, 시각, 토큰 기록 확인
+- `verify_questions.py` 시험용 40/40 통과
+
+**미해결 문제**
+- PR #28의 `grounded` 프로필은 토큰이 약 2배라 토큰 조정점수에서 손해일 수 있다. 팀 결정이 필요하다.
+- 238문항 수치는 시험용 오염으로 탐색용이다(양성용 리뷰).
+
+### 2026-11-25 — Claude (조영우 요청) · PR #30 양성용 재리뷰 반영 (호출 로그 누락 2건)
+
+**작업 내용과 변경 파일**
+- `app/team_agent_api.py`: 사용량 로그를 작업 스레드가 끝날 때 기록 → 504 뒤에 스레드가 한 호출도 남김. 임베딩 호출 행(`kind: embedding`) 추가
+- `src/brag/tracing.py`, `src/brag/openai_models.py`, `src/brag/official_pipeline.py`: 질의 임베딩 호출의 요청 ID·usage·실패 사유를 Trace 에 기록(공식 usage 합계에는 넣지 않음)
+- `docs/data_contract.md` 6절: 로그 범위·필드
+- 테스트: `UsageLogAfterTimeout`(50ms 제한·200ms 작업에서 504 뒤 기록 확인), `EmbeddingUsageRecord`
+- PR #29 보고서: 하단 standard 권장 문장을 "당시 판단, 철회"로 표시(양성용 재검토)
+
+**검증 (실측)**
+- 전체 테스트 273개 통과(2회)
+- 참고: `tests/test_lexical_bm25.py`의 `test_weight_from_config`는 청크 데이터가 있을 때 단독 실행하면 실패한다. 원래 main `d7d794c`에서도 같아 이번 변경과 무관하다(전체 실행에서는 통과).
+
+**미해결 문제**
+- PR #28 포함 여부는 팀 결정. 장충만 의견: 오늘 제출에는 넣지 않음(토큰 약 1.9배).

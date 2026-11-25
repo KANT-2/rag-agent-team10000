@@ -58,6 +58,8 @@ class Trace:
     """질문 1개를 처리하는 동안의 기록. 파이프라인이 채우고 실행기가 읽는다."""
 
     calls: list[dict] = field(default_factory=list)
+    failed_calls: list[dict] = field(default_factory=list)   # usage 를 받지 못한 호출(사유 기록용)
+    embedding_calls: list[dict] = field(default_factory=list)  # 질의 임베딩 호출(과금). 공식 usage 합계에는 넣지 않고 로그에만 남김
     retrieval: dict | None = None
     query_used: str | None = None
     cache_hit: bool = False
@@ -74,23 +76,50 @@ class Trace:
         return min(limit, remaining)
 
     def add_call(self, model: str, input_tokens: int, output_tokens: int,
-                 cost_usd: float | None = None, measured: bool = True, purpose: str = "generation") -> None:
+                 cost_usd: float | None = None, measured: bool = True, purpose: str = "generation",
+                 request_id: str | None = None, response_id: str | None = None) -> None:
         """과금되는 모델 호출 1회를 기록한다.
 
         measured=False 는 API가 토큰 수를 주지 않아 추정한 값이라는 뜻이다.
         cost_usd 를 생략하면 configs/eval.yaml 의 단가로 계산한다.
+        request_id 는 공급자 HTTP 요청 ID(OpenAI x-request-id), response_id 는 응답 객체 ID다.
+        RAG League 공지(11/25)에 따라 호출 시각과 함께 보관한다.
         """
         with self._lock:
             self.calls.append({
                 "model": model, "purpose": purpose,
                 "input_tokens": int(input_tokens), "output_tokens": int(output_tokens),
                 "cost_usd": cost_usd, "measured": bool(measured),
+                "request_id": request_id, "response_id": response_id,
+                "called_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+            })
+
+    def add_embedding_call(self, model: str, input_tokens: int | None, total_tokens: int | None,
+                           request_id: str | None = None, reason: str | None = None) -> None:
+        """질의 임베딩 호출 1회. 공식 Agent API usage 는 생성 모델(gpt-6-luna) 호출만 합산하므로 여기 따로 둔다.
+        reason 이 있으면 usage 를 받지 못한 실패 호출이다(토큰 None)."""
+        with self._lock:
+            self.embedding_calls.append({
+                "model": model, "input_tokens": input_tokens, "total_tokens": total_tokens,
+                "request_id": request_id, "reason": reason,
+                "called_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+            })
+
+    def add_failed_call(self, model: str, reason: str, request_id: str | None = None) -> None:
+        """usage 를 받지 못한 호출(오류·시간 초과 등)을 사유와 함께 남긴다. 토큰 합계에는 넣지 않는다.
+        RAG League 공지(11/25): usage 를 받지 못한 호출은 0으로 보지 말고 누락 사유를 기록한다."""
+        with self._lock:
+            self.failed_calls.append({
+                "model": model, "reason": reason, "request_id": request_id,
+                "called_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
             })
 
     def snapshot(self) -> dict:
         with self._lock:
             return {
                 "calls": [dict(c) for c in self.calls],
+                "failed_calls": [dict(c) for c in self.failed_calls],
+                "embedding_calls": [dict(c) for c in self.embedding_calls],
                 "retrieval": self.retrieval,
                 "query_used": self.query_used,
                 "cache_hit": self.cache_hit,

@@ -666,9 +666,14 @@ def retrieve(question: str, found: dict, trace: Trace, *, manual_chunk: dict | N
     rankings: dict[str, list[dict]] = {}
     # 두 질의의 임베딩을 한 번에 만든다. 일시적인 연결 장애에서는 키워드 검색을 이어 간다.
     vector_options = {}
+    encode_kwargs = {}
     if trace.deadline is not None:
-        timeout = trace.call_timeout(CONFIG["embedding"]["query_timeout_s"])
-        vector_options["encode_queries"] = partial(vector.encode, timeout=timeout)
+        encode_kwargs["timeout"] = trace.call_timeout(CONFIG["embedding"]["query_timeout_s"])
+    if isinstance(getattr(vector, "encode", None), OpenAIEmbedder):
+        # 질의 임베딩도 과금 호출이라 요청 ID·사용량을 Trace 로그에 남긴다(공식 usage 합계에는 넣지 않음).
+        encode_kwargs["trace"] = trace
+    if encode_kwargs:
+        vector_options["encode_queries"] = partial(vector.encode, **encode_kwargs)
     vector_error = None
     try:
         vector_hits = vector.search_many(list(queries.values()), k=cfg["per_retriever_k"], doc_ids=documents,
