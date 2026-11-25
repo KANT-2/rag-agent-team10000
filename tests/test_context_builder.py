@@ -372,3 +372,11 @@ class PrunePageContext(unittest.TestCase):
         ctx = {"chunk_id": "a:p0001:001", "document_id": "a", "page_pdf": 1, "context_chunk_ids": []}
         self.assertIs(prune_page_context(ctx, {}, ["전력"]), ctx)
         self.assertIs(prune_page_context(ctx, {}, []), ctx)
+
+    def test_quick_setup_guide_page_is_not_pruned(self):
+        """가이드 쪽은 단계를 빼면 순서가 끊기므로 질문 낱말과 겹치지 않아도 그대로 둔다."""
+        from brag.context_builder import prune_page_context
+        guide = GuideModelVariants()
+        guide.setUp()
+        context = guide.contexts(0, guide.MFC, hits=[0, 1])[0]
+        self.assertIs(prune_page_context(context, guide.by_id, ["전혀", "없는", "낱말"]), context)

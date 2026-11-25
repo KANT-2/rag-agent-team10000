@@ -388,10 +388,15 @@ def prune_page_context(context: dict, by_id: dict, words: list[str]) -> dict:
     청크(표 행·문단·절차) 단위로만 빼므로 한 절차나 한 행이 중간에 잘리지 않는다.
     남기는 것: 묶음의 중심 청크, 질문 내용어가 하나라도 들어 있는 청크, 범위 안내문(SCOPE_NOTE_RE),
     앞쪽에서 이어지는 표의 범위 안내. 다음 쪽 이어짐은 질문과 겹칠 때만 남긴다.
+    빠른 설정 가이드(보조 문서) 쪽은 줄이지 않는다.
     """
     words = [w.casefold() for w in words if len(w) >= 2]
     ids = context.get("context_chunk_ids") or []
     if not words or not ids:
+        return context
+    document = context.get("document_id")
+    if primary_document(document) != document:
+        # 빠른 설정 가이드 쪽은 짧은 단계 절차라 단계를 빼면 순서가 끊긴다(모델 묶음 바꾸기도 이미 끝난 상태). 그대로 둔다.
         return context
     key = page_of(context)
     members = [by_id[i] for i in ids if i in by_id and page_of(by_id[i]) == key]
@@ -413,7 +418,8 @@ def prune_page_context(context: dict, by_id: dict, words: list[str]) -> dict:
         lead = [f"(PDF {c['page_pdf']}쪽에서 이어지는 표의 안내) {_body(c)}" for c in carried]
         text = "\n".join(dict.fromkeys(lead)) + "\n" + text
     if following:
-        text += f"\n(같은 절이 PDF {key[1] + 1}쪽으로 이어짐) " + " ".join(_body(c) for c in following)
+        anchor_chunk = by_id.get(anchor) or context
+        text += f"\n(같은 절이 PDF {key[1] + 1}쪽으로 이어짐) " + " ".join(_continued(c, anchor_chunk) for c in following)
     kept_ids = [c["chunk_id"] for c in kept] + [c["chunk_id"] for c in carried + following]
     return {
         **context,
