@@ -1020,6 +1020,62 @@ def prune_page_context(context: dict, by_id: dict, words: list[str], extra: list
     }
 
 
+def trim_page_context(context: dict, by_id: dict, words: list[str], limit_chars: int) -> dict:
+    """근거 수 늘리기로 뒤에 더한 근거를 짧게 보낸다(2026-11-26, retrieval.context_budget_extra_chars).
+
+    중심 청크(검색 hit)는 늘 남긴다. 같은 쪽의 다른 청크는 범위 안내문·각주 글 조각, 그다음 질문 내용어가 든 청크 순으로
+    limit_chars(본문 글자 수) 안에서만 남기고 쪽 순서대로 쓴다. 질문 내용어가 없는 청크와 다음 쪽 이어짐은 뺀다.
+    앞쪽에서 이어지는 표의 범위 안내는 남긴다. 빠른 설정 가이드(보조 문서) 쪽은 단계가 끊기므로 줄이지 않는다.
+    limit_chars 가 0 이하이면 그대로 돌려준다."""
+    ids = context.get("context_chunk_ids") or []
+    document = context.get("document_id")
+    if limit_chars <= 0 or not ids or primary_document(document) != document:
+        return context
+    key = page_of(context)
+    words = [w.casefold() for w in words if len(w) >= 2]
+    members = [by_id[i] for i in ids if i in by_id and page_of(by_id[i]) == key]
+    carried = [by_id[i] for i in ids if i in by_id and page_of(by_id[i]) != key and by_id[i]["page_pdf"] < key[1]]
+    if not members:
+        return context
+    anchor = context.get("chunk_id")
+    if all(c["chunk_id"] != anchor for c in members):
+        anchor = members[0]["chunk_id"]
+
+    def priority(c: dict) -> int | None:
+        if c["chunk_id"] == anchor:
+            return 0
+        if c.get("chunk_type") == "text" and (SCOPE_NOTE_RE.search(_body(c)) or FOOTNOTE_RE.search(_body(c))):
+            return 1
+        text = (c.get("text") or "").casefold()
+        return 2 if any(w in text for w in words) else None
+
+    ranked = sorted((p, n) for n, c in enumerate(members) if (p := priority(c)) is not None)
+    keep, used = set(), 0
+    for p, n in ranked:
+        c = members[n]
+        if p == 0 or used + _cost(c) <= limit_chars:
+            keep.add(c["chunk_id"])
+            used += _cost(c)
+    kept = [c for c in members if c["chunk_id"] in keep]
+    kept_ids = [c["chunk_id"] for c in kept] + [c["chunk_id"] for c in carried]
+    if kept_ids == list(ids):
+        return context
+    text, header, source = render_members(kept)
+    if carried:
+        lead = [f"(PDF {c['page_pdf']}쪽에서 이어지는 표의 안내) {_body(c)}" for c in carried]
+        text = "\n".join(dict.fromkeys(lead)) + "\n" + text
+    return {
+        **context,
+        "text": text,
+        "applicable_models": list(header),
+        "models_source": source,
+        "context_chunk_ids": kept_ids,
+        "citation_chunk_ids": [cid for cid in context.get("citation_chunk_ids", kept_ids) if cid in set(kept_ids)]
+                              or kept_ids,
+        "trimmed_from": len(ids),
+    }
+
+
 def render_page_context(context: dict, by_id: dict, render: RenderOptions, index: "PageIndex | None" = None) -> dict:
     """근거 묶음 글을 render 방식의 표시로 다시 쓴다(토큰 절약 A안 2026-11-25, 표 칸 2026-11-26).
 
