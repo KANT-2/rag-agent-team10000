@@ -120,13 +120,16 @@ def _parse_answer_items(text: str, n_contexts: int) -> dict:
         if len(references) != len(item["used_evidence"]):
             issues.append("invalid_evidence_dropped")
         answer = TRAILING_REFERENCE.sub("", item["answer"]).strip()
+        topic = " ".join(item["topic"].split())
         if item["status"] == "answered" and answer and references:
+            # 같은 짧은 답이어도 각 모델·요청과의 연결이 최종 답변에 남아야 한다.
+            if len(items) > 1 and topic and topic.casefold() not in answer.casefold():
+                answer = f"{topic} — {answer}"
             answered.append(answer)
             used_evidence.extend(references)
         else:
             if item["status"] == "answered":
                 issues.append("uncited_or_empty_item_omitted")
-            topic = " ".join(item["topic"].split())
             if topic:
                 unavailable.append(f"'{topic}'에 관한 정보는 제공된 설명서에서 확인할 수 없습니다.")
     return {
