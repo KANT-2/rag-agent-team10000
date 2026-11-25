@@ -53,10 +53,12 @@ retrieval:
   context_keep_hit_groups: true
   route_by_document: true
   # 빠른 설정 가이드 2종(QSG-INKJET-CVT830, QSG-LASER-CVL2480 — 공지 #714)을 같은 제품군 설명서와 함께 검색한다.
+  # true = 가이드도 검색. data/processed/companion_chunks.jsonl 이 있어야 한다. 없으면 서버가 시작할 때 오류로 멈춘다
+  #   (python scripts/fetch_sources.py --only inkjet_qsg_ko laser_qsg_ko → python scripts/build_chunks.py --companions-only).
   # false = 설명서만 검색(가이드 청크 파일을 읽지 않으므로 가이드 추가 전과 같은 동작).
-  # true 로 바꾸기 전에 data/processed/companion_chunks.jsonl 을 만들고(scripts/build_chunks.py --companions-only)
-  # 2회 실행 평가로 설명서 질문 점수가 유지되는지 확인한다. 실측 전이라 기본값은 false.
-  include_companion_documents: false
+  # 2026-11-25 실측(실제 API, 처음 보는 30문항 2회 실행, 문항별 낮은 점수, AI 채점): 끔 59.9 → 켬 76.2.
+  #   답할 수 있는 문항 거부 8 → 3, Hit@5 19/26 → 26/26, 문항당 토큰 3,228 → 3,203. 그래서 기본값을 true 로 둔다.
+  include_companion_documents: true
   strip_models: true
   # 사양 질문에서는 긴 모델 목록보다 표의 행 제목(인쇄 방법, 소비 전력, LAN 등)을
   # 별도 BM25 신호로 사용한다. 사용법 질문에는 적용하지 않는다.
