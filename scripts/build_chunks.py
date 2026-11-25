@@ -95,10 +95,12 @@ def build_group(docs: list[dict], manifest: dict, cfg: dict, *, companions: bool
     return all_chunks, report
 
 
-def save(chunks: list[dict], report: dict, output: str, stats_output: str) -> None:
+def save(chunks: list[dict], report: dict, output: str, stats_output: str, newline: str | None = None) -> None:
+    """newline=None 은 운영체제 기본 줄바꿈이다(설명서 조각: 기존 그대로 — 파일 해시가 임베딩 저장본 이름이라 바꾸지 않는다).
+    가이드 조각은 newline="\n" 으로 저장해 Windows 와 Linux 에서 파일 해시가 같다."""
     out = ROOT / output
     out.parent.mkdir(parents=True, exist_ok=True)
-    with open(out, "w", encoding="utf-8") as f:  # 줄바꿈 방식은 기존 그대로(파일 해시 = 임베딩 저장본 이름)
+    with open(out, "w", encoding="utf-8", newline=newline) as f:
         for c in chunks:
             f.write(json.dumps(c, ensure_ascii=False) + "\n")
     (ROOT / stats_output).write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -140,7 +142,7 @@ def main() -> int:
     built = build_group(companions, manifest, cfg, companions=True)
     if built is None:
         return 1
-    save(*built, cfg["companion_output"], cfg["companion_stats_output"])
+    save(*built, cfg["companion_output"], cfg["companion_stats_output"], newline="\n")
     return 0
 
 
