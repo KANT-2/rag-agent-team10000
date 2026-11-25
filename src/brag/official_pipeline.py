@@ -17,13 +17,13 @@ from pathlib import Path
 
 import yaml
 
-from .context_builder import (PageIndex, alternative_table_rows, build_page_contexts, diversify_pages,
-                              matching_page_chunks, named_table_rows, page_hits, page_of, scoped_table_rows,
-                              prune_page_context)
+from .context_builder import (DEFAULT_RENDER, TAG_RUNS, PageIndex, RenderOptions, alternative_table_rows,
+                              build_page_contexts, diversify_pages, matching_page_chunks, named_table_rows, page_hits,
+                              page_of, prune_page_context, render_page_context, scoped_table_rows)
 from .manual_facts import find_manual_comparison, find_manual_fact
 from .models import (catalog, companion_documents, detect_models, documents_for, official_document_ids,
                      primary_document, strip_models)
-from .openai_models import OpenAIEmbedder, OpenAIResponseGenerator
+from .openai_models import BUDGET_PROMPT_OPTIONS, OpenAIEmbedder, OpenAIResponseGenerator
 from .retrieval import BM25Retriever, VectorRetriever, load_chunks, rrf_fuse
 from .support_scope import apply_family_scope_notes, supported_scope_exclusion
 from .textproc import hangul_words, query_tokens, query_words, tokenize
@@ -74,6 +74,12 @@ def _validate_retrieval_config(cfg: dict) -> None:
     if not isinstance(cfg.get("include_companion_documents", False), bool):
         raise ValueError(
             f"retrieval.include_companion_documents 는 boolean 이어야 합니다: {cfg['include_companion_documents']!r}")
+    if not isinstance(cfg.get("context_scope_source_names", True), bool):
+        raise ValueError(
+            f"retrieval.context_scope_source_names 는 boolean 이어야 합니다: {cfg['context_scope_source_names']!r}")
+    if cfg.get("context_tag_runs", "off") not in TAG_RUNS:   # YAML 에서 따옴표 없는 off 는 false 로 읽힌다
+        raise ValueError(
+            f"retrieval.context_tag_runs 는 따옴표로 쓴 \"off\" 또는 \"neutral\" 이어야 합니다: {cfg['context_tag_runs']!r}")
     for key in {
         "bm25_k1", "spec_label_weight", "spec_label_default_weight", "spec_label_procedure_weight",
         "spec_label_row_match_weight", "procedure_step_boost", "compound_part_weight", "query_expansion_weight",
@@ -91,7 +97,17 @@ def _validate_retrieval_config(cfg: dict) -> None:
             raise ValueError(f"retrieval.{key} 는 문자열 배열이어야 합니다: {value!r}")
 
 
+def _validate_budget_prompt(cfg: dict) -> None:
+    """generation.budget_prompt(토큰 절약 A안)의 키 오타와 타입 혼동을 운영 시작 전에 차단한다."""
+    options = cfg.get("budget_prompt") or {}
+    if (not isinstance(options, dict) or set(options) - set(BUDGET_PROMPT_OPTIONS)
+            or not all(isinstance(value, bool) for value in options.values())):
+        raise ValueError(
+            f"generation.budget_prompt 는 {', '.join(BUDGET_PROMPT_OPTIONS)} 의 boolean 만 가질 수 있습니다: {options!r}")
+
+
 _validate_retrieval_config(CONFIG["retrieval"])
+_validate_budget_prompt(CONFIG["generation"])
 if CONFIG["generation"].get("context_profile", "standard") not in {"standard", "adaptive", "budget"}:
     raise ValueError("generation.context_profile은 standard, adaptive, budget 중 하나여야 합니다.")
 CHUNKS_PATH = ROOT / "data" / "processed" / "chunks.jsonl"
@@ -441,6 +457,7 @@ def _generator():
         temperature=cfg.get("temperature"),
         compact_context=cfg.get("context_profile") in {"adaptive", "budget"},
         budget_context=cfg.get("context_profile") == "budget",
+        prompt_options=cfg.get("budget_prompt") or {},
     )
 
 
@@ -1338,6 +1355,12 @@ def _generate_grounded(question: str, contexts: list[dict], models: list[str], t
                 c, by_id, words,
                 extra=matching_page_chunks(c, index, words, match_chars) if match_chars > 0 else (),
                 prune=keep_full > 0 and n >= keep_full) for n, c in enumerate(selected)]
+        render = RenderOptions(tag_runs=CONFIG["retrieval"].get("context_tag_runs", "off"),
+                               source_names=CONFIG["retrieval"].get("context_scope_source_names", True))
+        if render != DEFAULT_RENDER:
+            # 토큰 절약 A안: 고르기·줄이기가 끝난 근거의 범위 표시만 다시 쓴다(보내는 청크·순서·인용은 그대로).
+            by_id = _chunks()[1]
+            selected = [render_page_context(c, by_id, render) for c in selected]
         if trace.retrieval is not None:
             # 생성 호출에 실제로 보낸 근거의 청크 ID(줄이기·더하기 뒤). 원래 묶음은 context_chunk_ids 에 남는다.
             trace.retrieval.setdefault("generation_context_chunk_ids", []).append(

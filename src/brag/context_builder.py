@@ -11,16 +11,20 @@
   "[적용 모델: …]" 표시를 붙여 모델 구분 근거가 사라지지 않게 한다.
   반환 값은 앵커 청크를 복사하되 생성 본문에 실제로 포함된 원본 청크 ID를
   citation_chunk_ids 에 보존한다. 공식 evidence 는 이 목록을 펼쳐 원본 쪽을 추적한다.
+- render_page_context(): 고르기·줄이기가 끝난 근거 묶음의 범위 표시만 RenderOptions 방식으로 다시 쓴다
+  (토큰 절약 A안, 2026-11-25). 청크·순서·인용 목록은 그대로다.
 
 청크 파일(chunks.jsonl)은 바꾸지 않는다. 질의 시점에 같은 쪽 청크를 다시 모으는 방식이다.
 설정: configs/official.yaml 의 max_chunks_per_page, context_mode, context_page_chars,
-context_hits_per_page, context_hit_depth.
+context_hits_per_page, context_hit_depth, context_tag_runs, context_scope_source_names.
 """
 from __future__ import annotations
 
 import re
 from collections import Counter, OrderedDict, defaultdict
+from dataclasses import dataclass
 
+from .generate import EXPLICIT_MODEL_SOURCES
 from .models import primary_document
 
 NO_TARGET = "대상 모델 없음(범위 밖 모델 전용)"
@@ -29,6 +33,24 @@ SCOPE_NOTE_RE = re.compile(r"모델에서 사용할 수 있습니다|모델만 �
 # 표 아래 각주 조각('주1) …'). 값·조건·모델 제한이 각주에만 있는 경우가 있어 근거 줄이기에서 빼지 않는다.
 FOOTNOTE_RE = re.compile(r"(?:^|\n)\s*주\s*\d+\)")
 MODEL_CODE = re.compile(r"(?:DCP|MFC|HL)-[A-Z]\d{3,5}[A-Z0-9]*", re.IGNORECASE)
+TAG_RUNS = ("off", "neutral")
+
+
+@dataclass(frozen=True)
+class RenderOptions:
+    """근거 본문의 범위 표시 방식(토큰 절약 A안, 2026-11-25 설계). 기본값은 지금과 같은 글자를 만든다.
+
+    tag_runs: "off" = 조각마다 범위 표시를 쓴다. "neutral" = 모델을 제한하지 않는 표시(문서 기본값·미확인·
+              설정표 대상 모델)는 같은 제목 아래 바로 앞 조각과 같으면 다시 쓰지 않는다. 원문 명시 범위의 표시
+              ([적용 모델] 포함)는 조각마다 쓰고, 제목이 바뀌면 첫 조각에 다시 쓴다.
+    source_names: False 면 '[범위 근거: 원문 명시]'처럼 영어 출처 이름('(table_cell_models)')을 뺀다.
+                  남는 글자는 프롬프트 규칙이 인용하는 표시와 같다.
+    """
+    tag_runs: str = "off"
+    source_names: bool = True
+
+
+DEFAULT_RENDER = RenderOptions()
 
 
 def scoped_table_rows(page_chunks: list[dict], hits: list[str], targets: list[str], question: str) -> list[str]:
@@ -176,14 +198,10 @@ def _settings_section_scope(c: dict) -> bool:
     return any(term in section or term in heading for term in ("설정 및 기능 표", "설정 테이블", "설정표"))
 
 
-def _scope_tag(c: dict) -> str:
+def _scope_tag(c: dict, source_names: bool = True) -> str:
     source = c.get("models_source")
-    explicit = {
-        "section_related_models", "table_cell_models", "model_group", "subsection_scope",
-        "adf_usage_section",
-    }
-    label = "원문 명시" if source in explicit else "문서 기본값" if source == "document_default" else "미확인"
-    return f"[범위 근거: {label} ({source or 'unknown'})]"
+    label = "원문 명시" if source in EXPLICIT_MODEL_SOURCES else "문서 기본값" if source == "document_default" else "미확인"
+    return f"[범위 근거: {label} ({source or 'unknown'})]" if source_names else f"[범위 근거: {label}]"
 
 
 def _cost(c: dict) -> int:
@@ -234,36 +252,39 @@ def carried_scope_notes(hit_ids: list[str], key: tuple[str, int], index: "PageIn
     return out
 
 
-def render_members(members: list[dict]) -> tuple[str, tuple[str, ...], str | None]:
-    """읽는 순서의 본문, 머리 적용 모델(글자 수 기준 다수), 그 models_source."""
+def render_members(members: list[dict], render: RenderOptions = DEFAULT_RENDER) -> tuple[str, tuple[str, ...], str | None]:
+    """읽는 순서의 본문, 머리 적용 모델(글자 수 기준 다수), 그 models_source. render: 범위 표시 방식."""
     weight: Counter = Counter()
     source: dict[tuple, str | None] = {}
     for c in members:
         weight[_models(c)] += _cost(c)
         source.setdefault(_models(c), c.get("models_source"))
     header = weight.most_common(1)[0][0] if weight else ()
-    lines, last_heading, seen_notes = [], None, set()
+    lines, last_heading, last_tags, seen_notes = [], None, None, set()
     for c in members:
         h = _heading(c)
         if h != last_heading:
             lines.append(h)
-            last_heading = h
+            last_heading, last_tags = h, None   # 제목이 바뀌면 첫 조각에 범위 표시를 다시 쓴다
         body = _body(c) if "\n" in (c.get("text") or "") else ""
         if not body:
             continue
+        restricting = False
         if _settings_section_scope(c):
             models = ", ".join(_models(c)) or NO_TARGET
-            lines.append(f"[설정표 대상 모델: {models}; 개별 기능 지원 목록 아님]")
+            tags = [f"[설정표 대상 모델: {models}; 개별 기능 지원 목록 아님]"]
         else:
-            lines.append(_scope_tag(c))
-            if c.get("models_source") in {
-                "section_related_models", "table_cell_models", "model_group", "subsection_scope",
-                "adf_usage_section",
-            }:
+            tags = [_scope_tag(c, render.source_names)]
+            restricting = c.get("models_source") in EXPLICIT_MODEL_SOURCES
+            if restricting:
                 if c.get("chunk_type") == "table_row":
                     body = f"{_tag(_models(c))} {body}"
                 else:
-                    lines.append(_tag(_models(c)))
+                    tags.append(_tag(_models(c)))
+        # neutral: 모델을 제한하지 않는 표시는 같은 제목 아래 바로 앞 조각의 표시와 같으면 다시 쓰지 않는다.
+        if not (render.tag_runs == "neutral" and not restricting and tags == last_tags):
+            lines.extend(tags)
+        last_tags = tags
         out = []
         for line in body.split("\n"):
             if line.startswith("주") and ")" in line[:4]:
@@ -525,3 +546,28 @@ def prune_page_context(context: dict, by_id: dict, words: list[str], extra: list
                                if cid in set(kept_ids)] or kept_ids,
         "pruned_from": len(ids),
     }
+
+
+def render_page_context(context: dict, by_id: dict, render: RenderOptions) -> dict:
+    """근거 묶음 글을 render 방식의 범위 표시로 다시 쓴다(토큰 절약 A안, 2026-11-25).
+
+    근거 고르기(_budget_context_indices 는 근거 글의 낱말을 센다)·줄이기가 기본 표시로 끝난 뒤에 부르므로 고르는
+    결과는 바뀌지 않는다. 청크(context_chunk_ids)·순서·인용 목록은 그대로 두고 글만 build_page_contexts·
+    prune_page_context 와 같은 짜임(앞쪽 표의 범위 안내 + 같은 쪽 조각 + 다음 쪽 이어짐)으로 다시 만든다.
+    DEFAULT_RENDER 로 부르면 원래 글과 같다. 쪽 묶음이 아닌 근거(청크 그대로·표 사실)는 그대로 돌려준다.
+    """
+    ids = context.get("context_chunk_ids") or []
+    if not ids:
+        return context
+    key = page_of(context)
+    chunks = [by_id[i] for i in ids if i in by_id]
+    text = render_members([c for c in chunks if page_of(c) == key], render)[0]
+    lead = [f"(PDF {c['page_pdf']}쪽에서 이어지는 표의 안내) {_body(c)}"
+            for c in chunks if page_of(c) != key and c["page_pdf"] < key[1]]
+    if lead:
+        text = "\n".join(dict.fromkeys(lead)) + "\n" + text
+    following = [c for c in chunks if page_of(c) != key and c["page_pdf"] > key[1]]
+    if following:
+        anchor = by_id.get(context["chunk_id"]) or context
+        text += f"\n(같은 절이 PDF {key[1] + 1}쪽으로 이어짐) " + " ".join(_continued(c, anchor) for c in following)
+    return {**context, "text": text}
