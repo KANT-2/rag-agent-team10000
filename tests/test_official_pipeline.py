@@ -562,21 +562,63 @@ class RefusedSpecificationRow(unittest.TestCase):
 
     def test_restores_the_row_named_by_the_question(self):
         self.assertEqual(self.find("MFC-L2805DW의 피크 소비 전력은 얼마입니까?", self.rows()),
-                         (1, "소비 전력 (평균) 피크", "약 111 W", []))
+                         (1, "소비 전력 (평균) 피크", "약 111 W", [], "laser_ko:p0622:002"))
         self.assertEqual(self.find("MFC-L2805DW의 피크 전력 소비 전력은 얼마입니까?", self.rows()),   # 겹쳐 말한 질문
-                         (1, "소비 전력 (평균) 피크", "약 111 W", []))
+                         (1, "소비 전력 (평균) 피크", "약 111 W", [], "laser_ko:p0622:002"))
 
     def test_picks_this_model_from_a_per_model_value_list(self):
         self.assertEqual(self.find("MFC-L2805DW로 인쇄할 때 소비 전력은 얼마입니까?", self.rows()),
-                         (1, "소비 전력 (평균) 인쇄", "25 °C에서 약 44 W", []))
+                         (1, "소비 전력 (평균) 인쇄", "25 °C에서 약 44 W", [], "laser_ko:p0622:003"))
 
     def test_prefers_the_row_whose_parenthesized_condition_is_asked(self):
         self.assertEqual(self.find("MFC-L2805DW에서 저소음 모드로 인쇄할 때 소비 전력은 얼마입니까?", self.rows()),
-                         (1, "소비 전력 (평균) 인쇄 (저소음 모드)", "25 °C에서 약 22 W", ["주2) 시험용 각주."]))
+                         (1, "소비 전력 (평균) 인쇄 (저소음 모드)", "25 °C에서 약 22 W", ["주2) 시험용 각주."],
+                          "laser_ko:p0622:004"))
 
     def test_leaves_refusal_when_the_question_adds_an_unlisted_condition(self):
         self.assertIsNone(self.find("MFC-L2805DW의 팩스 수신 중 피크 소비 전력은 얼마입니까?", self.rows()))
         self.assertIsNone(self.find("MFC-L2805DW의 누적 소비 전력은 얼마입니까?", self.rows()))
+
+    def test_leaves_refusal_for_unlisted_temperature_maximum_or_negated_condition(self):
+        for question in (
+            "MFC-L2805DW의 40도에서 저소음 인쇄 소비 전력은?",
+            "MFC-L2805DW의 40℃에서 저소음 인쇄 소비 전력은?",
+            "MFC-L2805DW의 최대 피크 소비 전력은?",
+            "MFC-L2805DW의 피크 소비 전력이 없는 경우는?",
+        ):
+            with self.subTest(question=question):
+                self.assertIsNone(self.find(question, self.rows()))
+
+    def test_does_not_use_the_capacity_of_a_different_tray(self):
+        rows = [self.row(1, ["용지함 1", "용량", "250매"]), self.row(2, ["용지함 22 용량", "150매"])]
+        question = "MFC-L2805DW 용지함 2의 용량은 얼마입니까?"
+        self.assertIsNone(self.find(question, rows))
+        rows.append(self.row(3, ["용지함 2 용량", "123매"]))
+        self.assertEqual(self.find(question, rows), (1, "용지함 2 용량", "123매", [], "laser_ko:p0622:003"))
+
+    def test_restoration_cites_the_source_row_even_if_the_model_saw_a_neighbor(self):
+        from brag import official_pipeline as op
+        from brag.context_builder import PageIndex
+        from brag.tracing import Trace
+
+        rows = self.rows()
+        source, neighbor = rows[1:3]
+        ids = {row["chunk_id"]: row for row in rows}
+        trace = Trace(retrieval={})
+        generated = dict(status="no_evidence", answer="확인할 수 없습니다.",
+                         used_evidence=[], served_model="gpt-6-luna")
+        with patch.object(op, "_chunks", return_value=(rows, ids)), \
+                patch.object(op, "_page_index", return_value=PageIndex(rows)), \
+                patch.object(op, "retrieve", return_value=[{"chunk_id": neighbor["chunk_id"]}]), \
+                patch.object(op, "_contexts", return_value=[neighbor]), \
+                patch.object(op, "_generate_grounded", return_value=generated):
+            result = op.answer({"question": "MFC-L2805DW의 피크 소비 전력은 얼마입니까?"}, trace)
+
+        self.assertEqual(result["status"], "answered")
+        self.assertIn("약 111 W", result["answer"])
+        self.assertEqual([citation["chunk_id"] for citation in result["citations"]], [source["chunk_id"]])
+        self.assertEqual(trace.retrieval["final_context_ids"], [neighbor["chunk_id"]])
+        self.assertEqual(trace.retrieval["restored_spec_chunk_id"], source["chunk_id"])
 
     def test_leaves_refusal_for_other_models_procedures_and_non_spec_tables(self):
         question = "MFC-L2805DW의 피크 소비 전력은 얼마입니까?"
@@ -606,7 +648,7 @@ class RefusedSpecificationRow(unittest.TestCase):
         question = "{}로 복사할 때 소비 전력은 얼마입니까?"
         self.assertIsNone(self.find(question.format("MFC-L2885DW"), rows, model="MFC-L2885DW"))
         self.assertEqual(self.find(question.format("MFC-L2805DW"), rows),
-                         (1, "소비 전력 (평균) 복사", "25 °C에서 약 55 W", []))
+                         (1, "소비 전력 (평균) 복사", "25 °C에서 약 55 W", [], "laser_ko:p0622:001"))
 
     def test_ignores_rows_that_only_repeat_the_heading_of_other_rows(self):
         # 다음 쪽 첫 행: 앞쪽 행의 나머지 값이 머리 칸만 달고 넘어온 것
@@ -618,14 +660,15 @@ class RefusedSpecificationRow(unittest.TestCase):
                 self.row(2, ["인쇄 너비", "최대 123 mm"], page=625, subsection="팩스 사양")]
         question = "{}의 인쇄 너비는 얼마입니까?"
         self.assertIsNone(self.find(question.format("DCP-L2640DW"), rows, model="DCP-L2640DW"))
-        self.assertEqual(self.find(question.format("MFC-L2805DW"), rows), (1, "인쇄 너비", "최대 123 mm", []))
+        self.assertEqual(self.find(question.format("MFC-L2805DW"), rows),
+                         (1, "인쇄 너비", "최대 123 mm", [], "laser_ko:p0625:002"))
 
     def test_unconfirmed_scope_needs_a_per_model_value(self):
         listed = [self.row(1, ["메모리 용량", "표준", "• (HL-L2464DW) 111 MB • (DCP-L2640DW/MFC-L2805DW) 222 MB"],
                            source="unresolved")]
         plain = [self.row(1, ["메모리 용량", "표준", "333 MB"], source="unresolved")]
         question = "MFC-L2805DW의 표준 메모리 용량은 얼마입니까?"
-        self.assertEqual(self.find(question, listed), (1, "메모리 용량 표준", "222 MB", []))
+        self.assertEqual(self.find(question, listed), (1, "메모리 용량 표준", "222 MB", [], "laser_ko:p0622:001"))
         self.assertIsNone(self.find(question, plain))
 
 
@@ -661,6 +704,11 @@ class DirectSpecificationScope(unittest.TestCase):
     def test_row_with_unconfirmed_scope_is_not_restored(self):
         context = self.context(models_source="unresolved")
         self.assertIsNone(self.find("MFC-L2805DW의 팩스 인쇄 너비는 얼마입니까?", "MFC-L2805DW", context, [context]))
+
+    def test_unlisted_tray_number_is_not_discarded_for_a_literal_match(self):
+        context = self.context(subsection="용지함 사양")
+        question = "MFC-L2805DW 용지함 2의 인쇄 너비는 얼마입니까?"
+        self.assertIsNone(self.find(question, "MFC-L2805DW", context, [context]))
 
 
 class QueryWords(unittest.TestCase):

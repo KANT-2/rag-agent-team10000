@@ -619,7 +619,7 @@ def _complete_alternative_citation(contexts: list[dict], used: list[int], answer
 
 def _direct_specification(question: str, model: str, contexts: list[dict]) -> tuple[int, str, str] | None:
     """단일 제원의 원문 표 값이 하나로 정해질 때 근거와 값을 반환한다."""
-    if not _is_spec_question(question) or _compound_parts(question):
+    if not _is_spec_question(question) or _compound_parts(question) or ROW_NEGATIVE_QUESTION.search(question):
         return None
     asked = _asked_words(question, model)
     question = " ".join(question.casefold().split())
@@ -656,14 +656,15 @@ def _direct_specification(question: str, model: str, contexts: list[dict]) -> tu
 
 ROW_FOOTNOTE_MARKS = re.compile(r"(?:\s+\d)+\s*$")           # 행 제목 끝의 각주 번호: '인쇄 2', '전원 Off 2 3 4'
 ROW_PARENTHESES = re.compile(r"\(([^)]*)\)")
-ROW_WORD = re.compile(r"[가-힣]+|[A-Za-z][A-Za-z0-9.\-/]*[A-Za-z0-9]|[A-Za-z]")
+ROW_WORD = re.compile(r"[가-힣]+|[A-Za-z0-9][A-Za-z0-9.\-/]*[A-Za-z0-9]|[A-Za-z0-9]")
+ROW_NEGATIVE_QUESTION = re.compile(r"\b(?:없\w*|않\w*|아닌|아니면|안)\b")
 ROW_MODEL_GROUP = re.compile(r"\(([A-Z0-9/ \-]+)\)\s*(.*)")    # '(A/B) 값' — 값 칸의 모델별 묶음 하나
 ROW_MODEL_NAME = re.compile(r"\b[A-Z]{2,4}-[A-Z]?\d{3,4}")
 # 소절 머리말이 기능을 한 계열로 제한하는 문장. 예: '이 기능은 MFC 모델에서 사용할 수 있습니다.'
 SUBTABLE_FAMILY_NOTE = re.compile(r"이 기능은\s*([A-Z]{2,4}(?:\s*[/,]\s*[A-Z]{2,4})*)\s*모델에서?만?\s*사용할 수 있습니다")
 # 행 제목에 없어도 되는 질문 단어(값을 묻는 틀·일반 수식어). 평가 질문에서 뽑지 않고 사양 질문의 일반 표현으로 정했다.
 ROW_GENERIC_WORDS = frozenset(
-    "사양 사양표 값 수치 제품 본체 기기 프린터 복합기 경우 상태 정도 범위 허용 최대 기준 평균 모드 사용 동안 중 시 때 약".split())
+    "사양 사양표 값 수치 제품 본체 기기 프린터 복합기 경우 상태 정도 범위 허용 기준 평균 모드 사용 동안 중 시 때 약".split())
 
 
 def _in_spec_section(chunk: dict) -> bool:
@@ -681,9 +682,9 @@ def _subtable_words(chunk: dict) -> list[str]:
 
 
 def _question_words(question: str, model: str) -> list[str]:
-    """질문의 내용어(모델명·숫자 제외)."""
+    """모델명만 빼고 행을 구분하는 번호와 수치 조건은 보존한다."""
     text = strip_models(question).replace(model, " ")
-    return [word for word in query_words(text) if not word.isdigit()]
+    return query_words(text)
 
 
 def _asked_words(question: str, model: str) -> list[str]:
@@ -721,11 +722,15 @@ def _outside_limited_subtable(chunk: dict, model: str, limited: dict[tuple[str, 
 
 def _said(label: str, words: list[str]) -> bool:
     """행 제목 단어가 질문에 있는가. 붙여 쓴 질문 단어('소비전력')는 제목 단어를 품고 있으면 된다."""
+    if re.search(r"\d", label):
+        return label in words
     return any(label == word or (len(label) >= 2 and label in word) for word in words)
 
 
 def _covered(word: str, labels: list[str]) -> bool:
     """질문 단어가 행 제목 단어들 안에 있는가."""
+    if re.search(r"\d", word):
+        return word in labels
     return any(word == label or (len(label) >= 2 and label in word) or (len(word) >= 2 and word in label)
                for label in labels)
 
@@ -761,12 +766,12 @@ def _row_value_for(value: str, model: str, *, listed_only: bool = False) -> str 
     return picked[0]
 
 
-def _refused_spec_row(question: str, model: str, contexts: list[dict]) -> tuple[int, str, str, list[str]] | None:
+def _refused_spec_row(question: str, model: str, contexts: list[dict]) -> tuple[int, str, str, list[str], str] | None:
     """생성 모델이 거부한 단일 사양 질문을, 사양표 행 하나와 양방향으로 정확히 맞을 때만 구제한다.
 
     - 행 제목의 필수 단어가 모두 질문에 있고(예: '소비 전력 (평균) | 피크' → 소비·전력·피크),
     - 질문의 내용어가 모두 그 행 제목(괄호 안 포함)이나 일반 수식어에 속하며,
-    - 그 행이 질문 모델에 적용되고 값이 하나로 정해질 때만 (근거 번호, 행 제목, 값, 각주)를 돌려준다.
+    - 그 행이 질문 모델에 적용되고 값이 하나로 정해질 때만 (쪽 근거 번호, 행 제목, 값, 각주, 원본 행 ID)를 돌려준다.
 
     행 제목은 검색된 문서의 사양표 전체에서 겨룬다(검색에 안 잡힌 쪽에 같은 제목의 다른 값이 있으면 구제하지 않는다).
     가장 잘 맞는 행의 값을 정할 수 없으면 덜 맞는 행으로 내려가지 않는다. 쓰지 않는 행:
@@ -774,6 +779,8 @@ def _refused_spec_row(question: str, model: str, contexts: list[dict]) -> tuple[
     다른 행들의 머리 칸만 가진 행(쪽이 넘어가며 잘린 행 포함). 절차 질문·복합 질문은 다루지 않는다.
     """
     if not _is_spec_question(question) or _is_procedure_question(question) or _compound_parts(question):
+        return None
+    if ROW_NEGATIVE_QUESTION.search(question):
         return None
     words = _question_words(question, model)
     needed = _asked_words(question, model)
@@ -821,7 +828,7 @@ def _refused_spec_row(question: str, model: str, contexts: list[dict]) -> tuple[
         number = numbers.get((chunk.get("document_id"), chunk.get("page_pdf")))
         if number is not None:
             notes = [line for line in (chunk.get("text") or "").splitlines() if line.startswith("주")]
-            return number, " ".join(labels), next(iter(values)), notes
+            return number, " ".join(labels), next(iter(values)), notes, chunk["chunk_id"]
     return None
 
 
@@ -1221,6 +1228,7 @@ def answer(question: dict, trace: Trace) -> dict:
     generated = _generate_grounded(
         remaining_question if partial_index else text, contexts, found["targets"], trace,
     )
+    restored_spec_chunk = None
     if fact:
         if generated["status"] != "answered" or generated["answer"] != fact.answer or generated["used_evidence"] != [1]:
             generated.update(
@@ -1257,7 +1265,10 @@ def answer(question: dict, trace: Trace) -> dict:
                     issues=[*generated.get("issues", []), "direct_specification_restored"],
                 )
             elif (row := _refused_spec_row(text, model, contexts)) is not None:
-                number, label, value, notes = row
+                number, label, value, notes, row_id = row
+                restored_spec_chunk = by_id[row_id]
+                if trace.retrieval is not None:
+                    trace.retrieval["restored_spec_chunk_id"] = row_id
                 generated.update(
                     status="answered",
                     answer=" ".join([f"{model}의 {label} 항목은 {value}입니다.", *notes]),
@@ -1272,7 +1283,7 @@ def answer(question: dict, trace: Trace) -> dict:
         )
         anchors, supplementary = [], []
         for index in used:
-            context = contexts[index - 1]
+            context = restored_spec_chunk if restored_spec_chunk is not None else contexts[index - 1]
             for citation in _citations_for_context(context, by_id):
                 if citation["chunk_id"] == context["chunk_id"]:
                     anchors.append(citation)
