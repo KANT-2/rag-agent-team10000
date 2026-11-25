@@ -145,6 +145,21 @@ class RowContinuation(unittest.TestCase):
                          "소비 전력 | 복사 2 | • (HL-L2464DW) 약 111 W • (DCP-L2640DW) (PDF 63쪽으로 이어짐)")
         self.assertEqual(line("laser_ko:p0063:002", CONT), "소비 전력 | 대기 | 약 33 W")
 
+    def test_new_row_with_its_own_name_or_finished_value_is_not_continued(self):
+        # 첫 칸에 앞쪽 행과 다른 이름이 있으면 가운데 칸이 비어도 새 행이다(63쪽). 글머리 없이 값 뒤에 모델을 적은 칸
+        # ('값 (모델)')은 그 칸에서 끝난 값이므로 다음 쪽 첫 행을 이어진 행으로 보거나 모델 묶음을 옮겨 붙이지 않는다(65쪽).
+        chunks = [row(62, 1, ["소비 전력", "복사 2", "약 111 W"], section=SPEC, subsection="일반 사양"),
+                  row(63, 1, ["무게", "", "약 10 kg"], section=SPEC, subsection="일반 사양"),
+                  row(64, 1, ["소음", "인쇄", "약 50 dB (HL-L2464DW)"], section=SPEC, subsection="일반 사양"),
+                  row(65, 1, ["소음", "대기", "약 40 dB"], section=SPEC, subsection="일반 사양")]
+        index = PageIndex(chunks)
+        both = RenderOptions(table_cells="labeled", row_continuation=True)
+        for c in chunks:
+            with self.subTest(chunk_id=c["chunk_id"]):
+                self.assertIsNone(continued_row(c, index))
+                self.assertEqual(table_row_line(c, index, CONT), c["text"].split("\n")[1])
+                self.assertEqual(table_row_line(c, index, both), table_row_line(c, index, CELLS))
+
     def test_named_table_continuation_keeps_the_name_value_form(self):
         self.assertEqual(line("laser_ko:p0071:001", CONT), "(PDF 70쪽 '[오류 A]' 행에서 이어짐) 조치: • (MFC-L2805DW) 조치 글")
         self.assertEqual(line("laser_ko:p0070:001", CONT),

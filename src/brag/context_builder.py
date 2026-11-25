@@ -44,7 +44,8 @@ TABLE_VALUE = re.compile(r"^(?:예|아니요|아니오|yes|no|없음|-|–|—)(
 # 열 이름 뒤의 각주·번호 표시('팩스 1', '상단 (1)', '레벨 3'). 이것을 빼고도 숫자가 남으면 열 이름이 아니라 값이다.
 CELL_MARK = re.compile(r"(?<!\S)\(?\d\)?(?!\S)")
 # 앞쪽 행 마지막 칸 끝의 값 없는 모델 묶음('• (A/B)'). 그 값은 다음 쪽 첫 행에 이어진다(예: 레이저 622→623쪽 사양표 행).
-DANGLING_GROUP = re.compile(rf"(?:•\s*)?\((?:{MODEL_CODE.pattern}\s*/?\s*)+\)$", re.IGNORECASE)
+# 글머리('•')가 있어야 한다. 값 뒤에 모델을 적는 칸('값 (A/B)')은 그 칸 안에서 끝난 값이다.
+DANGLING_GROUP = re.compile(rf"•\s*\((?:{MODEL_CODE.pattern}\s*/?\s*)+\)$", re.IGNORECASE)
 CELL_LABEL_CHARS = 30   # 열 이름·값 칸·이어짐 표시의 행 이름으로 쓰는 칸의 최대 글자 수
 
 
@@ -346,8 +347,9 @@ def _labeled(value: str, name: str, column: int) -> str:
 
 def continued_row(c: dict, index: "PageIndex") -> dict | None:
     """c 가 앞쪽 마지막 표 행이 쪽을 넘어 이어진 행이면 그 앞쪽 행을 돌려준다.
-    c 가 이 쪽에서 그 절의 첫 조각이고 앞쪽 그 절의 마지막 조각이 표 행이며, 앞쪽 행이 채운 이름 칸이 c 에서 비었거나
-    (칸 수가 다르면 c 의 첫 칸이 비었거나) 앞쪽 행이 값 없는 모델 묶음('• (A/B)')으로 끝날 때다."""
+    c 가 이 쪽에서 그 절의 첫 조각이고 앞쪽 그 절의 마지막 조각이 표 행이며, c 의 첫 칸(행 이름)이 비었거나 앞쪽 행과
+    같고, 앞쪽 행이 채운 이름 칸이 c 에서 비었거나(칸 수가 다르면 c 의 첫 칸이 비었거나) 앞쪽 행이 값 없는 모델
+    묶음('• (A/B)')으로 끝날 때다. 첫 칸에 다른 이름이 있으면 가운데 칸이 비어도 새 행이다('새 항목 | | 값')."""
     if c.get("chunk_type") != "table_row" or (_first_of_group(c, index, 0) or {}).get("chunk_id") != c["chunk_id"]:
         return None
     previous = _last_of_group(c, index, -1)
@@ -355,7 +357,7 @@ def continued_row(c: dict, index: "PageIndex") -> dict | None:
         return None
     mine, theirs = list((c.get("cells") or {}).values()), list((previous.get("cells") or {}).values())
     last = max((i for i, value in enumerate(mine) if value), default=0)
-    if last == 0:
+    if last == 0 or not theirs or mine[0] not in ("", theirs[0]):
         return None
     if len(mine) == len(theirs):
         gap = any(not mine[i] and theirs[i] for i in range(last))
