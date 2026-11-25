@@ -223,8 +223,14 @@ BUDGET_ITEM_INSTRUCTIONS = """
 # 근거 없이 부르는 생성 호출(범위 밖 모델·실제 IP·공유기 암호 거부, 검색 결과 없음)은 answer() 가 정해진 거부 문장을 쓰고
 # 출력은 버린다. generation.budget_prompt.minimal_no_context 를 켜면 이 한 줄만 보낸다(토큰 절약 A안).
 NO_CONTEXT_SYSTEM_PROMPT = '근거가 없습니다. status는 "no_evidence", answer는 빈 문자열, used_evidence는 []로 반환하세요.'
+# 답 빠짐 줄이기(2026-11-26 실험, generation.budget_prompt.complete_answers). 11/25 실제 API 실측에서 개발용 112문항의
+# 반쪽 점수 대부분은 근거(검사어 포함)가 프롬프트에 있는데도 값의 조건·각주, 미지원일 때의 대체 방법, 둘째 요청을
+# 빠뜨린 답이었다. 예전 공식 프롬프트 5번 규칙(값에 붙은 조건·각주·예외)을 budget 프롬프트에 한 줄로 되살린다.
+BUDGET_COMPLETE_RULE = (
+    "\n값에 붙은 조건·각주·측정 기준·권장 사항, 절차의 시작 전 확인과 실패 시 조치도 쓰고, 미지원이면 근거의 "
+    "지원 모델·대체 방법도 쓰세요. 여러 요청은 모두 답하세요.")
 # generation.budget_prompt 의 키(모두 false 면 지금과 같은 글자를 보낸다).
-BUDGET_PROMPT_OPTIONS = ("short_headers", "minimal_no_context")
+BUDGET_PROMPT_OPTIONS = ("short_headers", "minimal_no_context", "complete_answers")
 
 
 class OpenAIEmbedder:
@@ -328,6 +334,8 @@ class OpenAIResponseGenerator:
             prompt = build_official_prompt(question, contexts, detected_models, compact=self.compact_context,
                                            short_headers=bool(self.prompt_options.get("short_headers")))
             system = BUDGET_SYSTEM_PROMPT if self.budget_context else OFFICIAL_SYSTEM_PROMPT
+            if self.budget_context and contexts and self.prompt_options.get("complete_answers"):
+                system += BUDGET_COMPLETE_RULE   # 근거 없는 거부 호출에는 붙이지 않는다(출력을 쓰지 않음)
             items = BUDGET_ITEM_INSTRUCTIONS if self.budget_context else ANSWER_ITEMS_INSTRUCTIONS
             instructions = system + (items if item_output else "")
             if not contexts and self.prompt_options.get("minimal_no_context"):
