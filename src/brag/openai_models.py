@@ -14,6 +14,7 @@ from .generate import (
     ANSWER_SCHEMA, DEFAULT_NO_EVIDENCE_ANSWER, EXPLICIT_MODEL_SOURCES, build_prompt, parse_output,
 )
 from .request_budget import request_timeout_kwargs
+from .models import document_for
 from .support_scope import explicit_feature_scope
 from .tracing import GenerationError, RetrievalError, RetryableError, Trace
 
@@ -172,7 +173,10 @@ def build_official_prompt(
         models = explicit_feature_scope(context)
         if models is None:
             continue
-        missing = [model for model in detected_models if model not in models]
+        # 다른 설명서(잉크젯↔레이저)의 절은 그 모델에 대해 아무것도 말하지 않는다. 같은 설명서 모델만 비교한다.
+        document = context.get("document_id")
+        missing = [model for model in detected_models
+                   if model not in models and (document is None or document_for(model) in {None, document})]
         if missing:
             title = next(iter((context.get("cells") or {}).values()), None) or context.get("section_title")
             label = f" (행·절: {title})" if title else ""

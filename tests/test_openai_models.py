@@ -214,5 +214,22 @@ class BudgetPromptScopeRule(unittest.TestCase):
         self.assertIn("no_evidence는 질문 주제를 다룬 근거 자체가 없을 때만", BUDGET_SYSTEM_PROMPT)
 
 
+class CrossManualScopeSummary(unittest.TestCase):
+    """잉크젯 절의 적용 모델 목록에 레이저 모델이 없다고 '미지원'으로 표시하지 않는다 (2026-11-25 PC-FAX 오답)."""
+
+    def test_only_same_manual_models_are_listed_as_missing(self):
+        inkjet = {"chunk_id": "inkjet_ko:p0226:001", "document_id": "inkjet_ko", "text": "PC-FAX 수신",
+                  "section_title": "PC-FAX 수신", "applicable_models": ["MFC-T930DW"],
+                  "models_source": "section_related_models"}
+        laser = {"chunk_id": "laser_ko:p0192:001", "document_id": "laser_ko", "text": "PC-FAX 수신",
+                 "section_title": "PC-FAX 수신", "applicable_models": ["MFC-L2885DW"],
+                 "models_source": "section_related_models"}
+        prompt = build_official_prompt("PC-FAX 수신 비교", [inkjet, laser], ["MFC-T930DW", "MFC-L2805DW"], compact=True)
+        summary = prompt.split("모델별 정보", 1)[1] if "모델별 정보" in prompt else ""
+        self.assertNotIn("[근거 1] 검색된 원문 행·소절의 모델 목록에 없음: MFC-L2805DW", summary)
+        self.assertIn("[근거 2] 검색된 원문 행·소절의 모델 목록에 없음: MFC-L2805DW", summary)   # 같은 레이저 설명서
+        self.assertNotIn("MFC-T930DW", summary)                                                  # 잉크젯 모델은 레이저 절로 판단 안 함
+
+
 if __name__ == "__main__":
     unittest.main()
