@@ -1697,3 +1697,26 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
 - 별도로 만든 100문항 1회는 Answer 97.50%, Evidence 97.22%, P95 2,195.6ms, 304,989토큰이었다. 2회는 97.50%, 97.22%, 2,081.9ms, 304,885토큰이었다. 비교 기준 654,931토큰 대비 각각 53.43%, 53.45% 줄었다.
 - API v2의 400건 요청은 오류·재시도·시간 초과·응답 캐시 적중 0건이었다. 단위 테스트 266개를 통과했다. 기존 두 묶음에서 발견한 실패 유형을 보완한 회귀 평가이며 결과표는 `runs/half_token_trials/fix_results.md`에 저장했다.
 - 제출 후보 커밋의 팀원 리뷰 후 `main`과 운영 서버 SHA를 일치시키고, 팀 승인 뒤 Portal 사전 테스트를 진행한다.
+
+### 2026-11-25 — Claude (조영우 요청) · budget 프롬프트 범위 규칙 보완 + 호출 로그 (브랜치 `fix/1125-answer-guards`)
+
+**작업 내용과 변경 파일**
+- `src/brag/openai_models.py`: budget 프롬프트에 원문 명시 적용 모델 미지원·잘못된 전제 규칙 추가
+- `src/brag/tracing.py`, `src/brag/openai_models.py`, `app/team_agent_api.py`, `.gitignore`: 호출별 공급자 요청 ID·시각·사용량을 `logs/usage_calls.jsonl`에 원문 없이 기록(실패 요청 포함), `logs/` Git 제외
+- `tests/test_openai_models.py`, `tests/test_team_agent_api.py`: 규칙·로그 테스트
+- `docs/START_HERE.md`: Windows에서 PyMuPDF 1.28.2 사용 가능, 2.1 금지 안내
+- `reports/1125_budget_scope_prompt.md`: 수정 전후 238문항 비교
+
+**검증 (실측)**
+- 전체 테스트 268개 통과(PyMuPDF 1.28.2 청크)
+- 238문항 블라인드 AI 채점 Answer: 88.0% → 93.9%. model_diff 66.7% → 94.1%. 정답형 거부 22 → 6. 근거 없음 문항 거부 17/17 유지
+- 토큰 문항 평균 2,854 → 2,987(+4.6%). 오류·시간 초과 0
+
+**미해결 문제**
+- `hd-false-003` 유형(설명서에 언급이 없는 기능 전제)은 여전히 거부한다. 답변 규칙을 더 넓히면 근거 없음 문항 오답 위험이 있어 보류했다.
+- 근거 없음 거부 경로의 생성 호출(약 400토큰)은 API의 "정상 응답에는 실제 usage 필요" 규칙 때문에 그대로 두었다. 운영진에 0토큰 보고가 허용되는지 Q&A로 확인할 수 있다(제안).
+- 채점은 AI 초안이고, 원본 정답 오류 2건(`ho-no_evidence-004`, `ho-spec-009`)은 팀이 PDF로 확인해야 한다.
+
+**다음 할 일**
+- 팀원 리뷰 후 병합 → 운영 서버를 병합 커밋으로 재시작 → Portal 사전 테스트 → 제출
+- 하루에 토큰이 많은 설정(standard)은 제출하지 않는다. 대표 제출이 기본 점수 최고 제출이라 그 토큰으로 감점된다.
