@@ -546,6 +546,18 @@ def _same_page_procedure(anchor: dict, chunks: list[dict], model: str) -> dict |
     return None
 
 
+def _same_page_model_variant(anchor: dict, chunks: list[dict], model: str) -> dict | None:
+    """같은 절의 모델별 본문에서 질문 모델에 해당하는 청크를 찾는다."""
+    if (anchor.get("chunk_type") != "text" or anchor.get("models_source") != "model_group"
+            or model in (anchor.get("applicable_models") or ()) or not anchor.get("section_path")):
+        return None
+    return next((chunk for chunk in chunks if chunk.get("chunk_type") == "text"
+                 and chunk.get("models_source") == "model_group"
+                 and chunk.get("section_path") == anchor["section_path"]
+                 and chunk.get("subsection") == anchor.get("subsection")
+                 and model in (chunk.get("applicable_models") or ())), None)
+
+
 def _exact_value_chunk(chunks: list[dict], values: set[str], targets: list[str]) -> str | None:
     """질문에 나온 오류 코드나 버전·네트워크 값이 적힌 같은 쪽 문단을 남긴다."""
     models = set(targets)
@@ -988,7 +1000,8 @@ def retrieve(question: str, found: dict, trace: Trace, *, manual_chunk: dict | N
     ranked = balance_documents(ranked, by_id, documents, cfg["final_k"])
     ranked = balance_models(ranked, by_id, found["targets"], cfg["final_k"], int(cfg.get("model_balance_min", 0) or 0))
     final = [dict(item) for item in ranked[:cfg["final_k"]]]
-    procedure_model = found["targets"][0] if len(found["targets"]) == 1 and _is_procedure_question(question) else None
+    single_model = found["targets"][0] if len(found["targets"]) == 1 else None
+    procedure_model = single_model if _is_procedure_question(question) else None
     exact_values = set(EXACT_MANUAL_VALUE.findall(rewritten or question))
     asks_for_alternative = parts and re.search(r"안\s*(?:되|돼)면|불가하면|못하면|없으면", parts[-1])
     for rank, item in enumerate(final, 1):
@@ -1000,6 +1013,11 @@ def retrieve(question: str, found: dict, trace: Trace, *, manual_chunk: dict | N
         # 같은 쪽에서 함께 걸린 청크(원래 RRF 순위 순). 생성 근거를 쪽 단위로 넓힐 때 중심으로 쓴다.
         page = page_of(chunk)
         item["page_hits"] = hits.get(page, [item["chunk_id"]])
+        if single_model and chunk.get("models_source") == "model_group" and chunk.get("chunk_type") == "text":
+            variant = _same_page_model_variant(chunk, _page_index().pages[page], single_model)
+            if variant is not None:
+                item["context_anchor_id"] = variant["chunk_id"]
+                item["page_hits"] = [cid for cid in item["page_hits"] if cid != item["chunk_id"]]
         if part_rankings and chunk.get("chunk_type") == "table_row":
             page_chunks = _page_index().pages[page]
             scoped = scoped_table_rows(page_chunks, item["page_hits"], found["targets"], question)

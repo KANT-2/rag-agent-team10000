@@ -134,6 +134,19 @@ class BudgetGeneration(unittest.TestCase):
 
 
 class OfficialSpecRetrieval(unittest.TestCase):
+    def test_uses_the_other_models_variant_only_for_the_same_section(self):
+        from brag import official_pipeline as op
+
+        model = "MFC-L2805DW"
+        anchor = {"chunk_type": "text", "models_source": "model_group", "section_path": ["설정", "알림"],
+                  "subsection": "", "applicable_models": ["MFC-L2885DW"]}
+        requested = {**anchor, "applicable_models": [model]}
+        unrelated = {**requested, "section_path": ["설정", "출력"]}
+        common = {**requested, "models_source": "section_related_models"}
+        self.assertIs(op._same_page_model_variant(anchor, [common, unrelated, requested], model), requested)
+        self.assertIsNone(op._same_page_model_variant(anchor, [common, unrelated], model))
+        self.assertIsNone(op._same_page_model_variant(requested, [anchor], model))
+
     def test_top_keyword_result_must_explicitly_give_the_requested_default(self):
         from brag import official_pipeline as op
 
