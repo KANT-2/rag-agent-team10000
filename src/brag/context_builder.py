@@ -14,12 +14,16 @@
 - render_page_context(): 고르기·줄이기가 끝난 근거 묶음의 범위 표시만 RenderOptions 방식으로 다시 쓴다
   (토큰 절약 A안, 2026-11-25). 청크·순서·인용 목록은 그대로다. 표 행 줄을 칸(cells)으로 다시 쓰는 방식
   (table_cells, row_continuation, 2026-11-26)과 표 칸의 각주 번호를 각주 줄과 잇는 방식(footnote_marks,
-  footnote_chars, 2026-11-26)도 같은 자리에서 적용한다.
+  footnote_chars, 2026-11-26)도 같은 자리에서 적용한다. 절 첫머리 안내의 '먼저 할 일' 문장을 번호 절차 앞에
+  '0. (절차 전) …'으로 다시 쓰는 방식(prereq_step, 2026-11-26, 절차 질문만)도 여기서 쓴다.
+- parallel_table_rows()·group_tail_chunks()·matching_page_chunks(tiebreak=...)(2026-11-26): 조건별로 나뉜 표의
+  같은 이름 행, 모델 묶음 절차의 뒷부분, 점수가 같은 청크의 순서. 모두 스위치를 켤 때만 쓴다(기본값은 지금과 같다).
 
 청크 파일(chunks.jsonl)은 바꾸지 않는다. 질의 시점에 같은 쪽 청크를 다시 모으는 방식이다.
 설정: configs/official.yaml 의 max_chunks_per_page, context_mode, context_page_chars,
 context_hits_per_page, context_hit_depth, context_tag_runs, context_scope_source_names,
-context_table_cells, context_row_continuation, context_footnote_marks, context_footnote_chars.
+context_table_cells, context_row_continuation, context_footnote_marks, context_footnote_chars,
+context_parallel_rows, context_group_tail_chars, context_match_tiebreak, context_prereq_step.
 """
 from __future__ import annotations
 
@@ -48,6 +52,13 @@ CELL_MARK = re.compile(r"(?<!\S)\(?\d\)?(?!\S)")
 # 글머리('•')가 있어야 한다. 값 뒤에 모델을 적는 칸('값 (A/B)')은 그 칸 안에서 끝난 값이다.
 DANGLING_GROUP = re.compile(rf"•\s*\((?:{MODEL_CODE.pattern}\s*/?\s*)+\)$", re.IGNORECASE)
 CELL_LABEL_CHARS = 30   # 열 이름·값 칸·이어짐 표시의 행 이름으로 쓰는 칸의 최대 글자 수
+# 설정 메뉴 표 장의 이름(설명서마다 다르게 쓴다). 메뉴 이름만 늘어선 표라 같은 이름 행·모델 전용 절 고르기에서 뺀다.
+SETTINGS_TABLE_TERMS = ("설정 및 기능 표", "설정 테이블", "설정표")
+MATCH_TIEBREAKS = ("position", "subsection")
+# 번호 단계가 없는 글 조각(절 첫머리 안내)의 '…전에/먼저 …해야 합니다/하십시오.' 문장(절차 앞에 먼저 할 일)과
+# 번호 절차의 첫 단계 줄('1. ') 앞자리.
+PREREQ_SENTENCE = re.compile(r"[^.\n]*(?:전에|먼저)[^.\n]{0,80}(?:해야\s*합니다|하십시오)\.")
+FIRST_STEP = re.compile(r"(^|\n)(?=1\.\s)")
 
 
 @dataclass(frozen=True)
@@ -68,6 +79,9 @@ class RenderOptions:
                     '3mm (주2)'로 쓴다(mark_footnotes). 숫자가 값일 수 있으므로 각주 줄이 없으면 그대로 둔다.
     footnote_chars: 0 보다 크면 보내는 표 행의 각주 번호 가운데 근거에 각주 줄이 없는 것을 같은 쪽·같은 절·소제목의
                     각주 줄로 행 뒤에 더한다(근거 묶음마다 이 글자 수까지, context_footnotes).
+    prereq_step: True 면 번호 단계가 없는 글 조각(절 첫머리 안내)의 먼저 할 일 문장(prerequisite_sentence)을, 같은 절의
+                 다음 조각이 번호 절차일 때 그 1단계 앞에 '0. (절차 전) <문장>'으로 한 번 더 쓴다. 절차 질문에만 켠다
+                 (official_pipeline 이 질문을 보고 정한다).
     """
     tag_runs: str = "off"
     source_names: bool = True
@@ -75,6 +89,7 @@ class RenderOptions:
     row_continuation: bool = False
     footnote_marks: bool = False
     footnote_chars: int = 0
+    prereq_step: bool = False
 
 
 DEFAULT_RENDER = RenderOptions()
@@ -163,6 +178,37 @@ def alternative_table_rows(page_chunks: list[dict], anchor: dict, question: str,
     return []
 
 
+def under_settings_table(section_path) -> bool:
+    """절 경로가 설정 메뉴 표 장(SETTINGS_TABLE_TERMS) 아래인가."""
+    return any(term in part for part in section_path or () for term in SETTINGS_TABLE_TERMS)
+
+
+def _filled(cells: list) -> int:
+    return sum(1 for value in cells if (value or "").strip())
+
+
+def parallel_table_rows(page_chunks: list[dict], anchor: dict, limit: int = 2) -> list[str]:
+    """조건별로 나뉜 표(같은 쪽·같은 절·같은 적용 모델에서 소제목만 다른 표. 예: 기본 표와 '(… 경우)' 표)에서
+    앵커 행과 첫 칸(행 이름)이 같은 다른 소제목의 행을 읽는 순서로 limit 개까지 돌려준다(2026-11-26,
+    retrieval.context_parallel_rows). 앵커가 조건 표의 행이면 기본 표의 같은 행도 함께 보여 준다.
+    앵커와 후보 모두 칸 셋 이상, 채운 칸 셋 이상이어야 한다(빈 칸뿐인 잘린 행 제외). 설정 메뉴 표의 앵커는 쓰지 않는다."""
+    cells = list((anchor.get("cells") or {}).values())
+    if (anchor.get("chunk_type") != "table_row" or len(cells) < 3 or _filled(cells) < 3 or not (cells[0] or "").strip()
+            or under_settings_table(anchor.get("section_path"))):
+        return []
+    out = []
+    for chunk in page_chunks:
+        values = list((chunk.get("cells") or {}).values())
+        if (chunk["chunk_id"] == anchor["chunk_id"] or chunk.get("chunk_type") != "table_row"
+                or len(values) < 3 or _filled(values) < 3 or values[0] != cells[0]
+                or chunk.get("section_path") != anchor.get("section_path")
+                or (chunk.get("subsection") or "") == (anchor.get("subsection") or "")
+                or set(_models(chunk)) != set(_models(anchor))):
+            continue
+        out.append(chunk["chunk_id"])
+    return out[:limit]
+
+
 def page_of(chunk: dict) -> tuple[str, int]:
     return (chunk["document_id"], int(chunk["page_pdf"]))
 
@@ -223,7 +269,7 @@ def _settings_section_scope(c: dict) -> bool:
         return False
     section = " ".join(c.get("section_path") or [])
     heading = _heading(c)
-    return any(term in section or term in heading for term in ("설정 및 기능 표", "설정 테이블", "설정표"))
+    return any(term in section or term in heading for term in SETTINGS_TABLE_TERMS)
 
 
 def _scope_tag(c: dict, source_names: bool = True) -> str:
@@ -582,6 +628,7 @@ def render_members(members: list[dict], render: RenderOptions = DEFAULT_RENDER,
         source.setdefault(_models(c), c.get("models_source"))
     header = weight.most_common(1)[0][0] if weight else ()
     lines, last_heading, last_tags, seen_notes = [], None, None, set()
+    prereq = None   # (절 경로, 먼저 할 일 문장): 같은 절의 다음 조각이 번호 절차이면 1단계 앞에 쓴다(render.prereq_step)
     for c in members:
         h = _heading(c)
         if h != last_heading:
@@ -591,6 +638,16 @@ def render_members(members: list[dict], render: RenderOptions = DEFAULT_RENDER,
         if not body:
             continue
         body = _table_body(c, index, render, footnotes)
+        if render.prereq_step:
+            path = tuple(c.get("section_path") or ())
+            if prereq and prereq[0] == path:
+                sentence = prereq[1]
+                if c.get("chunk_type") == "text" and FIRST_STEP.search(body):
+                    body = FIRST_STEP.sub(lambda m: f"{m[1]}0. (절차 전) {sentence}\n", body, count=1)
+                prereq = None   # 같은 절의 다음 조각에만 쓴다(번호 절차가 아니면 버린다)
+            sentence = prerequisite_sentence(c)
+            if sentence:
+                prereq = (path, sentence)
         restricting = False
         if _settings_section_scope(c):
             models = ", ".join(_models(c)) or NO_TARGET
@@ -616,6 +673,21 @@ def render_members(members: list[dict], render: RenderOptions = DEFAULT_RENDER,
             out.append(line)
         lines.extend(out)
     return "\n".join(x for x in lines if x), header, source.get(header)
+
+
+def prerequisite_sentence(c: dict) -> str | None:
+    """번호 단계가 없는 글 조각(절 첫머리 안내)에서 절차 앞에 먼저 할 일을 말하는 첫 문장(PREREQ_SENTENCE, 원문 그대로).
+    글머리('•')로 시작하는 문장(선택 사항 목록)과 '하려면'이 든 문장(다른 목적의 조건)은 쓰지 않는다."""
+    if c.get("chunk_type") != "text" or "\n" not in (c.get("text") or ""):
+        return None
+    body = _body(c)
+    if FIRST_STEP.search(body):
+        return None
+    for m in PREREQ_SENTENCE.finditer(body):
+        sentence = m[0].strip()
+        if not sentence.startswith("•") and "하려면" not in sentence:
+            return sentence
+    return None
 
 
 def page_hits(fused: list[dict], by_id: dict, depth: int = 50) -> dict[tuple[str, int], list[str]]:
@@ -747,6 +819,40 @@ def build_page_contexts(final: list[dict], by_id: dict, index: PageIndex, page_c
     return contexts
 
 
+def group_tail_chunks(context: dict, index: "PageIndex", models, limit_chars: int) -> list[dict]:
+    """근거 묶음에 든 모델 묶음 글 조각(models_source=model_group, 질문 모델 포함) 바로 뒤에 같은 쪽·같은 절·같은 모델
+    묶음의 글 조각(참고·특수한 경우·안 될 때 조치)이 이어지는데 묶음에 없으면, 그 조각들을 읽는 순서로 limit_chars 까지
+    돌려준다(2026-11-26, retrieval.context_group_tail_chars). 다른 모델 묶음·다른 절·표 행이 나오면 멈춘다.
+    쪽 글자 수 목표(context_page_chars) 때문에 한 모델 묶음 절차의 뒷부분이 잘리는 일을 막는다. 설명서(주 문서) 쪽만
+    다룬다(빠른 설정 가이드의 모델 묶음은 asked_model_variants 가 따로 바꾼다)."""
+    document = context.get("document_id")
+    if limit_chars <= 0 or not models or primary_document(document) != document:
+        return []
+    page = index.pages.get(page_of(context), [])
+    have = set(context.get("context_chunk_ids") or [])
+    asked = set(models)
+
+    def grouped(c: dict) -> bool:
+        return c.get("chunk_type") == "text" and c.get("models_source") == "model_group"
+
+    out, used, taken = [], 0, set()
+    for i, first in enumerate(page):
+        if first["chunk_id"] not in have or not grouped(first) or not asked & set(_models(first)):
+            continue
+        for c in page[i + 1:]:
+            if (not grouped(c) or c.get("section_path") != first.get("section_path")
+                    or set(_models(c)) != set(_models(first))):
+                break
+            if c["chunk_id"] in have or c["chunk_id"] in taken:
+                continue
+            if used + _cost(c) > limit_chars:
+                break
+            out.append(c)
+            taken.add(c["chunk_id"])
+            used += _cost(c)
+    return sorted(out, key=lambda c: index.pos[c["chunk_id"]])
+
+
 def _literal_pattern(term: str) -> re.Pattern:
     """묶은 이름(소문자, 공백 한 칸)을 찾는 식. 질문이 띄어 쓴 자리는 붙여 써도 맞고(설명서 글의 띄어쓰기가 고르지 않다),
     붙여 쓴 자리는 붙여 쓴 글자만 맞는다. 영문·숫자로 시작·끝나면 더 긴 영문·숫자 낱말의 일부는 맞지 않는다('ok' ≠ 'book')."""
@@ -757,7 +863,7 @@ def _literal_pattern(term: str) -> re.Pattern:
 
 
 def matching_page_chunks(context: dict, index: "PageIndex", words: list[str], limit_chars: int = 250,
-                         literals: list[str] | tuple = ()) -> list[dict]:
+                         literals: list[str] | tuple = (), tiebreak: str = "position") -> list[dict]:
     """같은 쪽에서 근거 묶음에 빠진 청크 가운데 질문과 맞는 것을 limit_chars 까지 고른다(2026-11-25 실험).
 
     근거 묶음은 쪽 안에서 위치 순서로 글자 수 한도까지 담기 때문에, 질문과 맞는 표 행이 쪽 뒤쪽에 있으면 빠진다
@@ -773,6 +879,10 @@ def matching_page_chunks(context: dict, index: "PageIndex", words: list[str], li
     점수 1에 못 미쳐 빠졌다(F25-14). 쪽에서 한 청크에만 나오는 이름은 그것만으로 점수 1이다.
     이름 덕분에만 맞는 청크는 낱말로 맞는 청크를 다 고른 뒤 남은 글자 수 안에서 더한다. 그래서 켜도 지금 고르는 청크는
     그대로이고 더해지기만 한다.
+
+    tiebreak(2026-11-26, retrieval.context_match_tiebreak): 점수가 같은 청크의 순서. "position" = 쪽 안 위치 순서
+    (지금과 같음). "subsection" = 근거 묶음에 이미 든 청크와 소제목·종류(표 행/글)가 같은 청크 먼저, 그다음 위치 순서
+    (글자 수 한도 때문에 같은 점수의 다른 표 행이 근거 표의 행을 밀어내지 않게).
     """
     words = list(dict.fromkeys(w.casefold() for w in words if len(w) >= 2))
     document = context.get("document_id")
@@ -815,8 +925,16 @@ def matching_page_chunks(context: dict, index: "PageIndex", words: list[str], li
             score += sum(1 / ldf[q] for q in quoted)
             if max(len(found), len(rest)) >= 2 and score >= 1:
                 named.append((score, c))
+    near = ({(c.get("subsection") or "", c.get("chunk_type")) for c in page if c["chunk_id"] in have}
+            if tiebreak == "subsection" else None)
+
+    def order(item: tuple) -> tuple:
+        score, c = item
+        if near is None:
+            return (-score, index.pos[c["chunk_id"]])
+        return (-score, (c.get("subsection") or "", c.get("chunk_type")) not in near, index.pos[c["chunk_id"]])
     for group in (scored, named):
-        group.sort(key=lambda item: (-item[0], index.pos[item[1]["chunk_id"]]))
+        group.sort(key=order)
     out, used = [], 0
     for _, c in scored + named:   # 이름 덕분에만 맞는 청크(named)는 남은 글자 수 안에서만 더한다
         cost = len(_body(c))

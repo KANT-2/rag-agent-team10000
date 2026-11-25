@@ -176,3 +176,53 @@ def supported_scope_exclusion(question: str, model: str, contexts: list[dict]) -
         if evidence is None:
             evidence = (number, label)
     return evidence
+
+
+# 표 행 이름 칸 끝의 각주 번호('폭 1')가 가리키는 '주N) <X> 모델(에)만 해당' 각주(2026-11-26,
+# retrieval.context_feature_note_scope). X(기능 이름)는 각주에서 읽는다.
+FEATURE_NOTE_RE = re.compile(r"^\s*주\s*(?P<n>[1-9])\)\s*(?P<feature>\S.*?)\s*모델(?:에)?만\s*해당")
+LABEL_MARKS_RE = re.compile(r"(?:\s[1-9])+$")
+
+
+def apply_feature_note_scope(chunks: list[dict]) -> list[dict]:
+    """각주로 기능 모델 전용이라고 한 표 행을 그 기능 절들의 관련 모델로 좁힌 새 조각 목록을 돌려준다(조각 파일은 그대로).
+
+    문서 기본값·미확인 표 행의 행 이름 칸(마지막 값 칸 제외)이 각주 번호로 끝나고, 그 행 글에 같은 번호의
+    '주N) <X> 모델(에)만 해당' 줄이 있으면, 적용 모델을 지금 목록 ∩ (같은 문서에서 절 제목에 X 가 든 원문 관련 모델
+    절들의 관련 모델 합집합)으로 둔다. 그런 절이 없거나 좁힌 목록이 비면 그대로 둔다. 조각 만들기는 모델 목록이 없는
+    행을 문서 전체 모델(미확인)로 남겨, 그 기능이 없는 모델에도 그 행의 값을 답할 수 있었다.
+    바꾼 조각: models_source=subsection_scope(원문 명시 범위로 다룬다), scope_patch='feature_note',
+    models_source_page_pdf=범위를 가져온 절의 첫 쪽.
+    """
+    sections: dict[str, list[tuple[str, set[str], int]]] = {}
+    for chunk in chunks:
+        if chunk.get("models_source") == "section_related_models" and chunk.get("section_title"):
+            sections.setdefault(chunk.get("document_id"), []).append(
+                (chunk["section_title"].casefold(), set(chunk.get("applicable_models") or ()), chunk.get("page_pdf")))
+    out = []
+    for chunk in chunks:
+        cells = list((chunk.get("cells") or {}).values())
+        if (chunk.get("chunk_type") != "table_row" or len(cells) < 2
+                or chunk.get("models_source") not in _PATCHABLE_SOURCES):
+            out.append(chunk)
+            continue
+        notes = {m["n"]: m["feature"] for line in (chunk.get("text") or "").split("\n")
+                 if (m := FEATURE_NOTE_RE.match(line))}
+        marks = {n for cell in cells[:-1] if (m := LABEL_MARKS_RE.search(cell or "")) for n in m[0].split()}
+        features = [notes[n] for n in sorted(marks) if n in notes]
+        models, pages = list(chunk.get("applicable_models") or []), []
+        for feature in features:
+            found = [(scope, page) for title, scope, page in sections.get(chunk.get("document_id"), ())
+                     if feature.casefold() in title]
+            if not found:
+                models = []
+                break
+            union = set().union(*(scope for scope, _ in found))
+            models = [m for m in models if m in union]
+            pages += [page for _, page in found if isinstance(page, int)]
+        if not features or not models:
+            out.append(chunk)
+            continue
+        out.append({**chunk, "applicable_models": models, "models_source": "subsection_scope",
+                    "models_source_page_pdf": min(pages) if pages else None, "scope_patch": "feature_note"})
+    return out
