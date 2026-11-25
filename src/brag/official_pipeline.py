@@ -18,7 +18,8 @@ from pathlib import Path
 import yaml
 
 from .context_builder import (PageIndex, alternative_table_rows, build_page_contexts, diversify_pages,
-                              named_table_rows, page_hits, page_of, scoped_table_rows)
+                              matching_page_chunks, named_table_rows, page_hits, page_of, scoped_table_rows,
+                              prune_page_context)
 from .manual_facts import find_manual_comparison, find_manual_fact
 from .models import companion_documents, detect_models, documents_for, official_document_ids, strip_models
 from .openai_models import OpenAIEmbedder, OpenAIResponseGenerator
@@ -852,6 +853,12 @@ def _row_value_for(value: str, model: str, *, listed_only: bool = False) -> str 
 
 
 def _refused_spec_row(question: str, model: str, contexts: list[dict]) -> tuple[int, str, str, list[str]] | None:
+    """생성 모델이 거부한 단일 사양 질문 구제(아래 _spec_row_match 의 결과에서 청크를 뺀 값)."""
+    match = _spec_row_match(question, model, contexts)
+    return None if match is None else match[:4]
+
+
+def _spec_row_match(question: str, model: str, contexts: list[dict]) -> tuple[int, str, str, list[str], dict] | None:
     """생성 모델이 거부한 단일 사양 질문을, 사양표 행 하나와 양방향으로 정확히 맞을 때만 구제한다.
 
     - 행 제목의 필수 단어가 모두 질문에 있고(예: '소비 전력 (평균) | 피크' → 소비·전력·피크),
@@ -914,7 +921,7 @@ def _refused_spec_row(question: str, model: str, contexts: list[dict]) -> tuple[
         number = numbers.get((chunk.get("document_id"), chunk.get("page_pdf")))
         if number is not None:
             notes = [line for line in (chunk.get("text") or "").splitlines() if line.startswith("주")]
-            return number, " ".join(labels), next(iter(values)), notes
+            return number, " ".join(labels), next(iter(values)), notes, chunk
     return None
 
 
@@ -1195,7 +1202,20 @@ def _generate_grounded(question: str, contexts: list[dict], models: list[str], t
     profile = CONFIG["generation"].get("context_profile")
     if profile == "budget":
         indices = _budget_context_indices(question, contexts, models)
-        result = generator.generate(question, [contexts[i] for i in indices], models, trace)
+        selected = [contexts[i] for i in indices]
+        keep_full = int(CONFIG["retrieval"].get("context_prune_from_rank", 0) or 0)
+        match_chars = int(CONFIG["retrieval"].get("context_match_chars", 0) or 0)
+        if keep_full > 0 or match_chars > 0:
+            # 상위 keep_full 개 근거는 그대로, 그 아래는 질문과 겹치는 청크만 남긴다(토큰 절약 실험).
+            # match_chars > 0 이면 각 근거 쪽에서 빠져 있던, 질문과 맞는 청크를 그만큼 더 넣는다(정확도 실험).
+            words = query_words(strip_models(question))
+            by_id = _chunks()[1]
+            index = _page_index()
+            selected = [prune_page_context(
+                c, by_id, words,
+                extra=matching_page_chunks(c, index, words, match_chars) if match_chars > 0 else (),
+                prune=keep_full > 0 and n >= keep_full) for n, c in enumerate(selected)]
+        result = generator.generate(question, selected, models, trace)
         result["used_evidence"] = [indices[i - 1] + 1 for i in result["used_evidence"]]
         return result
     if profile != "adaptive":
@@ -1314,9 +1334,34 @@ def answer(question: dict, trace: Trace) -> dict:
         trace.retrieval["context_chunk_ids"] = [c.get("context_chunk_ids", [c["chunk_id"]]) for c in contexts]
         trace.retrieval["citation_chunk_ids"] = [c.get("citation_chunk_ids", [c["chunk_id"]]) for c in contexts]
         trace.retrieval["answer_route"] = ("manual_fact" if fact else "partial_manual_fact" if partial_index else "rag")
-    generated = _generate_grounded(
-        remaining_question if partial_index else text, contexts, found["targets"], trace,
-    )
+    row_first = None
+    if (CONFIG["generation"].get("spec_row_first") and not fact and partial_index is None
+            and len(found["targets"]) == 1 and not multiple_requests
+            and not (found["unknown"] or found["out_of_scope"])):
+        row_first = _spec_row_match(text, found["targets"][0], contexts)
+    generated = None
+    if row_first is not None:
+        # 표 직답 우선(2026-11-25 토큰 절약 실험, FrugalGPT 의 '싼 방법 먼저'): 사양표 한 행이 질문과
+        # 양방향으로 정확히 맞으면 그 행 하나와 초안만 짧은 확인 호출로 보낸다. 생성 모델이 초안을 확인하지
+        # 않으면 일반 경로로 넘어간다(그때는 호출 1회가 더 든다).
+        _, label, value, notes, row_chunk = row_first
+        model = found["targets"][0]
+        draft = " ".join([f"{model}의 {label} 항목은 {value}입니다.", *notes])
+        row_context = {**row_chunk, "prepared_answer": draft,
+                       "context_chunk_ids": [row_chunk["chunk_id"]], "citation_chunk_ids": [row_chunk["chunk_id"]]}
+        checked = _generator().generate(text, [row_context], found["targets"], trace)
+        if checked["status"] == "answered" and checked["used_evidence"] == [1]:
+            generated = {**checked, "issues": [*checked.get("issues", []), "spec_row_first"]}
+            contexts = [row_context]
+            if trace.retrieval is not None:
+                trace.retrieval["answer_route"] = "spec_row_first"
+                trace.retrieval["final_context_ids"] = [row_chunk["chunk_id"]]
+                trace.retrieval["context_chunk_ids"] = [[row_chunk["chunk_id"]]]
+                trace.retrieval["citation_chunk_ids"] = [[row_chunk["chunk_id"]]]
+    if generated is None:
+        generated = _generate_grounded(
+            remaining_question if partial_index else text, contexts, found["targets"], trace,
+        )
     if fact:
         if generated["status"] != "answered" or generated["answer"] != fact.answer or generated["used_evidence"] != [1]:
             generated.update(

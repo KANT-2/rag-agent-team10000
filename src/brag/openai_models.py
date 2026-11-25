@@ -148,7 +148,7 @@ def _compact_prompt(question: str, contexts: list[dict], detected_models: list[s
     document_labels = {"laser_ko": "레이저", "inkjet_ko": "잉크젯",
                        "laser_qsg_ko": "레이저 빠른 설정 가이드", "inkjet_qsg_ko": "잉크젯 빠른 설정 가이드"}
     for number, context in enumerate(contexts, 1):
-        path = " > ".join(context.get("section_path") or [])
+        path = " > ".join((context.get("section_path") or [])[-2:])   # 절 경로는 마지막 두 단계만
         doc = context.get("document_id") or ""
         lines.append(f"[근거 {number}] {document_labels.get(doc, doc)} PDF {context.get('page_pdf')} {path}")
         if not context.get("context_chunk_ids"):
