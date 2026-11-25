@@ -13,6 +13,7 @@ from .support_scope import explicit_feature_scope
 VALUE_QUESTION = r"(?:얼마(?:예요|인가요|입니까|야)?|몇\s*(?:kg|mb|gb)(?:인가요|입니까|예요|야)?|(?:알려\s*주(?:세요|실래요)|궁금(?:해요|합니다))|(?:무엇|뭐)(?:인가요|입니까|예요|야)?)"
 YES_NO = r"(?:하나요|합니까|해요|하나|해|됩니까|되나요|되나|되요|돼요|있나요|있습니까|있어요|있나)"
 LAN_NAME = r"(?:유선\s*lan(?:\s*\(이더넷\))?|이더넷(?:\s*\(유선\s*lan\))?|랜선(?:\s*\(유선\s*lan\))?)"
+LAN_STANDARD = re.compile(r"\b\d+Base-[A-Z]+\d*(?:\s*/\s*\d+Base-[A-Z]+\d*)*\b", re.IGNORECASE)
 FAX_RECEIVE = re.compile(
     r"팩스(?:를)?\s*(?:(?:받을|수신할)\s*수\s*" + YES_NO
     + r"|수신(?:이)?\s*가능(?:한가요|합니까|해요))"
@@ -140,8 +141,13 @@ def _fact(field: str, model: str, question: str, chunk: dict) -> ManualFact | No
             return None
         supported = model in scope
         value = "지원" if supported else "미지원"
-        verb = "지원합니다" if supported else "지원하지 않습니다"
-        return ManualFact(chunk, value, f"{model} 모델은 유선 LAN(이더넷)을 {verb}.")
+        if not supported:
+            answer = f"{model} 모델은 유선 LAN(이더넷)을 지원하지 않습니다."
+        else:
+            standard = LAN_STANDARD.search(raw)
+            detail = f"({standard[0]})" if standard else ""
+            answer = f"{model} 모델은 유선 LAN{detail}을 지원합니다."
+        return ManualFact(chunk, value, answer)
 
     if chunk.get("subsection") != "일반 사양" or label not in ROW_LABELS[field]:
         return None

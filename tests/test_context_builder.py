@@ -173,6 +173,34 @@ class FakeGenerator:
 
 
 class OfficialAnswerWithPageContexts(unittest.TestCase):
+    def test_single_spec_keeps_named_table_condition_when_ranked_below_page_cut(self):
+        conditions = [
+            ("인쇄", "470 W"),
+            ("복사", "480 W"),
+            ("피크", "920 W"),
+        ]
+        chunks = [
+            {**row(f"laser_ko:p0622:{i:03d}", 622, f"소비 전력 (평균) | {condition} | 약 {value}",
+                   sub="일반 사양"),
+             "cells": {"label": "소비 전력 (평균)", "condition": condition, "value": f"약 {value}"}}
+            for i, (condition, value) in enumerate(conditions, 1)
+        ]
+        by_id = {c["chunk_id"]: c for c in chunks}
+        ranking = [{"chunk_id": c["chunk_id"], "rank": i, "score": 4 - i} for i, c in enumerate(chunks, 1)]
+        generator = FakeGenerator()
+        with patch.object(op, "_chunks", return_value=(chunks, by_id)), \
+                patch.object(op, "_bm25") as bm25, patch.object(op, "_spec_bm25") as spec, \
+                patch.object(op, "_vector", return_value=FakeVector()), \
+                patch.object(op, "_page_index", return_value=PageIndex(chunks)), \
+                patch.object(op, "_generator", return_value=generator), \
+                patch.dict(op.CONFIG["retrieval"], {"context_mode": "page", "context_hits_per_page": 2,
+                                                   "context_page_chars": 1, "max_chunks_per_page": 1}):
+            bm25.return_value.search.return_value = ranking
+            spec.return_value.search.return_value = ranking
+            op.answer({"question": "MFC-L2805DW의 피크 소비 전력은 얼마입니까?"}, Trace())
+        self.assertIn(chunks[2]["chunk_id"], generator.contexts[0]["context_chunk_ids"])
+        self.assertIn("920 W", generator.contexts[0]["text"])
+
     def test_retrieved_ids_are_page_diverse_and_citation_is_anchor_page(self):
         bm25 = BM25Retriever(CHUNKS)
         spec = BM25Retriever([{**c, "text": op._spec_label_text(c)} for c in CHUNKS])
@@ -204,6 +232,22 @@ class OfficialAnswerWithPageContexts(unittest.TestCase):
 
 
 class ScopedTableRows(unittest.TestCase):
+    def test_single_request_requires_model_and_full_row_condition(self):
+        from brag.context_builder import named_table_rows
+
+        def power_row(i, condition, models):
+            return {**row(f"laser_ko:p0622:{i:03d}", 622, condition, models=models, sub="일반 사양"),
+                    "cells": {"label": "소비 전력 (평균)", "condition": condition, "value": "값"}}
+
+        anchor = power_row(1, "인쇄", ALL)
+        quiet = power_row(2, "복사 (저소음 모드)", ["MFC-L2805DW"])
+        options = {"exact_condition": True, "targets": ("MFC-L2805DW",)}
+        self.assertEqual(named_table_rows([anchor, quiet], anchor, "복사 소비 전력은?", **options), [])
+        question = "저소음으로 복사할 때 소비 전력은?"
+        self.assertEqual(named_table_rows([anchor, quiet], anchor, question, **options), [quiet["chunk_id"]])
+        self.assertEqual(named_table_rows([anchor, quiet], anchor, question,
+                         exact_condition=True, targets=("MFC-L2885DW",)), [])
+
     def test_for_requested_model_skip_explicit_region_exclusion(self):
         from brag.context_builder import scoped_table_rows
 

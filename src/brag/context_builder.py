@@ -53,23 +53,37 @@ def scoped_table_rows(page_chunks: list[dict], hits: list[str], targets: list[st
     return [cid for _, _, cid in sorted(matches)] if len(matches) >= 2 else []
 
 
-def named_table_rows(page_chunks: list[dict], anchor: dict, question: str) -> list[str]:
+def named_table_rows(page_chunks: list[dict], anchor: dict, question: str, *,
+                     exact_condition: bool = False, targets: tuple[str, ...] = ()) -> list[str]:
     """머리글을 공유하는 표에서 질문에 직접 나온 항목 이름이 있는 행을 찾는다."""
     anchor_cells = anchor.get("cells") or {}
     group = next(iter(anchor_cells.values()), None)
     if not group:
         return []
+    folded_question = question.casefold()
+    if exact_condition:
+        subject = re.sub(r"\([^)]*\)|\s+", "", group.casefold())
+        if (len(subject) < 2 or subject not in re.sub(r"\s+", "", folded_question)
+                or re.search(r"제외|말고|아닌", folded_question)):
+            return []
+    requested_models = set(targets)
     rows = []
     for chunk in page_chunks:
         values = list((chunk.get("cells") or {}).values())
-        if not values or values[0] != group:
+        if not values or values[0] != group or _group(chunk) != _group(anchor):
             continue
-        names = {word.casefold() for cell in values[1:] if cell and len(cell) <= 24
+        if exact_condition and requested_models and not requested_models.intersection(chunk.get("applicable_models") or ()):
+            continue
+        columns = values[1:-1] if exact_condition else values[1:]
+        names = {word.casefold() for cell in columns if cell and len(cell) <= 24
                  for word in re.findall(r"[가-힣A-Za-z]{2,}", cell)}
+        if exact_condition:
+            names.discard("모드")
         rows.append((chunk["chunk_id"], names))
     counts = Counter(name for _, names in rows for name in names)
-    folded_question = question.casefold()
-    return [cid for cid, names in rows if any(counts[name] == 1 and name in folded_question for name in names)]
+    return [cid for cid, names in rows
+            if any(counts[name] == 1 and name in folded_question for name in names)
+            and (not exact_condition or all(name in folded_question for name in names))]
 
 
 def alternative_table_rows(page_chunks: list[dict], anchor: dict, question: str, targets: list[str]) -> list[str]:

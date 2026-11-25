@@ -776,17 +776,21 @@ def retrieve(question: str, found: dict, trace: Trace, *, manual_chunk: dict | N
         # 같은 쪽에서 함께 걸린 청크(원래 RRF 순위 순). 생성 근거를 쪽 단위로 넓힐 때 중심으로 쓴다.
         page = page_of(chunk)
         item["page_hits"] = hits.get(page, [item["chunk_id"]])
-        if part_rankings and chunk.get("chunk_type") == "table_row":
+        if chunk.get("chunk_type") == "table_row":
             page_chunks = _page_index().pages[page]
-            scoped = scoped_table_rows(page_chunks, item["page_hits"], found["targets"], question)
+            scoped = scoped_table_rows(page_chunks, item["page_hits"], found["targets"], question) if part_rankings else []
             if scoped:
                 item["context_anchor_id"] = scoped[0]
                 item["page_hits"] = scoped
                 item["required_context_hits"] = min(3, len(scoped))
             else:
-                named = named_table_rows(page_chunks, chunk, question)
-                item["page_hits"] = list(dict.fromkeys(named + item["page_hits"]))
-                item["required_context_hits"] = min(3, len(set(named) | {item["chunk_id"]}))
+                named = named_table_rows(page_chunks, chunk, question, exact_condition=not part_rankings,
+                                         targets=tuple(found["targets"]))
+                if named:
+                    item["page_hits"] = list(dict.fromkeys(named + item["page_hits"]))
+                    item["required_context_hits"] = min(3, len(set(named) | {item["chunk_id"]}))
+                    if not part_rankings and len(named) == 1:
+                        item["context_anchor_id"] = named[0]
                 if asks_for_alternative:
                     options = alternative_table_rows(page_chunks, chunk, question, found["targets"])
                     if options:
@@ -910,7 +914,12 @@ def _generate_grounded(question: str, contexts: list[dict], models: list[str], t
     profile = CONFIG["generation"].get("context_profile")
     if profile == "budget":
         indices = _budget_context_indices(question, contexts, models)
-        result = generator.generate(question, [contexts[i] for i in indices], models, trace)
+        selected = [contexts[i] for i in indices]
+        if trace.retrieval is not None:
+            trace.retrieval["generation_context_chunk_ids"] = [
+                context.get("context_chunk_ids", [context["chunk_id"]]) for context in selected
+            ]
+        result = generator.generate(question, selected, models, trace)
         result["used_evidence"] = [indices[i - 1] + 1 for i in result["used_evidence"]]
         return result
     if profile != "adaptive":
