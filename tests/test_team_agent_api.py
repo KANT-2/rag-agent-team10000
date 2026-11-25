@@ -363,8 +363,9 @@ class UsageCallLog(unittest.TestCase):
         def answer_with_id(question, trace):
             out = fake_answer(question, trace)
             trace.calls.clear()
-            trace.add_call("gpt-6-luna", 1234, 256, request_id="resp_abc")
+            trace.add_call("gpt-6-luna", 1234, 256, request_id="req_abc", response_id="resp_abc")
             trace.add_call("gpt-6-luna", 10, 5)                       # 공급자 ID가 없는 호출
+            trace.add_failed_call("gpt-6-luna", "HTTP 503", "req_fail")  # usage 를 받지 못한 호출
             return out
 
         with tempfile.TemporaryDirectory() as d:
@@ -376,10 +377,13 @@ class UsageCallLog(unittest.TestCase):
             self.assertEqual(response.json()["usage"]["total_tokens"], 1234 + 256 + 10 + 5)   # 모든 호출 합산
             rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
             text = log.read_text(encoding="utf-8")
-        self.assertEqual([r["provider_request_id"] for r in rows], ["resp_abc", None])
-        self.assertEqual(rows[1]["internal_call_id"], "r-9#2")
+        used, failed = [r for r in rows if r["usage_received"]], [r for r in rows if not r["usage_received"]]
+        self.assertEqual([r["provider_request_id"] for r in used], ["req_abc", None])
+        self.assertEqual(used[0]["provider_response_id"], "resp_abc")
+        self.assertEqual(used[1]["internal_call_id"], "r-9#2")
+        self.assertEqual([(r["provider_request_id"], r["reason"]) for r in failed], [("req_fail", "HTTP 503")])
         self.assertTrue(all(r["called_at"] and r["request_id"] == "r-9" for r in rows))
-        self.assertEqual(sum(r["total_tokens"] for r in rows), 1505)
+        self.assertEqual(sum(r["total_tokens"] for r in used), 1505)                 # 실패 호출은 합계에 넣지 않음
         self.assertNotIn("전력", text)                                   # 질문·답변 원문은 남기지 않는다
         self.assertNotIn("920", text)
 

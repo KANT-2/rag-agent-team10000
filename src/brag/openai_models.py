@@ -307,8 +307,10 @@ class OpenAIResponseGenerator:
                 },
             )
         except (self.sdk.APITimeoutError, self.sdk.APIConnectionError) as exc:
+            trace.add_failed_call(self.model, f"연결·시간 초과: {type(exc).__name__}")
             raise RetryableError(f"OpenAI 생성 연결 오류: {exc}", stage="generation") from exc
         except self.sdk.APIStatusError as exc:
+            trace.add_failed_call(self.model, f"HTTP {exc.status_code}", getattr(exc, "request_id", None))
             if exc.status_code in RETRYABLE_HTTP_STATUS:
                 raise RetryableError(f"OpenAI 생성 서버 오류 {exc.status_code}", stage="generation") from exc
             raise GenerationError(f"OpenAI 생성 API 오류 {exc.status_code}") from exc
@@ -316,12 +318,16 @@ class OpenAIResponseGenerator:
         usage = getattr(response, "usage", None)
         input_tokens = getattr(usage, "input_tokens", None)
         output_tokens = getattr(usage, "output_tokens", None)
+        http_request_id = getattr(response, "_request_id", None)
+        if not isinstance(http_request_id, str):
+            http_request_id = None
         if type(input_tokens) is not int or input_tokens <= 0 or type(output_tokens) is not int or output_tokens < 0:
+            trace.add_failed_call(self.model, "응답에 유효한 usage 없음", http_request_id)
             raise GenerationError("OpenAI 응답에 유효한 입력·출력 사용량이 없습니다.")
         served_model = getattr(response, "model", self.model)
-        provider_id = getattr(response, "id", None)
+        response_id = getattr(response, "id", None)
         trace.add_call(served_model, input_tokens, output_tokens, purpose="generation", measured=True,
-                       request_id=provider_id if isinstance(provider_id, str) else None)
+                       request_id=http_request_id, response_id=response_id if isinstance(response_id, str) else None)
 
         if getattr(response, "status", "completed") != "completed":
             raise GenerationError(f"OpenAI 응답이 완료되지 않았습니다: {getattr(response, 'status', None)}")

@@ -194,15 +194,23 @@ def _log_usage(request_id: str, trace: Trace) -> None:
     질문·답변·근거 원문과 키는 남기지 않는다. 기록 실패가 응답을 막지는 않는다."""
     try:
         USAGE_LOG.parent.mkdir(parents=True, exist_ok=True)
+        snapshot = trace.snapshot()
         with USAGE_LOG.open("a", encoding="utf-8") as f:
-            for index, call in enumerate(trace.snapshot()["calls"], 1):
+            for index, call in enumerate(snapshot["calls"], 1):
                 f.write(json.dumps({
-                    "request_id": request_id, "call_index": index,
-                    "provider_request_id": call.get("request_id"),
+                    "request_id": request_id, "call_index": index, "usage_received": True,
+                    "provider_request_id": call.get("request_id"), "provider_response_id": call.get("response_id"),
                     "internal_call_id": f"{request_id}#{index}" if not call.get("request_id") else None,
                     "called_at": call.get("called_at"), "model": call["model"], "purpose": call.get("purpose"),
                     "input_tokens": call["input_tokens"], "output_tokens": call["output_tokens"],
                     "total_tokens": call["input_tokens"] + call["output_tokens"],
+                }, ensure_ascii=False) + "\n")
+            for index, call in enumerate(snapshot.get("failed_calls", []), 1):
+                f.write(json.dumps({
+                    "request_id": request_id, "failed_index": index, "usage_received": False,
+                    "provider_request_id": call.get("request_id"),
+                    "internal_call_id": f"{request_id}#failed{index}",
+                    "called_at": call.get("called_at"), "model": call["model"], "reason": call.get("reason"),
                 }, ensure_ascii=False) + "\n")
     except OSError:
         pass
