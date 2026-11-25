@@ -3,6 +3,46 @@
 import re
 
 FEATURE_SCOPE_SOURCES = {"table_cell_models", "subsection_scope", "adf_usage_section", "section_related_models"}
+# 소절 맨 위의 '이 기능은 MFC 모델에서 사용할 수 있습니다.'처럼 모델 이름 대신 묶음(MFC/DCP/HL)으로 쓴 범위 안내.
+# 조각 만들기(ingest.SUBSECTION_SCOPE_RE)는 모델 이름을 나열한 안내만 읽어서, 레이저 '팩스 사양' 행이 문서 기본값
+# (5개 모델 전부)으로 남아 팩스가 없는 HL·DCP 모델에 팩스 값을 답했다(2026-11-25 확인).
+FAMILY_SCOPE_RE = re.compile(r"^이 기능은\s*(?P<family>MFC|DCP|HL)\s*모델에서(?:만)?\s*사용할\s*수\s*있습니다")
+_PATCHABLE_SOURCES = {"document_default", "unresolved"}
+
+
+def _body(chunk: dict) -> str:
+    text = chunk.get("text") or ""
+    return text.split("\n", 1)[1].strip() if "\n" in text else text.strip()
+
+
+def apply_family_scope_notes(chunks: list[dict], targets_by_document: dict[str, list[str]]) -> list[dict]:
+    """묶음 범위 안내가 있는 소절의 행을 그 묶음 모델로 좁힌 새 조각 목록을 돌려준다(조각 파일은 그대로).
+
+    같은 문서·절 경로·소절이 이어지는 동안 적용한다(표가 다음 쪽으로 넘어가도 소절이 같으면 계속).
+    문서 기본값·미확인 행은 묶음 모델로 바꾸고(models_source=subsection_scope), 표 칸에 모델이 적힌 행은
+    그 목록과 묶음 모델의 교집합으로 둔다. 바꾼 조각에는 scope_patch='family_note' 를 남긴다.
+    """
+    out, key, scope = [], None, None
+    for chunk in chunks:
+        here = (chunk.get("document_id"), tuple(chunk.get("section_path") or ()), chunk.get("subsection") or "")
+        if here != key:
+            key, scope = here, None
+        note = FAMILY_SCOPE_RE.match(_body(chunk)) if chunk.get("chunk_type") == "text" else None
+        if note:
+            prefix = note["family"] + "-"
+            scope = [m for m in targets_by_document.get(chunk.get("document_id"), []) if m.startswith(prefix)]
+        if scope is None:
+            out.append(chunk)
+            continue
+        source = chunk.get("models_source")
+        if source in _PATCHABLE_SOURCES:
+            models = list(scope)
+        else:
+            models = [m for m in chunk.get("applicable_models") or [] if m in scope]
+        out.append({**chunk, "applicable_models": models,
+                    "models_source": "subsection_scope" if source in _PATCHABLE_SOURCES else source,
+                    "scope_patch": "family_note"})
+    return out
 MENU_TABLE = re.compile(r"^(?:설정|기능)\s*(?:표|테이블)")
 CODE = re.compile(r"[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*")
 UPPER_PREFIX = re.compile(r"^[A-Z]{2,}-")
