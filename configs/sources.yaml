@@ -3,6 +3,7 @@
 
 documents:
   - document_id: inkjet_ko
+    official_document_id: MAN-INKJET-CVT830      # RAG League 근거(document_id) 표기 (공지 #714·#720)
     document_type: user_manual_pdf
     title: "Brother 온라인 사용자 설명서 (잉크젯 공통 PDF)"   # 표지 제목 "온라인 사용자 설명서" (2026-11-20 확인)
     source_url: https://support.brother.com/g/s/id/htmldoc/mfc/cv_dcpt830dw/kor/PDF/PDF.pdf
@@ -13,6 +14,7 @@ documents:
     out_of_scope_models: [DCP-T535DW, DCP-T536DW, DCP-T735DW, MFC-T935DW]
 
   - document_id: laser_ko
+    official_document_id: MAN-LASER-CVL2508
     document_type: user_manual_pdf
     title: "Brother 온라인 사용자 설명서 (흑백 레이저 공통 PDF)"   # 표지 제목 "온라인 사용자 설명서" (2026-11-20 확인)
     source_url: https://support.brother.com/g/s/id/htmldoc/mfc/cv_dcpl2508dw/kor/PDF/PDF.pdf
@@ -20,6 +22,41 @@ documents:
     expected_pages: 633          # 발제문 기준, 실제 633쪽 확인
     target_models: [HL-L2464DW, DCP-L2605DW, DCP-L2640DW, MFC-L2805DW, MFC-L2885DW]
     out_of_scope_models: [HL-L2480DW, DCP-L2680DW, MFC-L2800DW, MFC-L2820DW, MFC-L2880DW, MFC-L2880DWXL, MFC-L2920DW]
+
+  # ── 빠른 설정 가이드 2종 (RAG League 공지 #714, BROTHER10-PUBLIC-v2, 2026-11-24 Day-2부터 공식 범위) ──
+  # companion_of: 같은 제품군의 사용자 설명서. 모델 → 문서 연결(models.document_for)은 설명서 기준으로 그대로 두고,
+  #   가이드는 "함께 검색하는 보조 문서"로만 쓴다(models.documents_for(..., companions=True)).
+  # expected_sha256 / expected_bytes: 운영진 공지 #714 에 적힌 값. 받은 파일이 다르면 fetch_sources.py 가 경고한다.
+  # 가이드 표지에는 대상이 아닌 형제 모델도 함께 나온다. 대상은 기존과 같은 10종이다(공지 #714).
+  - document_id: inkjet_qsg_ko
+    official_document_id: QSG-INKJET-CVT830
+    document_type: quick_setup_guide_pdf
+    companion_of: inkjet_ko
+    title: "Brother 빠른 설정 가이드 (잉크젯)"
+    layout: columns   # 쪽마다 2단: 왼쪽 단 → 오른쪽 단, 단계가 단·쪽을 넘어 이어짐 (src/brag/ingest.py guide_flow)
+    source_url: https://download.brother.com/welcome/doc101574/cv_dcpt830dw_kor_qsg_a.pdf
+    local_path: data/raw/inkjet_qsg_ko.pdf
+    expected_pages: 7
+    expected_bytes: 8463180
+    expected_sha256: 9c48b9b77861f38384c260dc3156bbc616ab35d113d21de8aad74b7b90891c10
+    target_models: [DCP-T530DW, DCP-T730DW, DCP-T830DW, DCP-T835DW, MFC-T930DW]
+    out_of_scope_models: [DCP-T535DW, DCP-T536DW, DCP-T735DW, MFC-T935DW]
+
+  - document_id: laser_qsg_ko
+    official_document_id: QSG-LASER-CVL2480
+    document_type: quick_setup_guide_pdf
+    companion_of: laser_ko
+    title: "Brother 빠른 설정 가이드 (흑백 레이저)"
+    layout: bands     # 단계 제목 줄(가로 띠)마다 영역, 같은 띠의 단계는 제목 x 위치로 나눔
+    source_url: https://download.brother.com/welcome/doc101432/cv_hll2480dw_kor_qsg.pdf
+    local_path: data/raw/laser_qsg_ko.pdf
+    expected_pages: 2
+    expected_bytes: 2087017
+    expected_sha256: 46ae3f930e39901434c11ebaf7dd18d31102f2bff567b783cf2aa074eb1ee43b
+    target_models: [HL-L2464DW, DCP-L2605DW, DCP-L2640DW, MFC-L2805DW, MFC-L2885DW]
+    # 가이드 표지의 형제 모델 (2026-11-25 표지 텍스트 확인). 설명서 표지에 없는 이름도 있다.
+    out_of_scope_models: [DCP-L2600D, DCP-L2625DW, DCP-L2680DW, HL-L2480DW, MFC-L2800DW, MFC-L2806DW, MFC-L2820DW,
+                          MFC-L2861DW, MFC-L2880DW, MFC-L2880DWXL, MFC-L2886DW, MFC-L2920DW]
 
 # 표지에 있어도 target_models 에 없는 모델은 색인·응답 대상에서 제외한다 (발제문 요구).
 # 질문 속 모델명 표기 변형(예: "T830", "dcp t830dw")은 src/brag/models.py 가 정식 이름으로 바꾼다.

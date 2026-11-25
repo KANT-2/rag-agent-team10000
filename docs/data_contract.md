@@ -1,5 +1,6 @@
-# 데이터 규약 (초안 v0.6)
+# 데이터 규약 (초안 v0.7)
 
+- v0.7 (2026-11-25, Claude · 안중섭 요청): 빠른 설정 가이드 2종(공지 #714)의 조각 형식을 2.1절에 추가했다. 가이드 조각은 별도 파일(`companion_chunks.jsonl`)에 두고, 설명서 조각 파일과 그 형식은 바꾸지 않았다.
 - v0.6 (2026-11-24): 생성 근거와 원본 청크 인용 규약을 명시했다.
 
 - v0.2 (2026-11-20, Claude): `관련 모델:` 줄이 없는 절을 전 모델 적용으로 단정하지 않는다. `unresolved`(미확인) 값을 추가했다(근거: 0절 실측, `docs/TEAM_TASK_GUIDE.md` 검증 기록).
@@ -37,7 +38,8 @@ PDF를 실제로 열어본 뒤 데이터 담당이 수정한다. 바꿀 때는 �
 
 | ID | 형식 | 예 |
 | --- | --- | --- |
-| document_id | `inkjet_ko`, `laser_ko` (`configs/sources.yaml`) | `laser_ko` |
+| document_id | `inkjet_ko`, `laser_ko` (사용자 설명서), `inkjet_qsg_ko`, `laser_qsg_ko` (빠른 설정 가이드) — `configs/sources.yaml` | `laser_ko` |
+| 공식 문서 ID | 대회 제출 근거에 쓰는 이름 (`sources.yaml` 의 `official_document_id`) | `MAN-LASER-CVL2508`, `QSG-INKJET-CVT830` |
 | chunk_id | `{document_id}:p{PDF쪽:04d}:{순번:03d}` | `laser_ko:p0123:002` |
 | 표 행 청크 | 일반 청크와 같은 규칙, `chunk_type: table_row` | `inkjet_ko:p0041:005` |
 
@@ -95,6 +97,45 @@ PDF를 실제로 열어본 뒤 데이터 담당이 수정한다. 바꿀 때는 �
   - 표 칸이 쪽 경계에서 잘리면 값 일부가 다음 행으로 넘어갈 수 있다.
   - 모델별 값 나열(`• (A) 값 • (B) 값`)은 나누지 않고 `unresolved` + `mentioned_models`로 둔다.
   - 그림 속 글자는 추출되지 않는다.
+
+### 2.1 빠른 설정 가이드 조각 (`data/processed/companion_chunks.jsonl`, 커밋 안 함)
+
+대상: `configs/sources.yaml` 에서 `companion_of` 가 있는 문서 2종(잉크젯 7쪽, 레이저 2쪽 — 공지 #714, BROTHER10-PUBLIC-v2).
+만드는 방법: `python scripts/build_chunks.py --companions-only` (기본 실행도 PDF 가 있으면 함께 만든다). 코드 `src/brag/ingest.py` 의
+`build_guide_chunks` + `src/brag/guide_symbols.py`, 설정 `configs/ingest.yaml` 의 `companion_*`. 2026-11-25 결과는 잉크젯 34개, 레이저 16개다.
+
+- **파일을 나눈 이유**: 설명서 조각 파일의 해시가 임베딩 저장본 이름이다. 가이드를 같은 파일에 넣으면 설명서 4,068개를 다시 임베딩해야 한다.
+  가이드는 별도 파일·별도 임베딩 저장본을 쓰고, 검색 때만 합친다(`retrieval.include_companion_documents`, 기본 false).
+- **레코드 형식**은 2절과 같고 다음만 다르다.
+
+| 필드 | 가이드 조각의 값 |
+| --- | --- |
+| `chunk_id` | `{document_id}:p{PDF쪽:04d}:{순번:03d}` (설명서와 같은 규칙) |
+| `document_type` | `quick_setup_guide_pdf` |
+| `chunker_version` | `qsg-0.1` (설명서 버전과 따로 올린다) |
+| `section_path` | `["빠른 설정 가이드", "N. 단계 제목"]`, 표지는 `["빠른 설정 가이드", "표지"]` |
+| `step` | 단계 번호(정수). 표지와 번호 없는 영역은 `null`. **가이드 조각에만 있는 필드** |
+| `subsection` | 단계 안의 작은 제목·`■` 표시 줄(예: 화면 종류별 안내). 없으면 `""` |
+| `chunk_type` | 항상 `text` (표 없음) |
+| `version` | manifest 의 서버 `Last-Modified`, 없으면 PDF sha256 앞 12자리 |
+| `text` | 첫 줄 `빠른 설정 가이드 > N. 단계 제목 [> 작은 제목] [모델 그룹]`, 다음 줄부터 본문 문단 |
+
+- **조각 경계**: 쪽·단계·작은 제목·모델 그룹이 바뀌거나 `companion_max_chars`(500자)를 넘으면 새 조각이다. 본문이 없는 단계(그림만 있는 단계)도 제목만으로 조각 하나를 남긴다.
+- **적용 모델**: 단계 안의 모델 목록 줄 아래는 `model_group`, 단계 제목이나 첫 문장이 모델을 한정하면 `section_related_models`,
+  "(무선 모델)"·"LCD 모델의 경우"처럼 기능으로만 한정하면 `unresolved`, 그 밖은 `document_default` 다. 표지의 형제 모델(대상 10종 밖)은 `applicable_models` 에 넣지 않는다.
+- **배치(layout)**: `sources.yaml` 의 `layout` 이 읽는 순서를 정한다. `columns`(잉크젯: 쪽마다 왼쪽 단 → 오른쪽 단, 두 단에 걸친 줄은 띠),
+  `bands`(레이저: 단계 제목 줄마다 가로 띠, 같은 띠의 단계는 제목 x 위치로 나눔).
+- **그림으로 인쇄된 기호** (글자 층에 없어 `guide_symbols` 가 도형에서 읽는다. 2026-11-25 가이드 2종 실측)
+
+| 기호 | 원본의 생김새 | 조각 본문 |
+| --- | --- | --- |
+| 버튼 화살표 | 어두운 작은 삼각형 (약 4.5×6.2pt) — 잉크젯 가이드 15곳 | `▲` `▼` `◀` `▶` 를 문장의 제자리에 넣는다 |
+| 본문 속 단계 번호 | 색 네모 안의 흰 숫자 그림 (약 12.7pt) — 레이저 가이드 5곳 | `7단계` 처럼 읽는다. 뒤 조사는 받침 없는 말에 맞춘다(을→를). 숫자 모양이 확실하지 않으면 넣지 않는다 |
+| 버튼·아이콘 그림 | 글줄 높이의 작은 그림 묶음·이미지 — 3곳 | 무슨 그림인지는 읽지 못한다. 뒤가 조사나 `>` 로 시작해 명사가 빠진 자리에만 `(아이콘)` 을 넣는다 |
+| 흐름 화살표 | 색 삼각형 `▶` (약 9.5×14.5pt), `bands` 배치 | 칸 경계로 쓴다. 한 줄이면 칸마다 위→아래로 읽고, 두 줄 이상(표 모양 흐름도)이면 줄마다 `칸 → 칸 → 칸` 한 문단(칸 안 여러 줄은 ` / `)으로 쓴다 |
+
+- **알려진 한계**: 아이콘의 뜻(홈, 무선 등)과 그림 속 글자는 읽지 못한다. 그림만 있는 하위 단계(예: 2-A, 2-B)는 내용이 없다.
+- **공식 근거 표기**: 가이드 조각을 인용하면 `document_id` 는 `QSG-INKJET-CVT830` / `QSG-LASER-CVL2480`, 쪽은 가이드 PDF 의 `page_pdf` 다(`app/team_agent_api.py`).
 
 ## 3. 검색 로그 (`runs/<run_id>/retrieval.jsonl`, 커밋 안 함)
 
