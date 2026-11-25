@@ -45,7 +45,7 @@ class InvokeRequest(BaseModel):
 
 
 class Evidence(BaseModel):
-    document_id: Literal["MAN-INKJET-CVT830", "MAN-LASER-CVL2508"]
+    document_id: Literal["MAN-INKJET-CVT830", "MAN-LASER-CVL2508", "QSG-INKJET-CVT830", "QSG-LASER-CVL2480"]
     pdf_page: int | None = Field(default=None, ge=1)
     title: str | None = None
     section: str | None = None
@@ -94,6 +94,9 @@ def _official_chunk_id(chunk_id: str) -> str:
 
         inkjet_ko:p0413:001
         → MAN-INKJET-CVT830#p413#01
+
+        inkjet_qsg_ko:p0003:002   (빠른 설정 가이드, 공지 #714)
+        → QSG-INKJET-CVT830#p3#02
 
     PDF 파싱, 청킹, 검색 결과의 원본 ID는 변경하지 않는다.
     """

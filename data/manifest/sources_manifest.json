@@ -47,7 +47,43 @@
         "MFC-L2885DW"
       ],
       "warnings": []
+    },
+    "inkjet_qsg_ko": {
+      "document_id": "inkjet_qsg_ko",
+      "source_url": "https://download.brother.com/welcome/doc101574/cv_dcpt830dw_kor_qsg_a.pdf",
+      "sha256": "9c48b9b77861f38384c260dc3156bbc616ab35d113d21de8aad74b7b90891c10",
+      "size_bytes": 8463180,
+      "pages": 7,
+      "expected_pages": 7,
+      "collected_at": "2026-11-25T14:08:50+09:00",
+      "server": {},
+      "target_models": [
+        "DCP-T530DW",
+        "DCP-T730DW",
+        "DCP-T830DW",
+        "DCP-T835DW",
+        "MFC-T930DW"
+      ],
+      "warnings": []
+    },
+    "laser_qsg_ko": {
+      "document_id": "laser_qsg_ko",
+      "source_url": "https://download.brother.com/welcome/doc101432/cv_hll2480dw_kor_qsg.pdf",
+      "sha256": "46ae3f930e39901434c11ebaf7dd18d31102f2bff567b783cf2aa074eb1ee43b",
+      "size_bytes": 2087017,
+      "pages": 2,
+      "expected_pages": 2,
+      "collected_at": "2026-11-25T14:08:50+09:00",
+      "server": {},
+      "target_models": [
+        "HL-L2464DW",
+        "DCP-L2605DW",
+        "DCP-L2640DW",
+        "MFC-L2805DW",
+        "MFC-L2885DW"
+      ],
+      "warnings": []
     }
   },
-  "updated_at": "2026-11-20T09:59:45+09:00"
+  "updated_at": "2026-11-25T15:29:29+09:00"
 }
