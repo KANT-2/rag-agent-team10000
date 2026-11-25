@@ -118,7 +118,7 @@ python scripts/build_chunks.py --companions-only                    # data/proce
 - 가이드 PDF가 없는 PC에서는 `python scripts/build_chunks.py`가 가이드를 건너뛰고 설명서 조각만 만듭니다. 설명서 조각 파일(`chunks.jsonl`)은 가이드 유무와 상관없이 같습니다.
 - 함께 검색하려면 `configs/official.yaml`의 `retrieval.include_companion_documents`를 `true`로 바꿉니다. 기본값은 `false`이고, 실제 API로 켠 쪽과 끈 쪽을 비교한 뒤 팀이 정합니다.
 - 가이드는 글이 아니라 그림으로 인쇄된 기호(버튼 화살표 ▲▼◀▶, 단계 번호, 순서 화살표)가 많아 따로 읽어 문장에 넣습니다. 규칙과 한계는 [docs/data_contract.md](docs/data_contract.md) 2.1절에 있습니다.
-- 2026-11-25 기준 결과: 잉크젯 34개, 레이저 16개
+- 2026-11-25 기준 결과: 잉크젯 35개, 레이저 17개
 
 ## 검색해 보기
 

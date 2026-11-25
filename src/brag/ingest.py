@@ -514,10 +514,14 @@ def extract_pages(pdf_path: Path) -> list[dict]:
 #   4) 단계 제목마다 끊는다. 모델 목록 줄 아래는 그 모델 전용(model_group), 단계 제목·첫 문장의 모델 한정은
 #      단계 전체(section_related_models)로 둔다. 조각은 쪽·단계·소제목·모델 그룹이 바뀌거나 max_chars 를 넘으면 새로 시작한다.
 #   5) 글자가 아닌 그림 기호는 guide_symbols 가 읽어 준다: 버튼 화살표(▲▼◀▶)와 본문 속 단계 번호 상자("7단계")는
-#      문장의 제자리에 넣고, 무슨 그림인지 알 수 없는 버튼 그림은 조사 앞 빈자리에 "(아이콘)" 으로 표시한다.
+#      문장의 제자리에 넣는다. 버튼 그림은 조사 앞 빈자리에 넣되, 모양을 적어 둔 3개는 이름("▼(Wi-Fi)", "홈(아이콘)",
+#      "Wi-Fi(아이콘)")으로, 그 밖은 "(아이콘)" 으로 표시한다.
 #      bands 영역에서 오른쪽 방향 흐름 화살표(▶)는 칸 경계다: 한 줄이면 칸 순서로, 두 줄 이상(표 모양 흐름도)이면
 #      줄마다 "칸 → 칸 → 칸" 한 문단으로 읽는다.
-# 알려진 한계: 아이콘이 무슨 그림인지(홈, 무선 등)는 읽지 못한다. 그림 속 글자와 그림만 있는 하위 단계(2-A, 2-B)는 내용이 없다.
+#   6) 쪽 맨 아래 색 띠에 흰 글자로 인쇄된 맺음 안내(온라인 사용자 설명서 안내)는 단계 본문이 아니므로 "안내" 절의
+#      제 조각으로 낸다. 그 아래의 쪽 번호·저작권·문서 코드 줄만 버린다.
+# 알려진 한계: 아이콘은 guide_symbols.KNOWN_ICONS 에 모양을 적어 둔 것만 읽는다. 그 밖의 그림 속 글자와 그림만 있는
+#   하위 단계(2-A, 2-B)는 내용이 없다.
 
 GUIDE_STEP_FONT = "BrotherNum"      # 잉크젯 가이드의 단계 번호 상자 글꼴: 글자 a, b, c … 가 1, 2, 3 … 으로 보인다
 GUIDE_ARROW_FONT = "ZapfDingbat"    # 모델 목록 → 하위 단계(2-A) 화살표
@@ -527,6 +531,9 @@ GUIDE_SUBHEADING_SIZE = 11.5        # 굵은 작은 제목(연결이 안 됩니�
 GUIDE_COVER_SIZE = 18.0             # 표지 제목
 GUIDE_STEP_DIGIT_SIZE = 18.0        # 레이저 가이드의 단계 번호(24pt 숫자 줄)
 GUIDE_FOOTER_RATIO = 0.95           # 쪽 높이의 이 비율보다 아래는 쪽 번호·저작권·문서 코드 줄
+GUIDE_CLOSING_RATIO = 0.9           # 이 비율보다 아래에 흰 글자로 인쇄된 한글 줄 = 쪽 맨 아래 색 띠의 맺음 안내(문서 공통)
+GUIDE_BAND_TEXT_COLOR = 0xFFFFFF    # 색 띠 위 글자색(흰색)
+GUIDE_CLOSING_TITLE = "안내"        # 맺음 안내 조각의 절 제목
 GUIDE_ROW_GAP = 15.0                # 같은 높이에서 버튼 그림 때문에 끊긴 조각("2." + 본문) 사이 최대 간격(pt)
 GUIDE_ROW_OVERLAP = 1.5             # 기호를 붙인 줄은 앞 조각과 이만큼 겹쳐도 같은 줄로 잇는다
 GUIDE_ROUTE_GAP = 90.0              # "모델 목록        → 2-B" 처럼 화살표로 시작하는 조각은 더 멀어도 같은 줄
@@ -573,6 +580,7 @@ class Box:
     last_x1: float | None = None
     last_y0: float | None = None
     lines: int = 1
+    closing: bool = False            # 쪽 맨 아래 색 띠의 맺음 안내 문장 (단계 본문이 아니다)
 
     def __post_init__(self):
         if self.first_x0 is None:
@@ -679,7 +687,7 @@ def _attach_symbols(lines: list[dict], symbols: list[Symbol]) -> None:
     - 줄 안의 빈자리(글자 사이)에 있으면 그 x 위치에 넣는다.
     - 기호 바로 오른쪽에서 줄이 시작하면 그 줄의 첫머리, 줄 끝 바로 뒤에 있으면 그 줄의 끝에 붙인다.
     - 글자와 겹치는 그림(그림 속 번호 동그라미 등)은 기호가 아니다.
-    - 아이콘은 무슨 그림인지 모르므로, 뒤 글이 조사나 '>' 로 시작해 명사가 빠진 자리일 때만 "(아이콘)" 을 넣는다.
+    - 아이콘은 뒤 글이 조사나 '>' 로 시작해 명사가 빠진 자리일 때만 넣는다(아는 모양이면 이름, 아니면 "(아이콘)").
     """
     for sym in sorted((s for s in symbols if s.kind in {"arrow", "step", "icon"}), key=lambda s: (s.x0, s.y0)):
         rows = [ln for ln in lines if ln["bbox"][1] - 1 <= sym.cy <= ln["bbox"][3] + 1
@@ -724,6 +732,7 @@ def _finish_step_marks(text: str) -> str:
 
 def guide_lines(page: pymupdf.Page, page_no: int, symbols: list[Symbol] | None = None) -> list[Box]:
     """쪽의 글자 줄. 잡음 줄(쪽 번호·문서 코드·그림 속 번호·아래 여백)은 뺀다.
+    쪽 맨 아래 색 띠에 흰 글자로 인쇄된 한글 문장(온라인 사용자 설명서 안내)은 남기고 closing 으로 표시한다.
 
     잉크젯 가이드: 단계 번호 글꼴로 시작하고 큰 글자가 이어지는 줄은 단계 제목(step)으로 표시한다.
     글자 크기·굵기는 글자 수가 가장 많은 조각을 따른다(번호 "1." 만 큰 줄을 본문으로 보려고).
@@ -748,11 +757,13 @@ def guide_lines(page: pymupdf.Page, page_no: int, symbols: list[Symbol] | None =
         if not text or not visible:
             continue
         x0, y0, x1, y1 = entry["bbox"]
-        if y0 > bottom:
-            continue
         main = max(visible, key=lambda p: len(p[1].strip()))[0]
+        closing = (y0 > page.rect.height * GUIDE_CLOSING_RATIO and main.get("color") == GUIDE_BAND_TEXT_COLOR
+                   and bool(re.search(r"[가-힣]", text)))
+        if y0 > bottom and not closing:
+            continue
         box = Box(page_no, round(x0, 1), round(y0, 1), round(x1, 1), round(y1, 1), round(main["size"], 1),
-                  text, main["font"], _is_bold(main["font"]), soft_end=raw[-1:].isspace())
+                  text, main["font"], _is_bold(main["font"]), soft_end=raw[-1:].isspace(), closing=closing)
         first, rest = visible[0][0], visible[1:]
         if (first["font"].startswith(GUIDE_STEP_FONT) and first["size"] >= 6.5 and rest
                 and max(span["size"] for span, _ in rest) >= GUIDE_HEADING_SIZE):
@@ -1100,10 +1111,14 @@ def guide_flow(pdf: pymupdf.Document, layout: str) -> list[Box]:
     flow: list[Box] = []
     seen_step = False
     for page, boxes, connectors in pages:
+        closing = [b for b in boxes if b.closing]       # 맺음 안내는 단·띠에 넣지 않고 쪽의 마지막 영역으로 둔다
+        boxes = [b for b in boxes if not b.closing]
         if layout == "columns":
             regions = _column_regions(boxes, page.rect.width / 2, origins)
         else:
             regions = _band_regions(boxes, before_first_step=not seen_step, connectors=connectors)
+        if closing:
+            regions.append((_merge_paragraphs(closing), min(b.x0 for b in closing)))
         for number, (items, origin) in enumerate(regions):
             for b in items:
                 b.col, b.col_x0 = number, origin
@@ -1204,6 +1219,15 @@ def build_guide_chunks(doc: dict, manifest_entry: dict | None = None, max_chars:
             emit(cur["page"], [])
 
     for b in flow:
+        if b.closing:      # 쪽 맨 아래 띠의 맺음 안내: 단계에 넣지 않고 제 조각으로 낸다(단계는 그대로 이어진다)
+            end_note()
+            flush()
+            held = (cur, sub, group)
+            cur, sub, group = ({"step": None, "title": GUIDE_CLOSING_TITLE, "models": None, "page": b.page,
+                                "chunks": 0, "has_text": True, "cover": False}, None, None)
+            emit(b.page, [b.text])
+            cur, sub, group = held
+            continue
         if b.step is not None or (_is_heading(b) and b.size < GUIDE_COVER_SIZE and cur["step"] is None
                                   and not any(s["step"] is not None for s in sections)):
             close_section()

@@ -36,9 +36,9 @@ class Sketch:
         self.doc = pymupdf.open()
         self.page = self.doc.new_page(width=width, height=height)
 
-    def text(self, x, y, s, size=9.0, font="korea"):
-        """(x, y) 에 글자를 쓰고 그 줄의 오른쪽 끝 x 를 돌려준다."""
-        self.page.insert_text((x, y), s, fontname=font, fontsize=size)
+    def text(self, x, y, s, size=9.0, font="korea", color=None):
+        """(x, y) 에 글자를 쓰고 그 줄의 오른쪽 끝 x 를 돌려준다. color 를 주면 그 색(색 띠 위 흰 글자 등)으로 쓴다."""
+        self.page.insert_text((x, y), s, fontname=font, fontsize=size, **({"color": color} if color else {}))
         ends = [line["bbox"][2] for block in self.page.get_text("dict")["blocks"] for line in block.get("lines", [])
                 if abs(line["bbox"][3] - (y + 0.2 * size)) < 0.6 * size]
         return max(ends)       # 같은 높이에서는 늘 왼쪽부터 쓰므로 가장 오른쪽 끝이 방금 쓴 글의 끝
@@ -161,6 +161,66 @@ class GuideSymbols(unittest.TestCase):
         sketch.rect(99, 105.5, 7, 4, GRAY)
         found = page_symbols(sketch.page)
         self.assertEqual([(s.kind, s.text) for s in found], [("icon", "(아이콘)")])
+
+
+def icon_shape(sketch):
+    """page_symbols 가 아이콘으로 본 첫 그림의 모양을 KNOWN_ICONS 에 적는 형식(16진수 16줄)으로."""
+    seen = []
+    with patch.object(gs, "read_icon", side_effect=lambda page, rect, known=None: seen.append(gs.icon_grid(page, rect))):
+        page_symbols(sketch.page)
+    return tuple(f"{row:04x}" for row in seen[0])
+
+
+class KnownIcons(unittest.TestCase):
+    """글줄 안 버튼 그림 가운데 모양을 적어 둔 것만 이름으로 읽는다."""
+
+    def test_known_shape_is_read_and_other_shapes_stay_unnamed(self):
+        sketch = Sketch()
+        sketch.icon(100, 100)                                       # 회색 네모 + 흰 삼각형
+        known = (("집(아이콘)", icon_shape(sketch)),)
+        with patch.object(gs, "KNOWN_ICONS", known):
+            self.assertEqual([(s.kind, s.text) for s in page_symbols(sketch.page)], [("icon", "집(아이콘)")])
+            other = Sketch()
+            other.triangle(100, 100, "up", w=5.3, h=5.0)            # 전혀 다른 그림
+            other.rect(99, 105.5, 7, 4, GRAY)
+            self.assertEqual([(s.kind, s.text) for s in page_symbols(other.page)], [("icon", "(아이콘)")])
+
+    def test_two_different_names_with_the_same_shape_are_not_guessed(self):
+        sketch = Sketch()
+        sketch.icon(100, 100)
+        shape = icon_shape(sketch)
+        with patch.object(gs, "KNOWN_ICONS", (("가(아이콘)", shape), ("나(아이콘)", shape))):
+            self.assertEqual([s.text for s in page_symbols(sketch.page)], ["(아이콘)"])
+        with patch.object(gs, "KNOWN_ICONS", (("가(아이콘)", shape), ("가(아이콘)", shape))):
+            self.assertEqual([s.text for s in page_symbols(sketch.page)], ["가(아이콘)"])
+
+    def test_without_known_shapes_nothing_is_named(self):
+        sketch = Sketch()
+        sketch.icon(100, 100)
+        with patch.object(gs, "KNOWN_ICONS", ()):
+            self.assertEqual([s.text for s in page_symbols(sketch.page)], ["(아이콘)"])
+
+    def test_listed_shapes_are_well_formed_and_far_apart(self):
+        shapes = []
+        for text, rows in gs.KNOWN_ICONS:
+            self.assertTrue(text.strip())
+            self.assertEqual(len(rows), gs.ICON_GRID)
+            self.assertTrue(all(len(row) == 4 for row in rows), text)
+            shapes.append(tuple(int(row, 16) for row in rows))
+        for i, a in enumerate(shapes):
+            self.assertEqual(gs.icon_score(a, a), 1.0)
+            for b in shapes[i + 1:]:
+                self.assertLess(gs.icon_score(a, b), gs.ICON_MIN_SCORE - gs.ICON_MIN_MARGIN)
+        self.assertEqual(gs.icon_score((0,) * gs.ICON_GRID, (0,) * gs.ICON_GRID), 0.0)
+
+    def test_known_icon_name_goes_into_the_sentence(self):
+        sketch = Sketch()
+        end = sketch.icon(20, 100)
+        sketch.text(end, 100, "를 누릅니다.")
+        end = sketch.icon(20, 130)
+        sketch.text(end, 130, " > [찾기]를 누릅니다.")
+        with patch.object(gs, "KNOWN_ICONS", (("홈(아이콘)", icon_shape(sketch)),)):
+            self.assertEqual(lines_of(sketch), ["홈(아이콘)를 누릅니다.", "홈(아이콘) > [찾기]를 누릅니다."])
 
 
 def lines_of(sketch):
@@ -381,6 +441,49 @@ class GuideChunksEndToEnd(unittest.TestCase):
         self.assertEqual(self.bodies(3)[0].split("\n"), [
             "아래 순서로 진행합니다. 화살표를 따라 오른쪽으로 읽으십시오.",
             "이름을 적어 둡니다.", "이름을 모르면 관리자에게 묻습니다.", "메뉴에서 찾기를 누릅니다.", "암호를 입력합니다."])
+
+
+class ClosingBand(unittest.TestCase):
+    """쪽 맨 아래 색 띠의 맺음 안내(흰 글자 문장)는 버리지 않고, 단계 본문과 따로 "안내" 조각으로 낸다."""
+
+    def build(self, layout, band_y):
+        sketch = Sketch()
+        sketch.step(1, 60, "전원 켜기")
+        sketch.text(20, 100, "전원 버튼을 누릅니다.")
+        sketch.rect(20, 300, 300, 16, BLUE)
+        sketch.text(24, 311, "가운데 띠의 흰 글자도 이 단계의 본문입니다.", color=WHITE)     # 쪽 가운데: 맺음 안내가 아니다
+        sketch.rect(0, band_y - 11, 600, 16, BLUE)
+        sketch.text(20, band_y, "자세한 내용은 온라인 설명서를 참조하십시오.", color=WHITE)
+        sketch.text(430, band_y, "© 2099 Test Ltd. All rights reserved.", font="helv", color=WHITE)
+        sketch.text(20, 792, "아래 여백의 검은 글자는 본문이 아닙니다.")
+        sketch.text(300, 792, "3", font="helv")
+        with tempfile.TemporaryDirectory() as tmp:
+            sketch.save(tmp)
+            doc = {"document_id": "test_qsg", "document_type": "quick_setup_guide_pdf", "title": "가짜 가이드",
+                   "source_url": None, "local_path": "guide.pdf", "target_models": TARGETS, "layout": layout}
+            chunks, stats = build_guide_chunks(doc, None, 500, "qsg-test", Path(tmp))
+        return chunks, stats
+
+    def check(self, layout, band_y):
+        chunks, stats = self.build(layout, band_y)
+        closing = [c for c in chunks if c["section_title"] == "안내"]
+        self.assertEqual([c["text"] for c in closing], ["빠른 설정 가이드 > 안내\n자세한 내용은 온라인 설명서를 참조하십시오."])
+        self.assertEqual(closing[0]["chunk_id"], chunks[-1]["chunk_id"])          # 그 쪽의 마지막 조각
+        self.assertIsNone(closing[0]["step"])
+        self.assertEqual((closing[0]["models_source"], closing[0]["applicable_models"]), ("document_default", TARGETS))
+        steps = [c for c in chunks if c["step"] == 1]
+        self.assertEqual([c["text"].split("\n")[1:] for c in steps],
+                         [["전원 버튼을 누릅니다.", "가운데 띠의 흰 글자도 이 단계의 본문입니다."]])
+        everything = "\n".join(c["text"] for c in chunks)
+        for dropped in ("All rights reserved", "아래 여백의 검은 글자", "\n3"):
+            self.assertNotIn(dropped, everything)
+        self.assertEqual(stats["steps"], 1)
+
+    def test_band_inside_the_bottom_margin_is_kept_as_its_own_chunk(self):
+        self.check("bands", 781)       # 쪽 높이의 96% (레이저 가이드처럼 쪽 번호 자리에 있는 띠)
+
+    def test_band_above_the_bottom_margin_leaves_the_step(self):
+        self.check("columns", 735)     # 쪽 높이의 91% (잉크젯 가이드처럼 두 단을 가로지르는 띠)
 
 
 if __name__ == "__main__":
