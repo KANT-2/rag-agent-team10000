@@ -1000,3 +1000,23 @@ class CompanionDocumentSearch(unittest.TestCase):
         self.assertEqual(top.count("laser_ko"), 2)       # 부족한 레이저 설명서 청크 2개가 올라온다
         self.assertIn("inkjet_qsg_ko", top)               # 순위가 가장 높던 가이드 청크는 남는다
 
+
+
+class CitationContextsAfterPruning(unittest.TestCase):
+    """PR #32 리뷰: 생성 모델에 줄인 근거를 보냈으면, 인용도 실제로 보낸 묶음의 청크에서만 만든다."""
+
+    def test_model_answer_cites_only_sent_chunks(self):
+        from brag.official_pipeline import citation_contexts
+        original = [{"chunk_id": "a:p0001:001", "citation_chunk_ids": ["a:p0001:001"]},
+                    {"chunk_id": "a:p0622:002", "citation_chunk_ids": ["a:p0622:002", "a:p0622:003"]}]
+        sent = {2: {**original[1], "citation_chunk_ids": ["a:p0622:002"]}}
+        cited = citation_contexts(original, sent, [])
+        self.assertEqual(cited[1]["citation_chunk_ids"], ["a:p0622:002"])   # 빠진 p0622:003 은 인용하지 않는다
+        self.assertIs(cited[0], original[0])                                 # 보내지 않은 번호는 원래 묶음
+
+    def test_code_rescued_answer_keeps_original_contexts(self):
+        from brag.official_pipeline import citation_contexts
+        original = [{"chunk_id": "a:p0622:002", "citation_chunk_ids": ["a:p0622:002", "a:p0622:003"]}]
+        sent = {1: {**original[0], "citation_chunk_ids": ["a:p0622:002"]}}
+        self.assertIs(citation_contexts(original, sent, ["spec_row_restored"]), original)
+        self.assertIs(citation_contexts(original, None, []), original)

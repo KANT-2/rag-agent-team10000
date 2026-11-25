@@ -88,6 +88,7 @@ PDF를 실제로 열어본 뒤 데이터 담당이 수정한다. 바꿀 때는 �
 
 - `applicable_models`는 **대상 10개 모델만** 담는다. 교집합이 비면 `[]` + `excluded_reason`이다. 이런 조각은 "이 모델에는 없는 기능" 질문의 근거라서 지우지 않는다.
 - `subsection_scope`는 다음 절, 소제목 또는 모델 그룹에서 초기화한다. 본문 중간의 모델 언급은 기존 규칙으로 처리한다.
+- 읽을 때 보정(2026-11-26, Claude · 조영우 요청): 소절 첫 본문이 모델 이름 대신 묶음으로 쓴 안내("이 기능은 MFC 모델에서 사용할 수 있습니다.", 레이저 PDF 625쪽 팩스 사양)이면, 공식 파이프라인이 청크를 읽을 때(`support_scope.apply_family_scope_notes`) 같은 문서·절 경로·소절이 이어지는 동안의 `document_default`·`unresolved` 행을 그 묶음 대상 모델로 바꾸고 `models_source=subsection_scope`로 둔다. `table_cell_models` 행은 그 목록 ∩ 묶음 모델이다. 바꾼 청크에는 `scope_patch: "family_note"`가 붙는다. `chunks.jsonl`과 임베딩 저장본은 바뀌지 않는다(현재 해당 소절은 레이저 팩스 사양 하나, 19개 청크).
 - `models_source_page_pdf`는 `adf_usage_section` 청크에만 기록한다. 잉크젯 PDF 458쪽 사양의 모델 범위는 PDF 64쪽에서 가져온다. 청크 본문을 인용할 때는 기존 `page_pdf`를 사용한다.
 - **검색·답변 담당 주의**: "X 모델에서 ○○ 되나요?" 질문은 **X가 빠진 조각이 '안 된다'의 근거**다.
   - 예: ADF 절의 관련 모델에 DCP-T530DW가 없다.
@@ -187,6 +188,7 @@ PDF를 실제로 열어본 뒤 데이터 담당이 수정한다. 바꿀 때는 �
 | `context_chunk_ids` | `list[list[str]]` | 각 생성 근거를 구성하는 원본 청크 ID 목록 |
 | `citation_chunk_ids` | `list[list[str]]` | 각 생성 근거에서 인용 가능한 원본 청크 ID 목록. 앵커 우선, 중복 ID 제거 |
 | `restored_spec_chunk_id` | `str` | 생성 이후 사양표 행에서 답을 복원한 경우, 값을 가져온 원본 행의 청크 ID |
+| `generation_context_chunk_ids` | `list[list[{context_number, chunk_ids}]]` | (budget 경로, 2026-11-25) 생성 호출마다 실제로 보낸 근거. `context_number`는 위 세 필드의 1부터 센 근거 번호, `chunk_ids`는 근거 줄이기(`context_prune_from_rank`)·더하기(`context_match_chars`) 뒤 청크 ID. 생성 모델이 쓴 답의 인용은 이 청크에서만 만든다. 단, 코드가 원래 근거에서 찾아 만든 답(사양 행 구제·범위 제외·직접 사양·표 사실·부분 사실)과 미지원 답의 범위 쪽 보강(`_complete_alternative_citation`)은 원래 근거 묶음을 쓴다 |
 
 - 생성 근거의 세 목록은 모델에 전달한 순서에 대응한다.
 - 청크 단위 근거는 별도 구성 정보가 없으면 대표 청크 ID 하나를 사용한다.
