@@ -1123,10 +1123,10 @@ def retrieve(question: str, found: dict, trace: Trace, *, manual_chunk: dict | N
     return final
 
 
-def _contexts(final: list[dict], by_id: dict) -> list[dict]:
+def _contexts(final: list[dict], by_id: dict, targets: list[str] | tuple = ()) -> list[dict]:
     """생성 모델에 줄 근거. context_mode=page 이면 final 의 쪽마다 근거 1개(같은 쪽 행·안내문·각주를
     context_page_chars 글자까지), chunk 이면 예전처럼 청크 그대로. page 묶음의 공식 evidence는
-    묶음에 포함된 원본 청크의 위치를 보존한다."""
+    묶음에 포함된 원본 청크의 위치를 보존한다. targets(질문 모델)는 빠른 설정 가이드의 모델 묶음 고르기에만 쓴다."""
     cfg = CONFIG["retrieval"]
     selected = final[:cfg["context_k"]]
     if cfg.get("context_mode", "chunk") == "page":
@@ -1140,6 +1140,7 @@ def _contexts(final: list[dict], by_id: dict) -> list[dict]:
             continuation_chars=int(cfg.get("context_continuation_chars", 0) or 0),
             top_pages=int(cfg.get("context_top_pages", 0) or 0),
             top_page_chars=int(cfg.get("context_top_page_chars", 0) or 0),
+            variant_models=tuple(targets) if _use_companions() else (),
         )
     return [by_id[item["chunk_id"]] for item in selected]
 
@@ -1376,7 +1377,7 @@ def answer(question: dict, trace: Trace) -> dict:
         }
 
     _, by_id = _chunks()
-    contexts = [{**fact.chunk, "prepared_answer": fact.answer}] if fact else _contexts(final, by_id)
+    contexts = [{**fact.chunk, "prepared_answer": fact.answer}] if fact else _contexts(final, by_id, found["targets"])
     if not lookup and len(found["targets"]) == 1 and CONFIG["generation"].get("context_profile") == "budget":
         contexts = _exclude_competing_spec_rows(text, found["targets"][0], contexts, by_id)
     partial_index = None

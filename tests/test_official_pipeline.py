@@ -888,6 +888,30 @@ class CompanionDocumentSearch(unittest.TestCase):
             for cached in (op._main_chunks, op._companion_chunks):
                 cached.cache_clear()
 
+    def test_guide_model_group_is_chosen_only_when_companions_are_on(self):
+        from brag import official_pipeline as op
+        from brag.context_builder import PageIndex
+
+        def piece(seq, text, models):
+            return {"chunk_id": f"inkjet_qsg_ko:p0006:{seq:03d}", "document_id": "inkjet_qsg_ko", "page_pdf": 6,
+                    "page_pdf_end": 6, "section_path": ["빠른 설정 가이드", "13. 시험 단계"], "subsection": "", "step": 13,
+                    "chunk_type": "text", "applicable_models": models, "models_source": "model_group",
+                    "text": f"빠른 설정 가이드 > 13. 시험 단계\n{text}"}
+
+        chunks = [piece(1, "DCP 조작", ["DCP-T830DW"]), piece(2, "MFC 조작", ["MFC-T930DW"])]
+        by_id = {c["chunk_id"]: c for c in chunks}
+        final = [{"chunk_id": chunks[0]["chunk_id"]}]
+        page = {"context_mode": "page", "context_k": 5, "context_page_chars": 10}
+        with patch.object(op, "_page_index", return_value=PageIndex(chunks)):
+            with patch.dict(op.CONFIG["retrieval"], page, include_companion_documents=True):
+                on = op._contexts(final, by_id, ["MFC-T930DW"])[0]
+            with patch.dict(op.CONFIG["retrieval"], page, include_companion_documents=False):
+                off = op._contexts(final, by_id, ["MFC-T930DW"])[0]
+        self.assertEqual(on["chunk_id"], "inkjet_qsg_ko:p0006:002")     # 질문 모델(MFC)용 묶음으로 바뀜
+        self.assertIn("MFC 조작", on["text"])
+        self.assertNotIn("DCP 조작", on["text"])
+        self.assertEqual(off["chunk_id"], "inkjet_qsg_ko:p0006:001")    # 스위치가 꺼져 있으면 기존 그대로
+
     def test_merged_vector_index_keeps_each_file_cache(self):
         import numpy as np
 
