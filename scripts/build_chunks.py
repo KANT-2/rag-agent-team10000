@@ -4,7 +4,8 @@
     python scripts/build_chunks.py --manuals-only      # 설명서만 (data/processed/chunks.jsonl)
     python scripts/build_chunks.py --companions-only   # 빠른 설정 가이드만 (data/processed/companion_chunks.jsonl)
 
-기본 실행은 예전처럼 설명서 조각을 만든다. 가이드 PDF가 아직 없으면 가이드는 건너뛰고 그렇게 알린다.
+기본 실행은 예전처럼 설명서 조각을 만든다. 가이드 PDF가 아직 없으면 가이드는 건너뛰고 그렇게 알린다(종료 코드 0).
+가이드 PDF가 있는데 팀 manifest 와 다르거나 기록이 없으면 건너뛰지 않고 멈춘다(종료 코드 1).
 
 1. data/raw/ 의 PDF가 팀 manifest 와 같은 파일인지(sha256) 먼저 확인한다. 다르면 멈춘다.
 2. src/brag/ingest.py 규칙으로 조각을 만든다 (Git 제외, 원문 포함).
@@ -40,19 +41,24 @@ def sha256(path: Path) -> str:
     return h.hexdigest()
 
 
-def missing_inputs(docs: list[dict], manifest: dict) -> list[str]:
-    """조각을 만들 수 없는 이유(문서마다 한 줄). 빈 목록이면 모두 준비됨."""
+def input_problems(docs: list[dict], manifest: dict) -> list[tuple[str, str]]:
+    """조각을 만들 수 없는 이유 목록 [(종류, 설명)]. 종류: absent(PDF 없음) / invalid(기록 없음·해시 다름). 비면 모두 준비됨."""
     problems = []
     for d in docs:
         doc_id = d["document_id"]
         pdf = ROOT / d["local_path"]
         if not pdf.exists():
-            problems.append(f"[{doc_id}] PDF 없음 → 먼저 python scripts/fetch_sources.py")
+            problems.append(("absent", f"[{doc_id}] PDF 없음 → 먼저 python scripts/fetch_sources.py"))
         elif doc_id not in manifest:
-            problems.append(f"[{doc_id}] 팀 manifest 에 기록이 없습니다 → python scripts/fetch_sources.py 로 기록을 만든 뒤 다시 실행")
+            problems.append(("invalid", f"[{doc_id}] 팀 manifest 에 기록이 없습니다 → 데이터 담당에게 알리세요 "
+                                        "(기록은 python scripts/fetch_sources.py --update-manifest)"))
         elif sha256(pdf) != manifest[doc_id]["sha256"]:
-            problems.append(f"[{doc_id}] PDF 해시가 팀 manifest 와 다릅니다 → python scripts/fetch_sources.py --verify 로 확인")
+            problems.append(("invalid", f"[{doc_id}] PDF 해시가 팀 manifest 와 다릅니다 → python scripts/fetch_sources.py --verify 로 확인"))
     return problems
+
+
+def missing_inputs(docs: list[dict], manifest: dict) -> list[str]:
+    return [text for _, text in input_problems(docs, manifest)]
 
 
 def build_group(docs: list[dict], manifest: dict, cfg: dict, *, companions: bool) -> tuple[list[dict], dict] | None:
@@ -122,15 +128,16 @@ def main() -> int:
         save(*built, cfg["output"], cfg["stats_output"])
     if args.manuals_only or not companions:
         return 0
-    if not args.companions_only and missing_inputs(companions, manifest):
+    problems = input_problems(companions, manifest)
+    if not args.companions_only and problems:
+        if any(kind == "invalid" for kind, _ in problems):   # 있는 파일이 팀 기록과 다르면 조용히 넘어가지 않는다
+            print("빠른 설정 가이드 조각을 만들지 못했습니다(아래 이유). 예전 companion_chunks.jsonl 은 그대로입니다.")
+            print("\n".join(text for _, text in problems))
+            return 1
         print("빠른 설정 가이드는 건너뜁니다(아래 이유). 가이드만 만들려면: python scripts/build_chunks.py --companions-only")
-        print("\n".join(missing_inputs(companions, manifest)))
+        print("\n".join(text for _, text in problems))
         return 0
-    try:
-        built = build_group(companions, manifest, cfg, companions=True)
-    except NotImplementedError as error:
-        print(error)
-        return 1 if args.companions_only else 0
+    built = build_group(companions, manifest, cfg, companions=True)
     if built is None:
         return 1
     save(*built, cfg["companion_output"], cfg["companion_stats_output"])

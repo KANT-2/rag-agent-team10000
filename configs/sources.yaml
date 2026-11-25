@@ -33,6 +33,7 @@ documents:
     document_type: quick_setup_guide_pdf
     companion_of: inkjet_ko
     title: "Brother 빠른 설정 가이드 (잉크젯)"
+    layout: columns   # 쪽마다 2단: 왼쪽 단 → 오른쪽 단, 단계가 단·쪽을 넘어 이어짐 (src/brag/ingest.py guide_flow)
     source_url: https://download.brother.com/welcome/doc101574/cv_dcpt830dw_kor_qsg_a.pdf
     local_path: data/raw/inkjet_qsg_ko.pdf
     expected_pages: 7
@@ -46,6 +47,7 @@ documents:
     document_type: quick_setup_guide_pdf
     companion_of: laser_ko
     title: "Brother 빠른 설정 가이드 (흑백 레이저)"
+    layout: bands     # 단계 제목 줄(가로 띠)마다 영역, 같은 띠의 단계는 제목 x 위치로 나눔
     source_url: https://download.brother.com/welcome/doc101432/cv_hll2480dw_kor_qsg.pdf
     local_path: data/raw/laser_qsg_ko.pdf
     expected_pages: 2

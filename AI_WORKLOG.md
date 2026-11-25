@@ -1754,3 +1754,36 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
 
 **미해결 문제**
 - PR #28 포함 여부는 팀 결정. 장충만 의견: 오늘 제출에는 넣지 않음(토큰 약 1.9배).
+
+### 2026-11-25 — Claude (안중섭 요청) · 빠른 설정 가이드 2종 조각 만들기 (브랜치 `feat/1125-qsg-documents`, PR #30 위)
+
+배경: 11/24 공식 제출에서 근거 Hit@5 가 69% 였다. 공식 문서 4종 가운데 빠른 설정 가이드 2종(`QSG-INKJET-CVT830` 7쪽, `QSG-LASER-CVL2480` 2쪽)을 색인하지 않은 것이 원인 중 하나다.
+
+**작업 내용과 변경 파일**
+- `src/brag/ingest.py`: 가이드 전용 조각기 `build_guide_chunks`(읽는 순서 `columns`/`bands`, 단계 제목, 모델 그룹, "참고" 묶기, 흐름도 줄)
+- `src/brag/guide_symbols.py`(새 파일): 글자가 아니라 그림으로 인쇄된 기호 읽기. 버튼 화살표 `▲▼◀▶`, 본문 속 단계 번호(색 네모 안 흰 숫자), 아이콘 자리 `(아이콘)`, 흐름 화살표
+- `scripts/build_chunks.py`: 가이드는 `data/processed/companion_chunks.jsonl` 로 따로 저장. 가이드 PDF 가 없으면 건너뛰고(종료 0), 있는데 팀 기록과 다르거나 기록이 없으면 멈춤(종료 1)
+- `scripts/fetch_sources.py`: `--only`, 공지 해시·크기 대조, `--verify` 는 어떤 경우에도 manifest 를 쓰지 않음, 가이드 PDF 가 없는 PC 에서도 `--verify` 통과
+- `configs/sources.yaml`(가이드 2종, `layout`), `data/manifest/sources_manifest.json`(가이드 2종 해시·크기·쪽수), `configs/official.yaml`(`retrieval.include_companion_documents: false`)
+- `docs/data_contract.md` v0.7(2.1절 가이드 조각), `README.md`(가이드 받기·만들기)
+- 테스트: `tests/test_guide_chunks.py`(28개, PyMuPDF 로 그린 가짜 PDF), `tests/test_companion_pipeline.py`(14개, 설정을 켠 경로와 끈 경로)
+
+**검증 (실측, 클라우드 Linux · PyMuPDF 1.26.7)**
+- 전체 테스트 314개 통과
+- 설명서 조각 `chunks.jsonl` 은 이 브랜치 코드로 다시 만들어도 그대로다(4,068개, sha256 `ca928be9…99ea`). 설정을 끈 기본 상태에서는 가이드 파일을 읽지 않는다(테스트로 확인)
+- 가이드 조각 50개(잉크젯 34, 레이저 16), sha256 `5d048a5d…6ff3`
+- 기호: 버튼 화살표 15곳의 방향을 쪽 그림과 눈으로 대조해 모두 일치. 본문 속 단계 번호 5곳(7, 8) 일치. 레이저 2쪽 문제 해결 흐름도 2줄을 `칸 → 칸 → 칸` 으로 읽음
+- 가이드 PDF 2종의 해시·크기는 공지 #714 값과 일치(안중섭 PC 에서 받은 파일)
+
+**미실행**
+- 설정을 켰을 때의 정확도·토큰·응답 시간(실제 API). 그래서 기본값은 `false` 로 두었다
+- Windows 에서 만든 가이드 조각이 위 해시와 같은지(PyMuPDF 버전·운영체제 차이)
+
+**미해결 문제**
+- 아이콘이 무슨 그림인지(홈, 무선 등)와 그림 속 글자는 읽지 못한다. 그림만 있는 하위 단계(2-A, 2-B)는 제목만 남는다
+- manifest 의 가이드 `server` 값이 비어 있다. 클라우드에서 `download.brother.com` 에 접속할 수 없어 서버 정보(Last-Modified 등)를 받지 못했다. 데이터 담당 PC 에서 `python scripts/fetch_sources.py --check-only --only inkjet_qsg_ko laser_qsg_ko` 로 확인이 필요하다
+- 가이드 2종에는 스캔·팩스·사양 내용이 없다(설정 절차만). 설명서 근거가 필요한 질문의 정확도는 가이드로 오르지 않는다
+
+**다음 할 일**
+- Codex: PC 에서 `python scripts/build_chunks.py --companions-only` 를 돌려 조각 수(50)와 sha256 을 비교. 다르면 어느 조각이 다른지 기록
+- 설정을 켠 쪽과 끈 쪽을 같은 질문 묶음으로 두 번씩 실행해 정확도·근거·토큰·응답 시간 비교 → 팀이 켤지 결정

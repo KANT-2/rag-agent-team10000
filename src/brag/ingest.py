@@ -31,10 +31,13 @@ Brother 매뉴얼 PDF 구조 (2026-11-20 실측, docs/data_contract.md 0절)
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import pymupdf
+
+from .guide_symbols import Symbol, page_symbols
 
 
 BREADCRUMB_SIZE = 10.5
@@ -500,12 +503,57 @@ def extract_pages(pdf_path: Path) -> list[dict]:
 
 
 # ================================================================ 빠른 설정 가이드 (전단지형 PDF)
-# 사용자 설명서와 달리 `Home >` 경로가 없고, 한 쪽에 여러 단이 있으며 번호가 붙은 설정 단계가 단·쪽을 넘어 이어진다.
-# 1) 쪽의 글자 줄을 읽는 순서로 놓고(reading_order), 2) 단계 번호 제목마다 끊고, 3) 모델 목록 상자 아래는 그 모델 전용으로 둔다.
+# 사용자 설명서와 달리 `Home >` 경로가 없고, 한 쪽에 여러 단(또는 가로 띠)이 있으며 번호가 붙은 설정 단계가
+# 단·쪽을 넘어 이어진다. 처리 순서 (2026-11-25 Claude, 가이드 2종 실측 — docs/data_contract.md 2.1절):
+#   1) 쪽의 글자 줄을 읽고 잡음(쪽 번호·문서 코드·그림 속 번호)을 뺀다. 단계 번호 글꼴은 숫자로 바꾼다.
+#   2) 단계 번호와 제목 줄(두 줄 제목 포함)을 제목 상자 하나로 합친다.
+#   3) 배치(sources.yaml 의 layout)대로 영역을 나누고, 영역 안에서 끊긴 줄을 문단으로 이은 뒤 읽는 순서로 놓는다.
+#      - columns (잉크젯): 쪽 가운데를 기준으로 왼쪽 단 → 오른쪽 단. 두 단에 걸친 줄은 그 높이에서 끊는 띠로 본다.
+#      - bands (레이저): 단계 제목 줄(가로 띠)마다 나누고, 같은 띠의 단계는 제목 x 위치로 나눈다.
+#        영역 안은 가로 빈틈 먼저, 다음 세로 빈틈 순서로 자른다(재귀 XY 자르기).
+#   4) 단계 제목마다 끊는다. 모델 목록 줄 아래는 그 모델 전용(model_group), 단계 제목·첫 문장의 모델 한정은
+#      단계 전체(section_related_models)로 둔다. 조각은 쪽·단계·소제목·모델 그룹이 바뀌거나 max_chars 를 넘으면 새로 시작한다.
+#   5) 글자가 아닌 그림 기호는 guide_symbols 가 읽어 준다: 버튼 화살표(▲▼◀▶)와 본문 속 단계 번호 상자("7단계")는
+#      문장의 제자리에 넣고, 무슨 그림인지 알 수 없는 버튼 그림은 조사 앞 빈자리에 "(아이콘)" 으로 표시한다.
+#      bands 영역에서 오른쪽 방향 흐름 화살표(▶)는 칸 경계다: 한 줄이면 칸 순서로, 두 줄 이상(표 모양 흐름도)이면
+#      줄마다 "칸 → 칸 → 칸" 한 문단으로 읽는다.
+# 알려진 한계: 아이콘이 무슨 그림인지(홈, 무선 등)는 읽지 못한다. 그림 속 글자와 그림만 있는 하위 단계(2-A, 2-B)는 내용이 없다.
+
+GUIDE_STEP_FONT = "BrotherNum"      # 잉크젯 가이드의 단계 번호 상자 글꼴: 글자 a, b, c … 가 1, 2, 3 … 으로 보인다
+GUIDE_ARROW_FONT = "ZapfDingbat"    # 모델 목록 → 하위 단계(2-A) 화살표
+GUIDE_SYMBOL_FONT = "Wingdings"     # ■ 글머리 (LCD 모델의 경우 등)
+GUIDE_HEADING_SIZE = 13.0           # 단계 제목, 제목 없는 큰 제목(간편 설정, 설정 완료 …)
+GUIDE_SUBHEADING_SIZE = 11.5        # 굵은 작은 제목(연결이 안 됩니까? …)
+GUIDE_COVER_SIZE = 18.0             # 표지 제목
+GUIDE_STEP_DIGIT_SIZE = 18.0        # 레이저 가이드의 단계 번호(24pt 숫자 줄)
+GUIDE_FOOTER_RATIO = 0.95           # 쪽 높이의 이 비율보다 아래는 쪽 번호·저작권·문서 코드 줄
+GUIDE_ROW_GAP = 15.0                # 같은 높이에서 버튼 그림 때문에 끊긴 조각("2." + 본문) 사이 최대 간격(pt)
+GUIDE_ROW_OVERLAP = 1.5             # 기호를 붙인 줄은 앞 조각과 이만큼 겹쳐도 같은 줄로 잇는다
+GUIDE_ROUTE_GAP = 90.0              # "모델 목록        → 2-B" 처럼 화살표로 시작하는 조각은 더 멀어도 같은 줄
+GUIDE_SYMBOL_PREFIX_GAP = 2.5       # 기호 오른쪽 끝에서 이 거리 안에서 시작하는 줄 = 기호가 그 줄의 첫머리
+GUIDE_SYMBOL_SUFFIX_GAP = 6.0       # 줄 끝에서 이 거리 안의 기호 = 그 줄의 끝
+GUIDE_GROUP_GAP = 40.0              # 같은 단에서 모델 그룹 본문 뒤가 이만큼 비면(그림) 그 뒤는 공통 본문으로 본다
+GUIDE_BAND_ROW_GAP = 8.0            # bands 영역 안에서 위/아래로 자를 최소 가로 빈틈
+GUIDE_NOISE_RE = re.compile(r"^(?:다음 열에서 계속|KOR?|버전 \S{1,3}|©.*|[A-Z0-9]{9,10}-\d{2})$")
+GUIDE_CALLOUT_RE = re.compile(r"^\(?\d{1,2}\)?$")     # 그림 속 번호(1, 2, (1)) · 쪽 번호
+GUIDE_SUBSTEP_RE = re.compile(r"^\d{1,2}-[A-Z]$")     # 하위 단계 표시 2-A, 2-B
+GUIDE_LABEL_RE = re.compile(r"^■\s*(.+?)\s*:?$")      # ■ LCD 모델의 경우:
+GUIDE_ITEM_RE = re.compile(r"^(?:[•■▪]|\d{1,2}\.(?:\s|$))")
+GUIDE_SENTENCE_END = (".", ":", "!", "?", ")")
+_GUIDE_MODELS = rf"{MODEL_RE}(?:\s*/\s*{MODEL_RE})*"
+GUIDE_STEP_SCOPE_RE = re.compile(
+    rf"^(?:이 단계는\s*(?P<a>{_GUIDE_MODELS})\s*모델|(?P<b>{_GUIDE_MODELS})\s*모델만\s*이 단계)")
+GUIDE_FAMILY_RE = re.compile(r"\((DCP|MFC|HL) 모델의 경우\)")
+GUIDE_TITLE_QUALIFIER_RE = re.compile(r"\([^()]*모델[^()]*\)")
+GUIDE_NOTE_LABELS = ("참고", "참고:")
+# 아이콘 바로 뒤가 조사나 '>' 로 시작하면 그 자리에 명사(버튼 이름)가 빠진 것이다: "(아이콘)를 누릅니다", "(아이콘) > [...]"
+GUIDE_ICON_NEXT_RE = re.compile(r"^\s*(?:(?:[을를은는와과]|으로|로|에서)(?=\s|$)|>)")
+_STEP_MARK = "\x01"                 # "7단계" 뒤 조사 맞춤용 임시 표시 (본문에는 남지 않는다)
+
 
 @dataclass
 class Box:
-    """쪽 위의 글자 줄 하나(또는 이어 붙인 문단)."""
+    """쪽 위의 글자 줄 하나(또는 이어 붙인 문단·제목)."""
     page: int
     x0: float
     y0: float
@@ -514,6 +562,27 @@ class Box:
     size: float
     text: str
     font: str = ""
+    bold: bool = False
+    step: int | None = None          # 단계 번호 제목이면 그 번호
+    title_x0: float | None = None    # 번호 오른쪽 제목 글자의 시작 x (제목 둘째 줄 판별)
+    soft_end: bool = False           # 원래 줄 끝에 띄어쓰기가 있었다 = 낱말 경계에서 줄이 바뀌었다
+    col: int = 0                     # 쪽 안의 영역 번호 (columns: 단·띠, bands: 단계 영역)
+    col_x0: float = 0.0              # 그 단·영역의 왼쪽 끝 x (단이 바뀌어도 들여쓰기를 비교하려고)
+    first_x0: float | None = None    # 문단 첫 줄 x0
+    last_x0: float | None = None     # 문단 마지막 줄 x0 / x1 / y0
+    last_x1: float | None = None
+    last_y0: float | None = None
+    lines: int = 1
+
+    def __post_init__(self):
+        if self.first_x0 is None:
+            self.first_x0 = self.x0
+        if self.last_x0 is None:
+            self.last_x0 = self.x0
+        if self.last_x1 is None:
+            self.last_x1 = self.x1
+        if self.last_y0 is None:
+            self.last_y0 = self.y0
 
 
 def _widest_gap(spans: list[tuple[float, float]], minimum: float) -> float | None:
@@ -536,44 +605,680 @@ def _first_gap(spans: list[tuple[float, float]], minimum: float) -> float | None
     return None
 
 
-def reading_order(boxes: list[Box], column_gap: float = 12.0, row_gap: float = 4.0, wide: float = 0.6) -> list[Box]:
-    """여러 단으로 짠 쪽의 글자 상자를 읽는 순서로 놓는다 (재귀 XY 자르기).
+def reading_order(boxes: list[Box], column_gap: float = 12.0, row_gap: float = GUIDE_BAND_ROW_GAP) -> list[Box]:
+    """한 영역 안의 상자를 읽는 순서로 놓는다 (재귀 XY 자르기, 가로 빈틈 먼저).
 
-    1. 세로 빈틈(단 사이)이 있으면 왼쪽 단 전체 → 오른쪽 단 전체.
-    2. 없는데, 영역 폭의 wide 이상을 가로지르는 상자(제목·안내 줄)를 빼면 세로 빈틈이 생기는 경우:
-       그 가로지르는 상자를 경계로 위 / 상자 / 아래로 나눈다(제목 아래 2단, 2단 아래 맺음말).
-    3. 그래도 없으면 첫 가로 빈틈에서 위/아래로 나눈다. 빈틈이 없으면 위→아래, 왼→오른 순서.
+    1. 영역 전체를 가로지르는 빈 띠(row_gap 이상)가 있으면 위 → 아래로 나눈다.
+    2. 없으면 가장 넓은 세로 빈틈(column_gap 이상)에서 왼쪽 → 오른쪽으로 나눈다(작은 단, 흐름도 칸).
+    3. 둘 다 없으면 위→아래, 같은 높이(3pt 안)는 왼→오른.
     """
     if len(boxes) <= 1:
         return list(boxes)
-    cut = _widest_gap([(b.x0, b.x1) for b in boxes], column_gap)
-    if cut is not None:
-        left = [b for b in boxes if (b.x0 + b.x1) / 2 < cut]
-        right = [b for b in boxes if (b.x0 + b.x1) / 2 >= cut]
-        return reading_order(left, column_gap, row_gap, wide) + reading_order(right, column_gap, row_gap, wide)
-    width = max(b.x1 for b in boxes) - min(b.x0 for b in boxes)
-    spanning = [b for b in boxes if b.x1 - b.x0 >= wide * width]
-    narrow = [b for b in boxes if b.x1 - b.x0 < wide * width]
-    if spanning and narrow and _widest_gap([(b.x0, b.x1) for b in narrow], column_gap) is not None:
-        bar = min(spanning, key=lambda b: (b.y0, b.x0))
-        above = [b for b in boxes if b is not bar and (b.y0 + b.y1) / 2 < bar.y0]
-        below = [b for b in boxes if b is not bar and (b.y0 + b.y1) / 2 >= bar.y0]
-        return (reading_order(above, column_gap, row_gap, wide) + [bar]
-                + reading_order(below, column_gap, row_gap, wide))
     cut = _first_gap([(b.y0, b.y1) for b in boxes], row_gap)
     if cut is not None:
         top = [b for b in boxes if (b.y0 + b.y1) / 2 < cut]
         bottom = [b for b in boxes if (b.y0 + b.y1) / 2 >= cut]
-        return reading_order(top, column_gap, row_gap, wide) + reading_order(bottom, column_gap, row_gap, wide)
+        if top and bottom:
+            return reading_order(top, column_gap, row_gap) + reading_order(bottom, column_gap, row_gap)
+    cut = _widest_gap([(b.x0, b.x1) for b in boxes], column_gap)
+    if cut is not None:
+        left = [b for b in boxes if (b.x0 + b.x1) / 2 < cut]
+        right = [b for b in boxes if (b.x0 + b.x1) / 2 >= cut]
+        if left and right:
+            return reading_order(left, column_gap, row_gap) + reading_order(right, column_gap, row_gap)
     return sorted(boxes, key=lambda b: (round(b.y0 / 3), b.x0))
+
+
+# ---------------------------------------------------------------- 가이드: 줄 읽기
+
+def _is_bold(font: str) -> bool:
+    return bool(re.search(r"Bold|,B$|Bo$", font))
+
+
+def _guide_span_text(span: dict) -> str:
+    """글꼴 때문에 다른 글자로 저장된 조각을 보이는 대로 바꾼다. 그림 글꼴의 제어 문자는 뺀다."""
+    font, text = span["font"], span["text"]
+    if font.startswith(GUIDE_STEP_FONT):
+        return "".join(str(ord(ch) - ord("a") + 1) if "a" <= ch <= "z" else ch for ch in text)
+    if GUIDE_ARROW_FONT in font and text.strip():
+        return "→"
+    if font.startswith(GUIDE_SYMBOL_FONT) and text.strip():
+        return "■"
+    return "".join(" " if ch == "\t" else ch for ch in text
+                   if ch == "\t" or unicodedata.category(ch) not in {"Cc", "Co", "Cn"})
+
+
+def _normalize(text: str) -> str:
+    text = re.sub(r"\s+", " ", text).strip()
+    return re.sub(r"\s+\)", ")", re.sub(r"\(\s+", "(", text))
+
+
+def _guide_atoms(line: dict) -> list[list]:
+    """줄의 글자를 [x0, x1, 글자] 목록으로. 그림 글꼴 조각(→, ■)은 조각 하나가 한 덩어리다."""
+    atoms: list[list] = []
+    for span in line["spans"]:
+        font = span["font"]
+        if GUIDE_ARROW_FONT in font or font.startswith(GUIDE_SYMBOL_FONT):
+            atoms.append([span["bbox"][0], span["bbox"][2], _guide_span_text(span)])
+        else:
+            atoms += [[ch["bbox"][0], ch["bbox"][2], _guide_span_text({"font": font, "text": ch["c"]})]
+                      for ch in span["chars"]]
+    return atoms
+
+
+def _symbol_text(sym: Symbol, following: str) -> str:
+    """기호를 문장에 넣을 글자. 단계 번호 상자는 "7단계" 로 읽고, 뒤 글이 이미 "단계…" 면 숫자만 넣는다."""
+    if sym.kind != "step":
+        return sym.text + (" " if sym.kind == "icon" and re.match(r"[\[(A-Za-z0-9]", following) else "")
+    return sym.text if following.lstrip().startswith("단계") else f"{sym.text}단계{_STEP_MARK}"
+
+
+def _attach_symbols(lines: list[dict], symbols: list[Symbol]) -> None:
+    """버튼 화살표·단계 번호·아이콘을 글줄의 제자리에 넣는다 (line["atoms"], line["bbox"] 를 고친다).
+
+    - 줄 안의 빈자리(글자 사이)에 있으면 그 x 위치에 넣는다.
+    - 기호 바로 오른쪽에서 줄이 시작하면 그 줄의 첫머리, 줄 끝 바로 뒤에 있으면 그 줄의 끝에 붙인다.
+    - 글자와 겹치는 그림(그림 속 번호 동그라미 등)은 기호가 아니다.
+    - 아이콘은 무슨 그림인지 모르므로, 뒤 글이 조사나 '>' 로 시작해 명사가 빠진 자리일 때만 "(아이콘)" 을 넣는다.
+    """
+    for sym in sorted((s for s in symbols if s.kind in {"arrow", "step", "icon"}), key=lambda s: (s.x0, s.y0)):
+        rows = [ln for ln in lines if ln["bbox"][1] - 1 <= sym.cy <= ln["bbox"][3] + 1
+                and sym.y1 - sym.y0 <= 1.8 * (ln["bbox"][3] - ln["bbox"][1])]
+        if any(a[2].strip() and min(a[1], sym.x1) - max(a[0], sym.x0) > 1.0 for ln in rows for a in ln["atoms"]):
+            continue
+        inside = [ln for ln in rows if ln["bbox"][0] - 0.5 <= sym.x0 and sym.x1 <= ln["bbox"][2] + 0.5]
+        after = [ln for ln in rows if -1.0 <= ln["bbox"][0] - sym.x1 <= GUIDE_SYMBOL_PREFIX_GAP]
+        before = [ln for ln in rows if -1.0 <= sym.x0 - ln["bbox"][2] <= GUIDE_SYMBOL_SUFFIX_GAP]
+        if inside:
+            ln = min(inside, key=lambda ln: ln["bbox"][3] - ln["bbox"][1])
+            at = next((i for i, a in enumerate(ln["atoms"]) if (a[0] + a[1]) / 2 > sym.cx), len(ln["atoms"]))
+            if sym.kind == "icon" and not (any(a[2].strip() for a in ln["atoms"][:at])
+                                           and any(a[2].strip() for a in ln["atoms"][at:])):
+                continue
+        elif after:
+            ln = min(after, key=lambda ln: abs(ln["bbox"][0] - sym.x1))
+            at = 0
+        elif before and sym.kind != "icon":
+            ln = min(before, key=lambda ln: abs(sym.x0 - ln["bbox"][2]))
+            at = len(ln["atoms"])
+        else:
+            continue
+        following = "".join(a[2] for a in ln["atoms"][at:])
+        if sym.kind == "icon" and not inside and not GUIDE_ICON_NEXT_RE.match(following):
+            continue
+        text = _symbol_text(sym, following)
+        if at > 0 and ln["atoms"][at - 1][2].strip():
+            text = f" {text}"      # 앞 글자와 붙어 있으면 띄운다("표시되면 ▼을"). 뒤는 조사가 바로 올 수 있어 그대로 둔다
+        ln["atoms"].insert(at, [sym.x0, sym.x1, text])
+        x0, y0, x1, y1 = ln["bbox"]
+        ln["bbox"] = (min(x0, sym.x0), y0, max(x1, sym.x1), y1)
+        ln["symbols"] = True
+
+
+def _finish_step_marks(text: str) -> str:
+    """"7단계" 를 넣은 자리 뒤의 조사를 받침 없는 말에 맞춘다(을→를, 으로→로). 임시 표시는 지운다."""
+    text = re.sub(rf"{_STEP_MARK}\s*을(?=\s|$)", "를", text)
+    text = re.sub(rf"{_STEP_MARK}\s*으로(?=\s|$)", "로", text)
+    return text.replace(_STEP_MARK, "")
+
+
+def guide_lines(page: pymupdf.Page, page_no: int, symbols: list[Symbol] | None = None) -> list[Box]:
+    """쪽의 글자 줄. 잡음 줄(쪽 번호·문서 코드·그림 속 번호·아래 여백)은 뺀다.
+
+    잉크젯 가이드: 단계 번호 글꼴로 시작하고 큰 글자가 이어지는 줄은 단계 제목(step)으로 표시한다.
+    글자 크기·굵기는 글자 수가 가장 많은 조각을 따른다(번호 "1." 만 큰 줄을 본문으로 보려고).
+    symbols(guide_symbols.page_symbols)를 주면 그림으로 인쇄된 버튼 화살표·단계 번호·아이콘을 문장에 넣는다.
+    """
+    lines = []
+    for block in page.get_text("rawdict")["blocks"]:
+        for line in block.get("lines", []):
+            for span in line["spans"]:
+                span["text"] = "".join(ch["c"] for ch in span["chars"])
+            lines.append({"line": line, "bbox": tuple(line["bbox"]), "atoms": _guide_atoms(line), "symbols": False})
+    if symbols:
+        _attach_symbols(lines, symbols)
+    out = []
+    bottom = page.rect.height * GUIDE_FOOTER_RATIO
+    for entry in lines:
+        line = entry["line"]
+        parts = [(span, _guide_span_text(span)) for span in line["spans"] if span["text"]]
+        raw = "".join(a[2] for a in entry["atoms"])
+        text = _finish_step_marks(_normalize(raw))
+        visible = [(span, t) for span, t in parts if t.strip()]
+        if not text or not visible:
+            continue
+        x0, y0, x1, y1 = entry["bbox"]
+        if y0 > bottom:
+            continue
+        main = max(visible, key=lambda p: len(p[1].strip()))[0]
+        box = Box(page_no, round(x0, 1), round(y0, 1), round(x1, 1), round(y1, 1), round(main["size"], 1),
+                  text, main["font"], _is_bold(main["font"]), soft_end=raw[-1:].isspace())
+        first, rest = visible[0][0], visible[1:]
+        if (first["font"].startswith(GUIDE_STEP_FONT) and first["size"] >= 6.5 and rest
+                and max(span["size"] for span, _ in rest) >= GUIDE_HEADING_SIZE):
+            number = _guide_span_text(first).strip()
+            start = next(i for i, (_, t) in enumerate(parts) if t.strip())
+            title = _normalize("".join(t for _, t in parts[start + 1:]))
+            if number.isdigit() and title:
+                box.step, box.text, box.title_x0 = int(number), title, round(rest[0][0]["bbox"][0], 1)
+        plain = _normalize("".join(t for _, t in parts))     # 잡음 판정은 기호를 넣기 전 글자로 한다
+        if GUIDE_NOISE_RE.match(plain) or (GUIDE_CALLOUT_RE.match(plain) and box.size < GUIDE_STEP_DIGIT_SIZE):
+            continue
+        out.append(box)
+    return out
+
+
+def _is_model_line(text: str) -> bool:
+    """모델 이름만 '/' 로 이은 줄 (끝의 '/' 와 바깥 괄호 허용, 괄호가 짝이 맞아야 함)."""
+    t = text.strip()
+    if t.count("(") != t.count(")"):
+        return False
+    t = t.strip("()").strip().rstrip("/").strip()
+    return bool(t) and is_model_list(t)
+
+
+def _is_heading(b: Box) -> bool:
+    return b.step is not None or b.size >= GUIDE_HEADING_SIZE
+
+
+def _is_subheading(b: Box) -> bool:
+    if _is_heading(b):
+        return False
+    return ((b.bold and b.size >= GUIDE_SUBHEADING_SIZE) or bool(GUIDE_SUBSTEP_RE.match(b.text))
+            or bool(GUIDE_LABEL_RE.match(b.text)))
+
+
+def _is_text(b: Box) -> bool:
+    return not _is_heading(b) and not _is_subheading(b) and not _is_model_line(b.text)
+
+
+def _guide_join(prev: Box, nxt: str) -> str:
+    """문단 잇기. 원래 줄 끝에 띄어쓰기가 있었으면 띄우고, 없으면 설명서와 같은 규칙(한글-한글은 붙임)."""
+    if prev.text in GUIDE_NOTE_LABELS:
+        return f"참고: {nxt}"
+    if prev.soft_end:
+        return f"{prev.text} {nxt}"
+    return join_wrapped(prev.text, nxt)
+
+
+def _absorb(into: Box, b: Box, text: str) -> None:
+    into.text = text
+    into.x0, into.x1 = min(into.x0, b.x0), max(into.x1, b.x1)
+    into.y0, into.y1 = min(into.y0, b.y0), max(into.y1, b.y1)
+    into.last_x0, into.last_x1, into.last_y0, into.soft_end = b.x0, b.x1, b.y0, b.soft_end
+    into.lines += 1
+
+
+def _merge_step_titles(boxes: list[Box]) -> list[Box]:
+    """단계 번호와 제목을 제목 상자 하나로 합치고, 제목 둘째 줄도 붙인다.
+
+    - 레이저 가이드: 24pt 숫자만 있는 줄 + 그 오른쪽 45pt 안에서 시작하는 큰 글자 줄
+    - 잉크젯 가이드: 번호 글꼴로 시작하는 줄(guide_lines 가 step 표시)
+    둘째 줄: 바로 아래(줄 간격 1.65배 안)에서 제목 글자와 같은 x 로 시작하는 같은 크기의 줄.
+    """
+    used: set[int] = set()
+    heads: list[Box] = []
+    for i, b in enumerate(boxes):
+        if b.step is not None:
+            heads.append(b)
+            used.add(i)
+        elif b.text.isdigit() and b.size >= GUIDE_STEP_DIGIT_SIZE:
+            titles = [j for j, c in enumerate(boxes) if j != i and j not in used and c.step is None
+                      and c.size >= GUIDE_HEADING_SIZE and 0 <= c.x0 - b.x1 <= 45 and b.y0 - 5 <= c.y0 <= b.y1]
+            if not titles:
+                continue
+            j = min(titles, key=lambda j: (boxes[j].y0, boxes[j].x0))
+            t = boxes[j]
+            heads.append(Box(b.page, b.x0, min(b.y0, t.y0), max(b.x1, t.x1), max(b.y1, t.y1), t.size, t.text,
+                             t.font, t.bold, step=int(b.text), title_x0=t.x0, soft_end=t.soft_end,
+                             last_y0=t.y0))
+            used.update({i, j})
+    for h in heads:
+        while True:
+            more = [j for j, c in enumerate(boxes) if j not in used and c.step is None
+                    and abs(c.size - h.size) <= 1.0 and abs(c.x0 - (h.title_x0 or h.x0)) <= 4
+                    and 0 < c.y0 - h.last_y0 <= 1.65 * h.size]
+            if not more:
+                break
+            j = min(more, key=lambda j: boxes[j].y0)
+            _absorb(h, boxes[j], _guide_join(h, boxes[j].text))
+            used.add(j)
+    return heads + [b for i, b in enumerate(boxes) if i not in used]
+
+
+def _merge_model_lines(boxes: list[Box]) -> list[Box]:
+    """모델 이름만 있는 줄이 바로 아래로 이어지면(2~3줄 그룹 표시) 한 목록으로 합친다."""
+    out: list[Box] = []
+    for b in sorted(boxes, key=lambda b: (b.y0, b.x0)):
+        if not _is_heading(b) and _is_model_line(b.text):
+            prev = next((a for a in reversed(out) if not _is_heading(a) and _is_model_line(a.text)
+                         and abs(a.x0 - b.x0) <= 1.5 and abs(a.size - b.size) <= 0.5
+                         and 0 < b.y0 - a.last_y0 <= 1.65 * max(a.size, b.size)), None)
+            if prev is not None:
+                models = parse_model_list(prev.text) + parse_model_list(b.text)
+                _absorb(prev, b, " / ".join(dict.fromkeys(models)))
+                continue
+        out.append(b)
+    return out
+
+
+def _v_overlap(a: Box, b: Box) -> float:
+    return min(a.y1, b.y1) - max(a.y0, b.y0)
+
+
+def _merge_rows(boxes: list[Box]) -> list[Box]:
+    """같은 높이에서 버튼 그림·화살표 때문에 끊긴 조각을 왼쪽부터 잇는다.
+    예: "2." + "▲ 또는 ▼을 눌러 …", 모델 목록 + "→ 2-B"(화살표 조각은 멀어도 잇는다). 제목 줄은 잇지 않는다."""
+    out: list[Box] = []
+    for b in sorted(boxes, key=lambda b: (b.x0, b.y0)):
+        if not _is_heading(b) and not GUIDE_ITEM_RE.match(b.text) and not re.match(r"^\d+\s", b.text):
+            reach = GUIDE_ROUTE_GAP if b.text.startswith("→") else GUIDE_ROW_GAP
+            left = [a for a in out if not _is_heading(a) and -GUIDE_ROW_OVERLAP <= b.x0 - a.x1 <= reach
+                    and _v_overlap(a, b) >= 0.6 * min(a.y1 - a.y0, b.y1 - b.y0)]
+            if left:
+                a = min(left, key=lambda a: b.x0 - a.x1)
+                longer = a if len(a.text) >= len(b.text) else b
+                a.size, a.font, a.bold = longer.size, longer.font, longer.bold
+                a.text = f"{a.text} {b.text}"
+                a.x1, a.y0, a.y1, a.soft_end = b.x1, min(a.y0, b.y0), max(a.y1, b.y1), b.soft_end
+                a.last_x1 = b.x1
+                continue
+        out.append(b)
+    return out
+
+
+def _continues(a: Box, b: Box) -> bool:
+    """b 가 문단 a 의 다음 줄인가. 줄 간격, 글자 크기, 정렬(왼쪽 맞춤·글머리 들여쓰기·가운데 맞춤),
+    또는 a 가 문장 중간에서 끝났을 때의 짧은 내어쓰기(아이콘 때문에 첫 줄만 들여 쓴 경우)를 본다."""
+    if not _is_text(a) or GUIDE_ITEM_RE.match(b.text):
+        return False
+    size = max(a.size, b.size)
+    if not (0.5 * size <= b.y0 - a.last_y0 <= 1.65 * size) or abs(a.size - b.size) > 1.2:
+        return False
+    aligned = min(abs(b.x0 - a.last_x0), abs(b.x0 - a.first_x0)) <= 1.5
+    indent = bool(GUIDE_ITEM_RE.match(a.text)) and 4 <= b.x0 - a.first_x0 <= 16
+    centered = (abs((a.last_x0 + a.last_x1) / 2 - (b.x0 + b.x1) / 2) <= 4
+                and a.last_x1 - a.last_x0 < 150 and b.x1 - b.x0 < 150)
+    unfinished = (not a.text.endswith(GUIDE_SENTENCE_END) or a.text.endswith("/")
+                  or a.text.count("(") > a.text.count(")"))
+    return aligned or indent or centered or (unfinished and -20 <= b.x0 - a.last_x0 <= 16)
+
+
+def _merge_paragraphs(boxes: list[Box]) -> list[Box]:
+    """줄을 문단으로 잇는다. 제목·소제목·모델 목록 줄은 따로 둔다(모델 목록이 앞 문장의 괄호 안이면 잇는다)."""
+    out: list[Box] = []
+    for b in sorted(boxes, key=lambda b: (b.y0, b.x0)):
+        if _is_text(b):
+            cands = [a for a in out if _continues(a, b)]
+            if cands:
+                a = min(cands, key=lambda a: (b.y0 - a.last_y0, abs(b.x0 - a.last_x0)))
+                _absorb(a, b, _guide_join(a, b.text))
+                continue
+        out.append(b)
+    return out
+
+
+def _tidy(boxes: list[Box]) -> list[Box]:
+    return _merge_paragraphs(_merge_rows(_merge_model_lines(boxes)))
+
+
+# ---------------------------------------------------------------- 가이드: 배치별 영역
+
+def _center(b: Box) -> tuple[float, float]:
+    return (b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2
+
+
+def _column_regions(boxes: list[Box], mid: float, origins: tuple[float, float]) -> list[tuple[list[Box], float]]:
+    """columns: 가운데(mid)를 가로지르는 줄은 띠로 따로 두고, 띠 사이 구간마다 왼쪽 단 → 오른쪽 단."""
+    def spans(b: Box) -> bool:
+        return b.x0 < mid - 4 and b.x1 > mid + 4
+
+    bars = sorted((b for b in boxes if spans(b)), key=lambda b: b.y0)
+    rest = []
+    for b in sorted((b for b in boxes if not spans(b)), key=lambda b: (b.y0, b.x0)):
+        # 띠 문단의 짧은 마지막 줄은 가운데를 넘지 않아도 그 문단의 일부다("… 이 설명서의 6" + "단계로 바로 이동하십시오.")
+        bar = next((a for a in bars if _is_text(a) and _is_text(b) and not a.text.endswith(GUIDE_SENTENCE_END)
+                    and abs(b.x0 - a.last_x0) <= 1.5 and abs(a.size - b.size) <= 1.2
+                    and 0.5 * a.size <= b.y0 - a.last_y0 <= 1.65 * a.size), None)
+        if bar is not None:
+            _absorb(bar, b, _guide_join(bar, b.text))
+        else:
+            rest.append(b)
+    regions: list[tuple[list[Box], float]] = []
+    lower, pending = float("-inf"), []
+
+    def add_bars() -> None:
+        if pending:
+            regions.append((reading_order(_tidy(pending)), min(b.x0 for b in pending)))
+            pending.clear()
+
+    for bar in [*bars, None]:
+        upper = _center(bar)[1] if bar is not None else float("inf")
+        seg = [b for b in rest if lower <= _center(b)[1] < upper]
+        if seg:
+            add_bars()
+        left = [b for b in seg if _center(b)[0] < mid]
+        right = [b for b in seg if _center(b)[0] >= mid]
+        for side, origin in ((left, origins[0]), (right, origins[1])):
+            if side:
+                regions.append((sorted(_tidy(side), key=lambda b: (round(b.y0 / 3), b.x0)), origin))
+        if bar is not None:
+            pending.append(bar)
+            lower = upper
+    add_bars()
+    return regions
+
+
+def _cluster(values: list[float], gap: float) -> list[float]:
+    """가까운 값끼리 묶어 묶음마다 평균을 돌려준다(오름차순)."""
+    groups: list[list[float]] = []
+    for v in sorted(values):
+        if groups and v - groups[-1][-1] <= gap:
+            groups[-1].append(v)
+        else:
+            groups.append([v])
+    return [sum(g) / len(g) for g in groups]
+
+
+def _flow_order(boxes: list[Box], connectors: list[Symbol]) -> list[Box]:
+    """bands 영역의 읽는 순서. 오른쪽 방향 흐름 화살표(▶)가 있으면 화살표의 x 를 칸 경계로 쓴다.
+
+    - 화살표가 없으면 reading_order (가로 빈틈 먼저) 그대로.
+    - 맨 위 화살표 줄부터 본다. 그 화살표들의 x 를 가로지르는 상자(안내 문장, 작은 제목)는 흐름의 위·아래 끝이다.
+      위쪽 상자들 → 흐름 → 아래쪽 상자들(다시 같은 방법) 순서로 읽는다.
+    - 화살표 줄이 하나면 칸마다 위→아래로 읽는다. 칸 아래 떨어져 있는 참고 글도 그 칸에 속한다.
+    - 같은 x 의 화살표 줄이 둘 이상이면 표 모양 흐름도다: 줄마다 "칸 → 칸 → 칸" 한 문단으로 만든다.
+      두 줄에 걸친 칸은 두 줄 모두에 넣는다.
+    """
+    if not boxes:
+        return []
+    left, right = min(b.x0 for b in boxes), max(b.x1 for b in boxes)
+    top, bottom = min(b.y0 for b in boxes), max(b.y1 for b in boxes)
+    inside = [c for c in connectors if left <= c.cx <= right and top - 6 <= c.cy <= bottom + 6]
+    if not inside:
+        return reading_order(boxes)
+    row_ys = _cluster([c.cy for c in inside], 8.0)
+    first = [c for c in inside if abs(c.cy - row_ys[0]) <= 8.0]
+    cuts = _cluster([c.cx for c in first], 4.0)
+    rows = [row_ys[0]]
+    for y in row_ys[1:]:       # 바로 아래 화살표 줄이 같은 x 에 있으면 같은 흐름도의 다음 줄
+        xs = _cluster([c.cx for c in inside if abs(c.cy - y) <= 8.0], 4.0)
+        if len(xs) == len(cuts) and all(abs(a - b) <= 4.0 for a, b in zip(xs, cuts)):
+            rows.append(y)
+        else:
+            break
+
+    def crosses(b: Box) -> bool:
+        return any(b.x0 < x - 2 and b.x1 > x + 2 for x in cuts)
+
+    ceiling = max((b.y1 for b in boxes if crosses(b) and _center(b)[1] < rows[0]), default=float("-inf"))
+    floor = min((b.y0 for b in boxes if crosses(b) and _center(b)[1] > rows[-1]), default=float("inf"))
+    above = [b for b in boxes if _center(b)[1] <= ceiling]
+    below = [b for b in boxes if _center(b)[1] >= floor]
+    taken = {id(b) for b in above + below}
+    members = [b for b in boxes if id(b) not in taken]
+    columns: list[list[Box]] = [[] for _ in range(len(cuts) + 1)]
+    for b in members:
+        columns[sum(1 for x in cuts if _center(b)[0] > x)].append(b)
+    flow: list[Box] = []
+    if len(rows) == 1:
+        for column in columns:
+            flow += reading_order(column)
+    else:
+        bounds = [(a + b) / 2 for a, b in zip(rows, rows[1:])]
+        edges = [float("-inf"), *bounds, float("inf")]
+        for lo, hi in zip(edges, edges[1:]):
+            cells = []
+            for column in columns:
+                cell = [b for b in column if (lo <= _center(b)[1] < hi) or (b.y0 < lo - 2 and b.y1 > lo + 2)
+                        or (b.y0 < hi - 2 and b.y1 > hi + 2)]
+                if cell:
+                    cells.append(reading_order(cell))
+            if not cells:
+                continue
+            every = [b for cell in cells for b in cell]
+            flow.append(Box(every[0].page, min(b.x0 for b in every), min(b.y0 for b in every),
+                            max(b.x1 for b in every), max(b.y1 for b in every), every[0].size,
+                            " → ".join(" / ".join(b.text for b in cell) for cell in cells), every[0].font))
+    rest = [c for c in connectors if c.cy > rows[-1] + 8.0]
+    return reading_order(above) + flow + _flow_order(below, rest)
+
+
+def _band_regions(boxes: list[Box], before_first_step: bool,
+                  connectors: list[Symbol] | None = None) -> list[tuple[list[Box], float]]:
+    """bands: 단계 제목 줄(높이 15pt 안은 같은 띠)마다 가로로 나누고, 같은 띠의 제목은 x 위치로 나눈다.
+    첫 단계보다 위의 번호 없는 큰 제목(레이저: 제품 포장 풀기 및 구성품 점검)도 띠 제목으로 본다.
+    제목 위쪽(쪽 첫 띠 전)은 표지 또는 앞 쪽에서 이어지는 영역이다."""
+    steps = [b for b in boxes if b.step is not None]
+    first_step = min((b.y0 for b in steps), default=float("inf"))
+    heads = steps + [b for b in boxes if b.step is None and GUIDE_HEADING_SIZE <= b.size < GUIDE_COVER_SIZE
+                     and before_first_step and b.y0 < first_step]
+    head_ids = {id(h) for h in heads}
+    others = [b for b in boxes if id(b) not in head_ids]
+    rows: list[list[Box]] = []
+    for h in sorted(heads, key=lambda h: (h.y0, h.x0)):
+        if rows and abs(h.y0 - rows[-1][0].y0) <= 15:
+            rows[-1].append(h)
+        else:
+            rows.append([h])
+    regions: list[tuple[list[Box], float]] = []
+
+    def add(head: Box | None, members: list[Box]) -> None:
+        body = _flow_order(_tidy(members), connectors or [])
+        items = ([head] if head is not None else []) + body
+        if items:
+            regions.append((items, min(b.x0 for b in items)))
+
+    top = min(h.y0 for h in rows[0]) - 4 if rows else float("inf")
+    add(None, [b for b in others if _center(b)[1] < top])
+    for i, row in enumerate(rows):
+        y_lo = min(h.y0 for h in row) - 4
+        y_hi = min(h.y0 for h in rows[i + 1]) - 4 if i + 1 < len(rows) else float("inf")
+        row = sorted(row, key=lambda h: h.x0)
+        for j, head in enumerate(row):
+            x_lo = head.x0 - 6 if j > 0 else float("-inf")
+            x_hi = row[j + 1].x0 - 6 if j + 1 < len(row) else float("inf")
+            add(head, [b for b in others if y_lo <= _center(b)[1] < y_hi and x_lo <= _center(b)[0] < x_hi])
+    return regions
+
+
+def guide_flow(pdf: pymupdf.Document, layout: str) -> list[Box]:
+    """가이드 전체를 읽는 순서의 상자 목록으로 (제목·소제목·모델 목록·문단)."""
+    if layout not in {"columns", "bands"}:
+        raise ValueError(f"빠른 설정 가이드 layout 은 columns 또는 bands 여야 합니다: {layout!r}")
+    pages = []
+    for i in range(pdf.page_count):
+        symbols = page_symbols(pdf[i])
+        pages.append((pdf[i], _merge_step_titles(guide_lines(pdf[i], i + 1, symbols)),
+                      [s for s in symbols if s.kind == "connector"]))
+    origins = (0.0, 0.0)
+    if layout == "columns":
+        mid = pdf[0].rect.width / 2
+        side = [b for _, boxes, _ in pages for b in boxes if not (b.x0 < mid - 4 and b.x1 > mid + 4)]
+        origins = (min((b.x0 for b in side if _center(b)[0] < mid), default=0.0),
+                   min((b.x0 for b in side if _center(b)[0] >= mid), default=mid))
+    flow: list[Box] = []
+    seen_step = False
+    for page, boxes, connectors in pages:
+        if layout == "columns":
+            regions = _column_regions(boxes, page.rect.width / 2, origins)
+        else:
+            regions = _band_regions(boxes, before_first_step=not seen_step, connectors=connectors)
+        for number, (items, origin) in enumerate(regions):
+            for b in items:
+                b.col, b.col_x0 = number, origin
+                flow.append(b)
+        seen_step = seen_step or any(b.step is not None for b in boxes)
+    return flow
+
+
+# ---------------------------------------------------------------- 가이드: 단계 나누기 → 조각
+
+def _guide_title_models(title: str, targets: list[str]) -> list[str] | None:
+    """단계 제목의 모델 한정: "(MFC-T930DW / MFC-T935DW)" → 그 목록, "(MFC 모델의 경우)" → 대상 중 MFC 모델."""
+    found = parse_model_list(title)
+    if found:
+        return found
+    family = GUIDE_FAMILY_RE.search(title)
+    if family:
+        return [m for m in targets if m.startswith(f"{family.group(1)}-")]
+    return None
 
 
 def build_guide_chunks(doc: dict, manifest_entry: dict | None = None, max_chars: int = 500,
                        chunker_version: str = "qsg-0.1", root: Path | None = None) -> tuple[list[dict], dict]:
-    """빠른 설정 가이드 1종을 조각 목록으로 만든다 (아직 구현 전).
+    """빠른 설정 가이드 1종을 조각 목록으로 만든다 (docs/data_contract.md 2.1절 형식).
 
-    실제 PDF로 단·단계 번호·모델 목록 상자 표시를 확인한 뒤 구현한다. 그 전까지는 분명하게 멈춘다.
+    조각 = 한 쪽 안에서 같은 단계·소제목·모델 그룹에 속한 문단들(max_chars 글자까지).
+    표지(첫 단계 전)는 "표지" 절로 둔다. 본문이 없는 단계도 제목만으로 조각 하나를 남긴다(단계 번호 질문용).
     """
-    raise NotImplementedError(
-        f"[{doc.get('document_id')}] 빠른 설정 가이드 조각 만들기는 아직 구현 전입니다. "
-        "설명서만 만들려면: python scripts/build_chunks.py --manuals-only")
+    root = root or Path(__file__).resolve().parents[2]
+    targets = doc["target_models"]
+    pdf = pymupdf.open(root / doc["local_path"])
+    flow = guide_flow(pdf, doc.get("layout", "columns"))
+    me = manifest_entry or {}
+    base = {
+        "document_id": doc["document_id"], "document_type": doc.get("document_type"), "title": doc.get("title"),
+        "source_url": doc.get("source_url"),
+        "version": (me.get("server") or {}).get("last_modified") or me.get("sha256", "")[:12],
+        "collected_at": me.get("collected_at"), "chunker_version": chunker_version,
+    }
+    chunks: list[dict] = []
+    seq: dict[int, int] = {}
+    cur = {"step": None, "title": "표지", "models": None, "page": 1, "chunks": 0, "has_text": False, "cover": True}
+    sections = [cur]
+    sub: dict | None = None
+    group: dict | None = None
+    buf: list[str] = []
+    buf_page = 0
+    note: dict | None = None       # 혼자 선 "참고" 표시: 뒤따르는 문단(모델 그룹이면 그룹마다 첫 문단) 앞에 붙인다
+
+    def emit(page: int, lines: list[str]) -> None:
+        seq[page] = seq.get(page, 0) + 1
+        title = f"{cur['step']}. {cur['title']}" if cur["step"] is not None else cur["title"]
+        path = ["빠른 설정 가이드", title]
+        sub_title = sub["title"] if sub else ""
+        models = group["models"] if group else None
+        head = " > ".join(path + ([sub_title] if sub_title else []))
+        if models:
+            head += f" [{'/'.join(m for m in models if m in targets) or '/'.join(models)}]"
+        body = "\n".join(lines)
+        section = Section(page, "", "", cur["title"], cur["models"])
+        scope = assign_models(section, models, "\n".join([cur["title"], sub_title, body]), targets)
+        if scope["models_source"] == "document_default" and (
+                GUIDE_TITLE_QUALIFIER_RE.search(cur["title"]) or "모델" in sub_title):
+            scope["models_source"] = "unresolved"  # "(무선 모델)", "LCD 모델의 경우" 처럼 기능으로 한정
+        chunks.append({
+            "chunk_id": f"{doc['document_id']}:p{page:04d}:{seq[page]:03d}",
+            **base,
+            "page_pdf": page, "page_pdf_end": page, "page_label": pdf[page - 1].get_label() or str(page),
+            "section_path": path, "section_title": title, "subsection": sub_title, "step": cur["step"],
+            "chunk_type": "text",
+            **scope,
+            "text": f"{head}\n{body}" if body else head,
+        })
+        cur["chunks"] += 1
+
+    def flush() -> None:
+        nonlocal buf
+        if buf:
+            emit(buf_page, buf)
+        buf = []
+
+    def end_note() -> None:
+        """붙일 문단을 만나지 못한 "참고" 표시는 제 줄로 남긴다(글자를 버리지 않는다)."""
+        nonlocal note, buf_page
+        if note is not None and not note["used"]:
+            if buf and note["page"] != buf_page:
+                flush()
+            buf.append(note["text"])
+            buf_page = note["page"]
+        note = None
+
+    def close_section() -> None:
+        nonlocal sub, group
+        end_note()
+        flush()
+        if cur["chunks"] == 0 and not cur["cover"]:
+            sub = group = None
+            emit(cur["page"], [])
+
+    for b in flow:
+        if b.step is not None or (_is_heading(b) and b.size < GUIDE_COVER_SIZE and cur["step"] is None
+                                  and not any(s["step"] is not None for s in sections)):
+            close_section()
+            cur = {"step": b.step, "title": b.text, "models": _guide_title_models(b.text, targets), "page": b.page,
+                   "chunks": 0, "has_text": False, "cover": False}
+            sections.append(cur)
+            sub = group = None
+            continue
+        if _is_heading(b) and b.size >= GUIDE_COVER_SIZE:
+            continue  # 표지 제목 "빠른 설정 가이드" (머리 줄에 이미 있음)
+        if _is_heading(b) or _is_subheading(b):
+            end_note()
+            flush()
+            label = GUIDE_LABEL_RE.match(b.text)
+            sub = {"title": label.group(1) if label else b.text.rstrip(":").strip(),
+                   "label_x0": b.x0 if label else None, "anchor": None}
+            group = None
+            continue
+        if _is_model_line(b.text) and not cur["cover"]:
+            flush()
+            group = {"models": parse_model_list(b.text), "dx": None, "key": (b.page, b.col), "y1": b.y1}
+            continue
+        dx = b.x0 - b.col_x0
+        if sub is not None:
+            if sub["label_x0"] is not None:
+                ended = not (sub["label_x0"] - 6 <= b.x0 <= sub["label_x0"] + 40)
+            else:
+                ended = sub["anchor"] is not None and dx < sub["anchor"] - 10
+                if sub["anchor"] is None:
+                    sub["anchor"] = dx
+            if ended:
+                flush()
+                sub = group = None
+        if group is not None:
+            gap = b.y0 - group["y1"] if (b.page, b.col) == group["key"] else 0.0
+            if gap >= GUIDE_GROUP_GAP or (group["dx"] is not None and dx < group["dx"] - 3):
+                flush()
+                group = None
+            else:
+                if group["dx"] is None:
+                    group["dx"] = dx
+                group["key"], group["y1"] = (b.page, b.col), b.y1
+        if not cur["has_text"] and not cur["cover"]:
+            scope = GUIDE_STEP_SCOPE_RE.match(b.text)
+            if scope:
+                stated = parse_model_list(scope["a"] or scope["b"])
+                cur["models"] = [m for m in cur["models"] if m in stated] if cur["models"] else stated
+        text = b.text
+        if text in GUIDE_NOTE_LABELS:
+            end_note()
+            note = {"text": text, "page": b.page, "used": False, "group": None}
+            continue
+        if note is not None:
+            if GUIDE_ITEM_RE.match(text):            # 글머리 목록이 이어지면 "참고" 는 목록 위 제 줄
+                text, note = f"{note['text']}\n{text}", None
+            elif group is None:
+                if not note["used"]:
+                    text = f"참고: {text}"
+                note = None
+            elif note["group"] is not group:         # 모델 그룹마다 첫 문단에 붙인다
+                text = f"참고: {text}"
+                note["used"], note["group"] = True, group
+        if buf and (b.page != buf_page or len("\n".join(buf)) + 1 + len(text) > max_chars):
+            flush()
+        buf.append(text)
+        buf_page = b.page
+        cur["has_text"] = True
+    close_section()
+
+    if not chunks:
+        raise ValueError(f"{doc['document_id']}: 생성된 청크가 없습니다. 가이드 PDF의 글자 줄과 layout 설정을 확인하세요.")
+    ids = [c["chunk_id"] for c in chunks]
+    if len(ids) != len(set(ids)):
+        raise ValueError(f"{doc['document_id']}: chunk_id 가 중복됩니다.")
+    stats = {"pages": pdf.page_count, "skipped_front_pages": 0, "tables": 0, "layout": doc.get("layout", "columns"),
+             "sections": len(sections), "steps": len({s["step"] for s in sections if s["step"] is not None}),
+             "chunks": len(chunks)}
+    return chunks, stats
