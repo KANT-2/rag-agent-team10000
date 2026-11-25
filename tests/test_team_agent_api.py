@@ -9,7 +9,26 @@ os.environ["BRAG_SKIP_OFFICIAL_WARMUP"] = "1"
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from fastapi.testclient import TestClient  # noqa: E402
+import app.team_agent_api as _api  # noqa: E402
 from app.team_agent_api import app  # noqa: E402
+
+# 테스트가 운영 사용량 로그(logs/usage_calls.jsonl)에 가짜 기록을 남기지 않게 모듈 전체에서 임시 경로로 바꾼다.
+# (2026-11-25 장충만 리뷰: 테스트 뒤 실제 로그에 citation-test 등 22행이 생김)
+_TMP_LOG_DIR = None
+_LOG_PATCH = None
+
+
+def setUpModule():
+    global _TMP_LOG_DIR, _LOG_PATCH
+    import tempfile
+    _TMP_LOG_DIR = tempfile.TemporaryDirectory()
+    _LOG_PATCH = patch.object(_api, "USAGE_LOG", Path(_TMP_LOG_DIR.name) / "usage_calls.jsonl")
+    _LOG_PATCH.start()
+
+
+def tearDownModule():
+    _LOG_PATCH.stop()
+    _TMP_LOG_DIR.cleanup()
 
 
 def fake_answer(question, trace):
@@ -350,6 +369,96 @@ class CitationPriorityRegression(unittest.TestCase):
         self.assertTrue(body["abstained"])
         self.assertEqual(body["evidence"], [])
         self.assertEqual(captured["result"]["citations"], [])
+
+
+class UsageCallLog(unittest.TestCase):
+    """RAG League 공지(11/25): 호출별 공급자 요청 ID·시각·사용량을 원문 없이 보관한다."""
+
+    def test_log_has_provider_id_time_and_tokens_but_no_text(self):
+        import json
+        import tempfile
+        import app.team_agent_api as api
+
+        def answer_with_id(question, trace):
+            out = fake_answer(question, trace)
+            trace.calls.clear()
+            trace.add_call("gpt-6-luna", 1234, 256, request_id="req_abc", response_id="resp_abc")
+            trace.add_call("gpt-6-luna", 10, 5)                       # 공급자 ID가 없는 호출
+            trace.add_failed_call("gpt-6-luna", "HTTP 503", "req_fail")  # usage 를 받지 못한 호출
+            return out
+
+        with tempfile.TemporaryDirectory() as d:
+            log = Path(d) / "usage_calls.jsonl"
+            with patch.object(api, "USAGE_LOG", log), patch("app.team_agent_api.answer", side_effect=answer_with_id):
+                with TestClient(app) as client:
+                    response = client.post("/agent/invoke", json={"question": "MFC-L2805DW 전력?", "request_id": "r-9"})
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()["usage"]["total_tokens"], 1234 + 256 + 10 + 5)   # 모든 호출 합산
+            rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+            text = log.read_text(encoding="utf-8")
+        used, failed = [r for r in rows if r["usage_received"]], [r for r in rows if not r["usage_received"]]
+        self.assertEqual([r["provider_request_id"] for r in used], ["req_abc", None])
+        self.assertEqual(used[0]["provider_response_id"], "resp_abc")
+        self.assertEqual(used[1]["internal_call_id"], "r-9#2")
+        self.assertEqual([(r["provider_request_id"], r["reason"]) for r in failed], [("req_fail", "HTTP 503")])
+        self.assertTrue(all(r["called_at"] and r["request_id"] == "r-9" for r in rows))
+        self.assertEqual(sum(r["total_tokens"] for r in used), 1505)                 # 실패 호출은 합계에 넣지 않음
+        self.assertNotIn("전력", text)                                   # 질문·답변 원문은 남기지 않는다
+        self.assertNotIn("920", text)
+
+
+class UsageLogConcurrency(unittest.TestCase):
+    """동시 요청의 기록이 섞이거나 빠지지 않는다 (2026-11-25 양성용 리뷰)."""
+
+    def test_parallel_appends_are_complete_and_parseable(self):
+        import json
+        import tempfile
+        from concurrent.futures import ThreadPoolExecutor
+        from brag.tracing import Trace
+
+        def write(i):
+            trace = Trace()
+            trace.add_call("gpt-6-luna", 100 + i, 10, request_id=f"req_{i}_a")
+            trace.add_call("gpt-6-luna", 50, 5, request_id=f"req_{i}_b")
+            _api._log_usage(f"r-{i}", trace)
+
+        with tempfile.TemporaryDirectory() as d:
+            log = Path(d) / "usage_calls.jsonl"
+            with patch.object(_api, "USAGE_LOG", log):
+                with ThreadPoolExecutor(max_workers=16) as pool:
+                    list(pool.map(write, range(200)))
+            rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(len(rows), 400)
+        self.assertEqual({r["provider_request_id"] for r in rows}, {f"req_{i}_{s}" for i in range(200) for s in "ab"})
+
+
+class UsageLogAfterTimeout(unittest.TestCase):
+    """요청이 시간 초과(504)로 먼저 끝나도, 작업 스레드가 그 뒤에 한 과금 호출까지 기록한다 (2026-11-25 양성용 재리뷰)."""
+
+    def test_calls_after_504_are_logged_when_worker_finishes(self):
+        import json
+        import tempfile
+        import time as _time
+
+        def slow_answer(question, trace):
+            _time.sleep(0.2)
+            trace.add_call("gpt-6-luna", 300, 20, request_id="req_late")
+            trace.add_embedding_call("text-embedding-3-small", 9, 9, request_id="req_emb")
+            return {"status": "answered", "answer": "늦은 답", "citations": []}
+
+        with tempfile.TemporaryDirectory() as d:
+            log = Path(d) / "usage_calls.jsonl"
+            with patch.object(_api, "USAGE_LOG", log), patch.object(_api, "REQUEST_TIMEOUT_S", 0.05),                     patch("app.team_agent_api.answer", side_effect=slow_answer):
+                with TestClient(app) as client:
+                    response = client.post("/agent/invoke", json={"question": "질문", "request_id": "late-1"})
+                self.assertEqual(response.status_code, 504)
+                deadline = _time.monotonic() + 3
+                while not log.exists() and _time.monotonic() < deadline:
+                    _time.sleep(0.05)
+                rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual({(r["kind"], r["provider_request_id"]) for r in rows},
+                         {("generation", "req_late"), ("embedding", "req_emb")})
+        self.assertTrue(all(r["request_id"] == "late-1" for r in rows))
 
 
 if __name__ == "__main__":

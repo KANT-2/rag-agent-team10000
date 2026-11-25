@@ -202,5 +202,66 @@ class OpenAIModels(unittest.TestCase):
         self.assertEqual(create.call_count, 1)
 
 
+class BudgetPromptScopeRule(unittest.TestCase):
+    """budget 프롬프트도 '원문 명시 적용 모델에 없으면 미지원(answered)' 규칙을 가져야 한다.
+    2026-11-25 실측: 이 규칙이 없을 때 미지원·잘못된 전제 질문을 no_evidence 로 거부했다."""
+
+    def test_rule_present(self):
+        from brag.openai_models import BUDGET_SYSTEM_PROMPT
+        self.assertIn("[범위 근거: 원문 명시]", BUDGET_SYSTEM_PROMPT)
+        self.assertIn("지원하지 않음", BUDGET_SYSTEM_PROMPT)
+        self.assertIn("전제가 맞지 않다", BUDGET_SYSTEM_PROMPT)
+        self.assertIn("no_evidence는 질문 주제를 다룬 근거 자체가 없을 때만", BUDGET_SYSTEM_PROMPT)
+
+
+class CrossManualScopeSummary(unittest.TestCase):
+    """잉크젯 절의 적용 모델 목록에 레이저 모델이 없다고 '미지원'으로 표시하지 않는다 (2026-11-25 PC-FAX 오답)."""
+
+    def test_only_same_manual_models_are_listed_as_missing(self):
+        inkjet = {"chunk_id": "inkjet_ko:p0226:001", "document_id": "inkjet_ko", "text": "PC-FAX 수신",
+                  "section_title": "PC-FAX 수신", "applicable_models": ["MFC-T930DW"],
+                  "models_source": "section_related_models"}
+        laser = {"chunk_id": "laser_ko:p0192:001", "document_id": "laser_ko", "text": "PC-FAX 수신",
+                 "section_title": "PC-FAX 수신", "applicable_models": ["MFC-L2885DW"],
+                 "models_source": "section_related_models"}
+        prompt = build_official_prompt("PC-FAX 수신 비교", [inkjet, laser], ["MFC-T930DW", "MFC-L2805DW"], compact=True)
+        summary = prompt.split("모델별 정보", 1)[1] if "모델별 정보" in prompt else ""
+        self.assertNotIn("[근거 1] 검색된 원문 행·소절의 모델 목록에 없음: MFC-L2805DW", summary)
+        self.assertIn("[근거 2] 검색된 원문 행·소절의 모델 목록에 없음: MFC-L2805DW", summary)   # 같은 레이저 설명서
+        self.assertNotIn("MFC-T930DW", summary)                                                  # 잉크젯 모델은 레이저 절로 판단 안 함
+
+
+class EmbeddingUsageRecord(unittest.TestCase):
+    """질의 임베딩 호출도 요청 ID·사용량을 Trace 에 남긴다(공식 usage 합계와는 별도). 2026-11-25 양성용 리뷰."""
+
+    def test_success_and_failure_are_recorded_separately_from_generation(self):
+        def create(**kwargs):
+            data = [SimpleNamespace(index=i, embedding=[1.0, 0.0]) for i, _ in enumerate(kwargs["input"])]
+            response = SimpleNamespace(data=data, usage=SimpleNamespace(prompt_tokens=7, total_tokens=7))
+            response._request_id = "req_emb_1"
+            return response
+
+        trace = Trace()
+        ok = OpenAIEmbedder("text-embedding-3-small", client=SimpleNamespace(embeddings=SimpleNamespace(create=create)), sdk=SDK)
+        ok(["질문"], trace=trace)
+        self.assertEqual(trace.embedding_calls[0]["request_id"], "req_emb_1")
+        self.assertEqual((trace.embedding_calls[0]["input_tokens"], trace.embedding_calls[0]["total_tokens"]), (7, 7))
+        self.assertEqual(trace.calls, [])                                    # 생성 usage 합계에는 넣지 않는다
+
+        def fail(**kwargs):
+            raise FakeTimeout("slow")
+
+        bad = OpenAIEmbedder("text-embedding-3-small", client=SimpleNamespace(embeddings=SimpleNamespace(create=fail)), sdk=SDK)
+        with self.assertRaises(Exception):
+            bad(["질문"], trace=trace)
+        self.assertIsNone(trace.embedding_calls[1]["total_tokens"])
+        self.assertIn("FakeTimeout", trace.embedding_calls[1]["reason"])
+
+    def test_without_trace_nothing_is_recorded(self):
+        def create(**kwargs):
+            return SimpleNamespace(data=[SimpleNamespace(index=0, embedding=[1.0])], usage=None)
+        OpenAIEmbedder("m", client=SimpleNamespace(embeddings=SimpleNamespace(create=create)), sdk=SDK)(["a"])
+
+
 if __name__ == "__main__":
     unittest.main()
