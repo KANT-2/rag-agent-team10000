@@ -668,9 +668,12 @@ def matching_page_chunks(context: dict, index: "PageIndex", words: list[str], li
 
     literals(2026-11-26, retrieval.context_match_literals): 질문이 대괄호·따옴표로 묶어 옮긴 이름(textproc.quoted_terms).
     조사·어미를 떼지 않은 통째 글자로 찾아(_literal_pattern) 낱말과 같이 드문 정도(1/쪽 안 등장 청크 수, 쪽의 절반 넘게
-    나오면 뺌)로 센다. 낱말 수로는 하나다(그 이름 안에 든 질문 낱말은 따로 세지 않는다). query_words() 는 '[팩스만]'을
+    나오면 뺌)로 센다. 낱말 수로는 하나다(그 이름 안에 든 질문 낱말은 따로 세지 않는다). 다만 원래 센 낱말 수보다 줄이지
+    않는다('[확대 축소]' 행의 '확대'·'축소'는 그대로 두 낱말). query_words() 는 '[팩스만]'을
     '팩스'로 줄이는데 '팩스'는 그 쪽 청크 절반 넘게 나와 점수에서 빠지므로, 그 이름의 표 행(laser_ko:p0206:015)이
     점수 1에 못 미쳐 빠졌다(F25-14). 쪽에서 한 청크에만 나오는 이름은 그것만으로 점수 1이다.
+    이름 덕분에만 맞는 청크는 낱말로 맞는 청크를 다 고른 뒤 남은 글자 수 안에서 더한다. 그래서 켜도 지금 고르는 청크는
+    그대로이고 더해지기만 한다.
     """
     words = list(dict.fromkeys(w.casefold() for w in words if len(w) >= 2))
     document = context.get("document_id")
@@ -697,22 +700,26 @@ def matching_page_chunks(context: dict, index: "PageIndex", words: list[str], li
     df = {w: sum(1 for t in texts.values() if w in t) for w in words}
     patterns = {q: _literal_pattern(q) for q in dict.fromkeys(" ".join(q.split()).casefold() for q in literals) if q}
     ldf = {q: sum(1 for t in texts.values() if p.search(t)) for q, p in patterns.items()}
-    scored = []
+    scored, named = [], []
     for c in page:
         if c["chunk_id"] in have:
             continue
         found = [w for w in words if df[w] and w in texts[c["chunk_id"]]]
         # 쪽의 절반 넘는 청크에 나오는 낱말(예: 원격 명령 표의 '원격'·'명령')은 행을 가려 주지 못하므로 점수에서 뺀다.
         score = sum(1 / df[w] for w in found if df[w] * 2 <= len(page))
-        quoted = [q for q, p in patterns.items() if ldf[q] * 2 <= len(page) and p.search(texts[c["chunk_id"]])]
-        if quoted:
-            found = [w for w in found if not any(w in q for q in quoted)] + quoted
-            score += sum(1 / ldf[q] for q in quoted)
         if len(found) >= 2 and score >= 1:
             scored.append((score, c))
-    scored.sort(key=lambda item: (-item[0], index.pos[item[1]["chunk_id"]]))
+            continue
+        quoted = [q for q, p in patterns.items() if ldf[q] * 2 <= len(page) and p.search(texts[c["chunk_id"]])]
+        if quoted:
+            rest = [w for w in found if not any(w in q for q in quoted)] + quoted
+            score += sum(1 / ldf[q] for q in quoted)
+            if max(len(found), len(rest)) >= 2 and score >= 1:
+                named.append((score, c))
+    for group in (scored, named):
+        group.sort(key=lambda item: (-item[0], index.pos[item[1]["chunk_id"]]))
     out, used = [], 0
-    for _, c in scored:
+    for _, c in scored + named:   # 이름 덕분에만 맞는 청크(named)는 남은 글자 수 안에서만 더한다
         cost = len(_body(c))
         if used + cost > limit_chars:
             continue

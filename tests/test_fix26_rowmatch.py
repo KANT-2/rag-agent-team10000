@@ -104,6 +104,23 @@ class LiteralRowMatching(unittest.TestCase):
         self.assertEqual(matching_page_chunks(context, index, ["팩스", "수신"], 250, ["팩스전화"]), [])
         self.assertEqual(ids(matching_page_chunks(context, index, ["팩스", "수신"], 250, ["팩스 전화"])), ["002"])
 
+    def test_multiword_literal_keeps_rows_found_by_words(self):
+        # 여러 낱말 이름은 그 안의 질문 낱말('확대'·'축소')보다 적게 세지 않는다. 끔에서 더하는 행은 켬에서도 더한다.
+        question = "[확대 축소] 비율은 몇 %입니까?"
+        words, literals = query_words(question), quoted_terms(question)
+        self.assertEqual(literals, ["확대 축소"])
+        context, index = self.page("확대 축소 | 25-400", "용지 | 값", "기타 | 값")
+        self.assertEqual(ids(matching_page_chunks(context, index, words, 250)), ["002"])
+        self.assertEqual(ids(matching_page_chunks(context, index, words, 250, literals)), ["002"])
+
+    def test_literal_rows_use_only_the_leftover_budget(self):
+        # 이름 덕분에만 맞는 행(003)은 낱말로 맞는 행(002)을 다 고른 뒤 남은 글자 수 안에서만 더한다.
+        context, index = self.page("알림 소리 | 크게", "[무음 모드] [야간] | 켬", "기타 | 값")
+        words, literals = ["알림", "소리", "모드"], ["무음 모드", "야간"]
+        self.assertEqual(ids(matching_page_chunks(context, index, words, 20)), ["002"])
+        self.assertEqual(ids(matching_page_chunks(context, index, words, 20, literals)), ["002"])
+        self.assertEqual(ids(matching_page_chunks(context, index, words, 250, literals)), ["002", "003"])
+
     def test_ascii_literal_is_a_whole_word(self):
         context, index = self.page("book 설정 | 확인", "OK를 누름 | 확인", "기타 | 값", "다른 | 값")
         self.assertEqual(ids(matching_page_chunks(context, index, ["확인"], 250, ["ok"])), ["003"])
