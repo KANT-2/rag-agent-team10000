@@ -127,3 +127,22 @@ def query_tokens(text: str, vocab: set[str] | None = None) -> list[str]:
         else:
             out += _alnum_tokens(w)
     return list(dict.fromkeys(out))
+
+
+def query_words(text: str, vocab: set[str] | None = None) -> list[str]:
+    """질문의 내용어(나온 순서). 한글 어절은 질문 틀을 빼고 조사·어미를 뗀 단어, 영문·숫자 단어는 소문자. 모델명은 뺀다.
+
+    query_tokens() 와 같은 규칙이고 bigram 으로 자르기 전 단어를 돌려준다(표 행 제목과 단어 단위로 맞출 때 쓴다).
+    """
+    out = []
+    for w in WORD_RE.findall(MODEL_RE.sub(" ", text or "")):
+        if "가" <= w[0] <= "힣":
+            if w in _Q_STOP_EOJEOL or w in _Q_SUFFIX_SET or _Q_STOP_RE.match(w):
+                continue
+            st = query_stem(w, vocab)
+            if st is None or st in _Q_STOP_EOJEOL:
+                continue
+            out.append(st)
+        else:
+            out.append(w.lower())
+    return out

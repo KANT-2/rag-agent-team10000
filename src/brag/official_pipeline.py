@@ -11,6 +11,7 @@ import logging
 import os
 import re
 import time
+from collections import defaultdict
 from functools import lru_cache, partial
 from pathlib import Path
 
@@ -23,7 +24,7 @@ from .models import detect_models, documents_for, strip_models
 from .openai_models import OpenAIEmbedder, OpenAIResponseGenerator
 from .retrieval import BM25Retriever, VectorRetriever, load_chunks, rrf_fuse
 from .support_scope import supported_scope_exclusion
-from .textproc import hangul_words, query_tokens, tokenize
+from .textproc import hangul_words, query_tokens, query_words, tokenize
 from .tracing import RetrievalError, RetryableError, Trace
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -620,8 +621,10 @@ def _direct_specification(question: str, model: str, contexts: list[dict]) -> tu
     """단일 제원의 원문 표 값이 하나로 정해질 때 근거와 값을 반환한다."""
     if not _is_spec_question(question) or _compound_parts(question):
         return None
+    asked = _asked_words(question, model)
+    modes = _mode_names(question)
     question = " ".join(question.casefold().split())
-    matches = {}
+    matches, limited = {}, None
     for number, context in enumerate(contexts, 1):
         scope = context.get("anchor_applicable_models", context.get("applicable_models", ()))
         if context.get("chunk_type") != "table_row" or model not in (scope or ()):
@@ -629,8 +632,19 @@ def _direct_specification(question: str, model: str, contexts: list[dict]) -> tu
         cells = [part for part in (context.get("cells") or {}).values() if part]
         if len(cells) != 2 or "\n" in cells[1] or len(cells[1]) > 80:
             continue
+        # 적용 모델이 '미확인'인 행, 다른 계열 전용 소절('이 기능은 MFC 모델에서 …')의 행은 값을 되살리지 않는다.
+        if context.get("anchor_models_source", context.get("models_source")) == "unresolved":
+            continue
+        if context.get("subsection"):
+            limited = _family_limited_subtables() if limited is None else limited
+            if _outside_limited_subtable(context, model, limited):
+                continue
         label = " ".join(cells[0].split())
         value = " ".join(cells[1].split())
+        # 질문이 행 제목·소절 이름에 없는 조건을 더 말하면(예: 스캐너 사양의 '스캔 너비'에 '팩스') 그 행의 값이 아니다.
+        named = [*sum(_row_label_words((label,)), []), *_subtable_words(context)]
+        if not all(_row_covers(word, named, value, modes) for word in asked):
+            continue
         if value and len(label.split()) >= 2 and label.casefold() in question:
             matches.setdefault((label, value), number)
     if len(matches) != 1:
@@ -638,6 +652,204 @@ def _direct_specification(question: str, model: str, contexts: list[dict]) -> tu
     (label, value), number = next(iter(matches.items()))
     if not _is_procedure_question(question.replace(label.casefold(), " ")):
         return number, label, value
+    return None
+
+
+ROW_FOOTNOTE_MARKS = re.compile(r"(?:\s+\d)+\s*$")           # 행 제목 끝의 각주 번호: '인쇄 2', '전원 Off 2 3 4'
+ROW_PARENTHESES = re.compile(r"\(([^)]*)\)")
+ROW_WORD = re.compile(r"[가-힣]+|[A-Za-z][A-Za-z0-9.\-/]*[A-Za-z0-9]|[A-Za-z]")
+ROW_MODEL_GROUP = re.compile(r"\(([A-Z0-9/ \-]+)\)\s*(.*)")    # '(A/B) 값' — 값 칸의 모델별 묶음 하나
+ROW_MODEL_NAME = re.compile(r"\b[A-Z]{2,4}-[A-Z]?\d{3,4}")
+# 소절 머리말이 기능을 한 계열로 제한하는 문장. 예: '이 기능은 MFC 모델에서 사용할 수 있습니다.'
+SUBTABLE_FAMILY_NOTE = re.compile(r"이 기능은\s*([A-Z]{2,4}(?:\s*[/,]\s*[A-Z]{2,4})*)\s*모델에서?만?\s*사용할 수 있습니다")
+# 행 제목에 없어도 되는 질문 단어(값을 묻는 틀·일반 수식어). 평가 질문에서 뽑지 않고 사양 질문의 일반 표현으로 정했다.
+# 어느 값인지를 바꾸는 조건어(ROW_CONDITION_WORDS)는 여기 넣지 않는다: '최대 인쇄 소비 전력'에 평균 인쇄 행 값을 답하면 안 된다.
+ROW_GENERIC_WORDS = frozenset(
+    "사양 사양표 값 수치 제품 본체 기기 프린터 복합기 경우 상태 정도 범위 허용 기준 사용 동안 중 시 때 약".split())
+# 값의 조건을 정하는 질문 단어. 행 제목·괄호·소절 이름에 있거나 그 행의 값 칸이 같은 말을 쓸 때('최대 250매')만 맞는다.
+ROW_CONDITION_WORDS = frozenset("최대 최소 평균 모드".split())
+MODE_NAME = re.compile(r"([가-힣A-Za-z]+)\s*모드")                 # '절전 모드', '최대 절전 모드' → 절전
+
+
+def _in_spec_section(chunk: dict) -> bool:
+    section = " ".join(chunk.get("section_path") or [])
+    return any(marker in section for marker in CONFIG["retrieval"]["spec_section_markers"])
+
+
+def _subtable(chunk: dict) -> tuple[str, str]:
+    return chunk.get("document_id") or "", chunk.get("subsection") or ""
+
+
+def _subtable_words(chunk: dict) -> list[str]:
+    """행이 속한 소절 이름의 단어. 예: '팩스 사양' → 팩스, 사양 (질문이 '팩스 인쇄 너비'처럼 소절을 말할 때 쓴다)."""
+    return [word.casefold() for word in ROW_WORD.findall(chunk.get("subsection") or "")]
+
+
+def _question_words(question: str, model: str) -> list[str]:
+    """질문의 내용어(모델명·숫자 제외)."""
+    text = strip_models(question).replace(model, " ")
+    return [word for word in query_words(text) if not word.isdigit()]
+
+
+def _asked_words(question: str, model: str) -> list[str]:
+    """질문의 내용어에서 일반 수식어를 뺀 것. 표 행이 이 단어들을 모두 담아야 그 행을 묻는 질문이다."""
+    return [word for word in _question_words(question, model) if word not in ROW_GENERIC_WORDS]
+
+
+def _family_limited_subtables() -> dict[tuple[str, str], frozenset[str]]:
+    """머리말이 기능을 특정 계열로 제한한 사양 소절: (문서, 소절) → 계열 접두어. 예: 레이저 '팩스 사양' → {'MFC'}.
+
+    그런 소절의 행은 청크의 적용 모델이 문서 기본값(전 모델)이어도 그 계열 모델에만 쓴다.
+    청크 파일이 없으면(테스트 환경 등) 빈 표를 돌려준다.
+    """
+    try:
+        pages = _page_index().pages
+    except FileNotFoundError:
+        return {}
+    limited: dict[tuple[str, str], set[str]] = {}
+    for chunks in pages.values():
+        for chunk in chunks:
+            if chunk.get("chunk_type") == "table_row" or "이 기능은" not in (chunk.get("text") or ""):
+                continue
+            if not _in_spec_section(chunk):
+                continue
+            for families in SUBTABLE_FAMILY_NOTE.findall(chunk["text"]):
+                limited.setdefault(_subtable(chunk), set()).update(re.findall(r"[A-Z]{2,4}", families))
+    return {key: frozenset(value) for key, value in limited.items()}
+
+
+def _outside_limited_subtable(chunk: dict, model: str, limited: dict[tuple[str, str], frozenset[str]]) -> bool:
+    """이 행의 소절이 다른 계열 전용인가 (예: DCP 모델에게 'MFC 모델에서 사용' 소절의 행)."""
+    families = limited.get(_subtable(chunk))
+    return bool(families) and model.split("-", 1)[0] not in families
+
+
+def _said(label: str, words: list[str]) -> bool:
+    """행 제목 단어가 질문에 있는가. 붙여 쓴 질문 단어('소비전력')는 제목 단어를 품고 있으면 된다."""
+    return any(label == word or (len(label) >= 2 and label in word) for word in words)
+
+
+def _covered(word: str, labels: list[str]) -> bool:
+    """질문 단어가 행 제목 단어들 안에 있는가."""
+    return any(word == label or (len(label) >= 2 and label in word) or (len(word) >= 2 and word in label)
+               for label in labels)
+
+
+def _mode_names(question: str) -> list[str]:
+    """질문이 이름을 붙여 말한 모드. 예: '최대 절전 모드의 소비 전력' → ['절전']."""
+    return [name.casefold() for name in MODE_NAME.findall(question)]
+
+
+def _row_covers(word: str, labels: list[str], value: str, modes: list[str]) -> bool:
+    """질문 단어가 이 행의 제목·괄호·소절 이름 단어(labels)에 있는가.
+
+    조건어는 값 칸이 같은 말을 쓸 때도 맞는다(질문 '최대 몇 매' ↔ 값 '최대 150매').
+    '모드'는 질문이 붙인 모드 이름이 행 제목에 있으면 맞는다(질문 '절전 모드' ↔ 행 '절전').
+    """
+    if _covered(word, labels):
+        return True
+    if word not in ROW_CONDITION_WORDS:
+        return False
+    if _covered(word, [part.casefold() for part in ROW_WORD.findall(value or "")]):
+        return True
+    return word == "모드" and any(_covered(name, labels) for name in modes)
+
+
+def _row_label_words(cells: tuple[str, ...]) -> tuple[list[str], list[str]]:
+    """표 행 제목 칸들의 (필수 단어, 괄호 안 선택 단어)."""
+    core, optional = [], []
+    for cell in cells:
+        optional += [w.casefold() for part in ROW_PARENTHESES.findall(cell) for w in ROW_WORD.findall(part)]
+        core += [w.casefold() for w in ROW_WORD.findall(ROW_PARENTHESES.sub(" ", cell))]
+    return core, optional
+
+
+def _row_value_for(value: str, model: str, *, listed_only: bool = False) -> str | None:
+    """값 칸에서 이 모델의 값. '• (A/B) 값 • (C) 값' 나열이면 이 모델이 든 묶음 하나의 값, 아니면 칸 전체.
+
+    listed_only: 모델별 나열에서 찾은 값만 인정한다(행의 적용 모델이 '미확인'일 때).
+    쪽이 넘어가며 값이 잘린 묶음, 모델 이름이 섞인 값, 80자를 넘는 값은 돌려주지 않는다.
+    """
+    value = " ".join((value or "").split())
+    if "•" not in value:
+        plain = value and not listed_only and len(value) <= 80 and not ROW_MODEL_NAME.search(value)
+        return value if plain else None
+    picked = []
+    for group in filter(None, (part.strip() for part in value.split("•"))):
+        match = ROW_MODEL_GROUP.fullmatch(group)
+        if match is None:
+            return None
+        if model in {name.strip() for name in match[1].split("/")}:
+            picked.append(match[2].strip())
+    if len(picked) != 1 or not picked[0] or len(picked[0]) > 80 or ROW_MODEL_NAME.search(picked[0]):
+        return None
+    return picked[0]
+
+
+def _refused_spec_row(question: str, model: str, contexts: list[dict]) -> tuple[int, str, str, list[str]] | None:
+    """생성 모델이 거부한 단일 사양 질문을, 사양표 행 하나와 양방향으로 정확히 맞을 때만 구제한다.
+
+    - 행 제목의 필수 단어가 모두 질문에 있고(예: '소비 전력 (평균) | 피크' → 소비·전력·피크),
+    - 질문의 내용어가 모두 그 행 제목(괄호 안 포함)·소절 이름이나 일반 수식어에 속하며,
+      조건어('최대'·'평균'·'모드' 등)는 행 제목·괄호·소절 이름이나 그 행의 값 칸에 같은 말이 있어야 하고
+      (예: '최대 인쇄 소비 전력'은 '소비 전력 (평균) | 인쇄' 행이 아니다),
+    - 그 행이 질문 모델에 적용되고 값이 하나로 정해질 때만 (근거 번호, 행 제목, 값, 각주)를 돌려준다.
+
+    행 제목은 검색된 문서의 사양표 전체에서 겨룬다(검색에 안 잡힌 쪽에 같은 제목의 다른 값이 있으면 구제하지 않는다).
+    가장 잘 맞는 행의 값을 정할 수 없으면 덜 맞는 행으로 내려가지 않는다. 쓰지 않는 행:
+    다른 계열 전용 소절의 행, 적용 모델이 '미확인'인데 값 칸에 모델별 나열이 없는 행,
+    다른 행들의 머리 칸만 가진 행(쪽이 넘어가며 잘린 행 포함). 절차 질문·복합 질문은 다루지 않는다.
+    """
+    if not _is_spec_question(question) or _is_procedure_question(question) or _compound_parts(question):
+        return None
+    words = _question_words(question, model)
+    needed = _asked_words(question, model)
+    modes = _mode_names(question)
+    if len(needed) < 2:
+        return None
+    numbers: dict[tuple, int] = {}
+    for number, context in enumerate(contexts, 1):
+        numbers.setdefault((context.get("document_id"), context.get("page_pdf")), number)
+    documents = {document for document, _ in numbers}
+    rows, paths = [], defaultdict(set)
+    for (document, _), chunks in _page_index().pages.items():
+        if document not in documents:
+            continue
+        for chunk in chunks:
+            if chunk.get("chunk_type") != "table_row" or not _in_spec_section(chunk):
+                continue
+            cells = [" ".join(cell.split()) for cell in (chunk.get("cells") or {}).values() if cell and cell.strip()]
+            if len(cells) >= 2:
+                labels = tuple(ROW_FOOTNOTE_MARKS.sub("", cell) for cell in cells[:-1])
+                rows.append((chunk, labels, cells[-1]))
+                paths[_subtable(chunk)].add(labels)
+    limited = _family_limited_subtables()
+    best, top = None, []
+    for chunk, labels, value in rows:
+        if model not in (chunk.get("applicable_models") or ()) or _outside_limited_subtable(chunk, model, limited):
+            continue
+        if any(len(other) > len(labels) and other[:len(labels)] == labels for other in paths[_subtable(chunk)]):
+            continue
+        core, optional = _row_label_words(labels)
+        if len(core) < 2 or not all(_said(label, words) for label in core):
+            continue
+        if not all(_row_covers(word, [*core, *optional, *_subtable_words(chunk)], value, modes) for word in needed):
+            continue
+        matched = sum(_said(label, words) for label in optional)
+        score = len(core) + matched - (len(optional) - matched)
+        if best is None or score > best:
+            best, top = score, []
+        if score == best:
+            top.append((chunk, labels, value))
+    values = {_row_value_for(value, model, listed_only=chunk.get("models_source") == "unresolved")
+              for chunk, _, value in top}
+    if len(values) != 1 or None in values:
+        return None
+    for chunk, labels, _ in top:
+        number = numbers.get((chunk.get("document_id"), chunk.get("page_pdf")))
+        if number is not None:
+            notes = [line for line in (chunk.get("text") or "").splitlines() if line.startswith("주")]
+            return number, " ".join(labels), next(iter(values)), notes
     return None
 
 
@@ -1071,6 +1283,14 @@ def answer(question: dict, trace: Trace) -> dict:
                     answer=f"{model} 사양의 {label} 항목은 {value}입니다.",
                     used_evidence=[number],
                     issues=[*generated.get("issues", []), "direct_specification_restored"],
+                )
+            elif (row := _refused_spec_row(text, model, contexts)) is not None:
+                number, label, value, notes = row
+                generated.update(
+                    status="answered",
+                    answer=" ".join([f"{model}의 {label} 항목은 {value}입니다.", *notes]),
+                    used_evidence=[number],
+                    issues=[*generated.get("issues", []), "spec_row_restored"],
                 )
     citations = []
     if generated["status"] == "answered":
