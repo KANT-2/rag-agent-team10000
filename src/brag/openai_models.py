@@ -14,7 +14,7 @@ from .generate import (
     ANSWER_SCHEMA, DEFAULT_NO_EVIDENCE_ANSWER, EXPLICIT_MODEL_SOURCES, build_prompt, parse_output,
 )
 from .request_budget import request_timeout_kwargs
-from .models import document_for
+from .models import document_for, primary_document
 from .support_scope import explicit_feature_scope
 from .tracing import GenerationError, RetrievalError, RetryableError, Trace
 
@@ -145,7 +145,8 @@ def _compact_prompt(question: str, contexts: list[dict], detected_models: list[s
     lines = [f"질문: {question}", f"질문 모델: {models}"]
     if any(context.get("context_chunk_ids") for context in contexts):
         lines.append("페이지 묶음은 개별 행·문단의 적용 모델과 범위 근거만 사용합니다.")
-    document_labels = {"laser_ko": "레이저", "inkjet_ko": "잉크젯"}
+    document_labels = {"laser_ko": "레이저", "inkjet_ko": "잉크젯",
+                       "laser_qsg_ko": "레이저 빠른 설정 가이드", "inkjet_qsg_ko": "잉크젯 빠른 설정 가이드"}
     for number, context in enumerate(contexts, 1):
         path = " > ".join(context.get("section_path") or [])
         doc = context.get("document_id") or ""
@@ -174,7 +175,8 @@ def build_official_prompt(
         if models is None:
             continue
         # 다른 설명서(잉크젯↔레이저)의 절은 그 모델에 대해 아무것도 말하지 않는다. 같은 설명서 모델만 비교한다.
-        document = context.get("document_id")
+        # 빠른 설정 가이드는 같은 제품군 설명서로 본다(가이드 단계의 모델 목록도 그 제품군 모델에 대한 말이다).
+        document = primary_document(context.get("document_id"))
         missing = [model for model in detected_models
                    if model not in models and (document is None or document_for(model) in {None, document})]
         if missing:

@@ -20,7 +20,7 @@ import yaml
 from .context_builder import (PageIndex, alternative_table_rows, build_page_contexts, diversify_pages,
                               named_table_rows, page_hits, page_of, scoped_table_rows)
 from .manual_facts import find_manual_comparison, find_manual_fact
-from .models import detect_models, documents_for, strip_models
+from .models import companion_documents, detect_models, documents_for, official_document_ids, strip_models
 from .openai_models import OpenAIEmbedder, OpenAIResponseGenerator
 from .retrieval import BM25Retriever, VectorRetriever, load_chunks, rrf_fuse
 from .support_scope import supported_scope_exclusion
@@ -69,6 +69,9 @@ def _validate_retrieval_config(cfg: dict) -> None:
     }:
         if not isinstance(cfg[key], bool):
             raise ValueError(f"retrieval.{key} 는 boolean 이어야 합니다: {cfg[key]!r}")
+    if not isinstance(cfg.get("include_companion_documents", False), bool):
+        raise ValueError(
+            f"retrieval.include_companion_documents 는 boolean 이어야 합니다: {cfg['include_companion_documents']!r}")
     for key in {
         "bm25_k1", "spec_label_weight", "spec_label_default_weight", "spec_label_procedure_weight",
         "spec_label_row_match_weight", "procedure_step_boost", "compound_part_weight", "query_expansion_weight",
@@ -90,10 +93,11 @@ _validate_retrieval_config(CONFIG["retrieval"])
 if CONFIG["generation"].get("context_profile", "standard") not in {"standard", "adaptive", "budget"}:
     raise ValueError("generation.context_profile은 standard, adaptive, budget 중 하나여야 합니다.")
 CHUNKS_PATH = ROOT / "data" / "processed" / "chunks.jsonl"
-OFFICIAL_DOCUMENT_IDS = {
-    "inkjet_ko": "MAN-INKJET-CVT830",
-    "laser_ko": "MAN-LASER-CVL2508",
-}
+# 빠른 설정 가이드 청크(scripts/build_chunks.py 가 설명서와 따로 저장). include_companion_documents 가 켜졌을 때만 읽는다.
+COMPANION_CHUNKS_PATH = ROOT / "data" / "processed" / "companion_chunks.jsonl"
+# 내부 document_id → 공식 평가 document_id. configs/sources.yaml 의 official_document_id 에서 읽는다
+# (사용자 설명서 2종 + 빠른 설정 가이드 2종, RAG League 공지 #714·#720).
+OFFICIAL_DOCUMENT_IDS = dict(official_document_ids())
 MENU_LABEL = re.compile(r"\[([^\[\]\r\n]+)\]")
 NUMBERED_STEP = re.compile(r"^[ \t]*\d{1,2}\.[ \t]+(.+)$", re.MULTILINE)
 MENU_PATH_REQUEST = re.compile(r"메뉴\s*(?:경로|순서)")
@@ -119,9 +123,47 @@ IP_MANUAL_REQUEST = re.compile(
 )
 
 
+def _use_companions() -> bool:
+    return bool(CONFIG["retrieval"].get("include_companion_documents", False))
+
+
+@lru_cache(maxsize=1)
+def _main_chunks() -> list[dict]:
+    return load_chunks(CHUNKS_PATH)
+
+
+@lru_cache(maxsize=1)
+def _companion_chunks() -> list[dict]:
+    """빠른 설정 가이드 청크. retrieval.include_companion_documents 가 꺼져 있으면 파일을 읽지 않는다.
+
+    설명서 청크 파일(chunks.jsonl)과 따로 두는 이유: 설명서 파일과 그 임베딩 저장본(파일 해시로 찾음)을
+    한 글자도 바꾸지 않아 '끔 = 가이드 추가 전과 같은 동작'을 보장하고, 가이드 몇십 조각만 새로 임베딩한다.
+    """
+    if not _use_companions():
+        return []
+    try:
+        chunks = load_chunks(COMPANION_CHUNKS_PATH)
+    except FileNotFoundError as exc:
+        # 켠 상태에서 파일이 없으면 조용히 설명서만 쓰지 않는다(공식 서버가 가이드 없이 도는 것을 막는다).
+        raise FileNotFoundError(
+            f"{COMPANION_CHUNKS_PATH} 가 없습니다. 빠른 설정 가이드 조각을 먼저 만드세요: "
+            "python scripts/fetch_sources.py --only inkjet_qsg_ko laser_qsg_ko 다음에 "
+            "python scripts/build_chunks.py --companions-only. 가이드 없이 실행하려면 "
+            "configs/official.yaml 의 retrieval.include_companion_documents 를 false 로 둡니다.") from exc
+    allowed = {doc for extra in companion_documents().values() for doc in extra}
+    wrong = sorted({c["document_id"] for c in chunks} - allowed)
+    if wrong:
+        raise ValueError(f"{COMPANION_CHUNKS_PATH.name} 에 보조 문서가 아닌 document_id 가 있습니다: {wrong}")
+    main_ids = {c["chunk_id"] for c in _main_chunks()}
+    ids = [c["chunk_id"] for c in chunks]
+    if len(ids) != len(set(ids)) or main_ids.intersection(ids):
+        raise ValueError(f"{COMPANION_CHUNKS_PATH.name} 의 chunk_id 가 중복됩니다.")
+    return chunks
+
+
 @lru_cache(maxsize=1)
 def _chunks():
-    chunks = load_chunks(CHUNKS_PATH)
+    chunks = _main_chunks() + _companion_chunks()
     return chunks, {chunk["chunk_id"]: chunk for chunk in chunks}
 
 
@@ -216,6 +258,20 @@ def expand_query(question: str) -> str | None:
     return f"{question} {extra}"
 
 
+def search_document_filter(documents: list[str], include_companions: bool) -> list[str]:
+    """검색(doc_ids)에 넘길 문서 목록. 빈 목록은 '전체 문서'다.
+
+    documents 는 질문 모델의 사용자 설명서(문서 균형·기록용, 기존 의미 그대로)다.
+    - include_companions=False: documents 그대로(기존 동작). 이때는 가이드 청크를 읽지도 않는다(_chunks).
+    - include_companions=True : 각 설명서 뒤에 같은 제품군의 빠른 설정 가이드를 붙인다.
+      모델이 없는 질문은 빈 목록 = 설명서와 가이드 전체.
+    """
+    if not include_companions:
+        return list(documents)
+    extra = companion_documents()
+    return list(dict.fromkeys(doc for d in documents for doc in (d, *extra.get(d, ()))))
+
+
 def balance_documents(ranked: list[dict], by_id: dict, documents: list[str], k: int) -> list[dict]:
     """두 PDF에 걸친 비교 질문이면 상위 k개에 문서마다 최소 k // 문서 수(최대 2)개를 남긴다.
     부족한 문서의 다음 순위 청크를 넣고, 많은 문서의 가장 낮은 순위 청크를 뒤로 미룬다. 표 조회·절차 연결 항목은 옮기지 않는다."""
@@ -223,7 +279,9 @@ def balance_documents(ranked: list[dict], by_id: dict, documents: list[str], k: 
         return ranked
     need = min(2, k // len(documents))
     top, rest = list(ranked[:k]), list(ranked[k:])
-    doc_of = lambda item: by_id[item["chunk_id"]]["document_id"]  # noqa: E731
+    primary = {c: p for p, extra in companion_documents().items() for c in extra}  # 가이드 → 같은 제품군 설명서
+    doc_of = lambda item: primary.get(by_id[item["chunk_id"]]["document_id"],  # noqa: E731
+                                      by_id[item["chunk_id"]]["document_id"])
     pinned = lambda item: item.get("manual_table_match") or item.get("related_procedure")  # noqa: E731
     for doc in documents:
         while sum(doc_of(i) == doc for i in top) < need:
@@ -347,16 +405,22 @@ def _embedder():
     return OpenAIEmbedder(cfg["model"], batch_size=cfg["batch_size"])
 
 
-def _vector_cache_path() -> Path:
+def _vector_cache_path(chunks_path: Path | None = None) -> Path:
     cfg = CONFIG["embedding"]
-    digest = hashlib.sha256(CHUNKS_PATH.read_bytes()).hexdigest()[:16]
+    digest = hashlib.sha256((chunks_path or CHUNKS_PATH).read_bytes()).hexdigest()[:16]
     model = cfg["model"].replace("/", "_")
     return ROOT / cfg["cache_dir"] / f"openai_{model}_{digest}.npy"
 
 
 @lru_cache(maxsize=1)
 def _vector():
-    return VectorRetriever(_chunks()[0], _embedder(), _vector_cache_path())
+    """설명서 벡터 색인 + (켰을 때) 가이드 벡터 색인. 청크 파일마다 저장본이 따로라 설명서는 다시 임베딩하지 않는다."""
+    main = VectorRetriever(_main_chunks(), _embedder(), _vector_cache_path())
+    companions = _companion_chunks()
+    if not companions:
+        return main
+    extra = VectorRetriever(companions, _embedder(), _vector_cache_path(COMPANION_CHUNKS_PATH))
+    return VectorRetriever.merged([main, extra])
 
 
 @lru_cache(maxsize=1)
@@ -385,6 +449,7 @@ def warmup() -> dict:
     start = time.perf_counter()
     _chunks()
     times["chunks_ms"] = round((time.perf_counter() - start) * 1000)
+    times["companion_chunks"] = len(_companion_chunks())  # 0 = 설명서만 검색(가이드 꺼짐)
     start = time.perf_counter()
     _bm25()
     times["bm25_ms"] = round((time.perf_counter() - start) * 1000)
@@ -863,6 +928,7 @@ def retrieve(question: str, found: dict, trace: Trace, *, manual_chunk: dict | N
         raise RetrievalError(str(exc)) from exc
 
     documents = documents_for(found["targets"]) if cfg["route_by_document"] else []
+    search_documents = search_document_filter(documents, _use_companions())
     rewritten = strip_models(question) if cfg["strip_models"] and found["targets"] else None
     if rewritten == question or not rewritten:
         rewritten = None
@@ -888,30 +954,30 @@ def retrieve(question: str, found: dict, trace: Trace, *, manual_chunk: dict | N
         vector_options["encode_queries"] = partial(vector.encode, **encode_kwargs)
     vector_error = None
     try:
-        vector_hits = vector.search_many(list(queries.values()), k=cfg["per_retriever_k"], doc_ids=documents,
+        vector_hits = vector.search_many(list(queries.values()), k=cfg["per_retriever_k"], doc_ids=search_documents,
                                          **vector_options)
     except RetryableError as exc:
         vector_error = exc
         vector_hits = [[] for _ in queries]
     for (suffix, query), hits in zip(queries.items(), vector_hits):
-        rankings[f"bm25_{suffix}"] = bm25.search(query, k=cfg["per_retriever_k"], doc_ids=documents)
+        rankings[f"bm25_{suffix}"] = bm25.search(query, k=cfg["per_retriever_k"], doc_ids=search_documents)
         rankings[f"vector_{suffix}"] = hits
     spec_intent = _is_spec_question(question)
     spec_weight = _spec_label_weight(question)
     if spec_weight > 0:
         rankings["bm25_spec_labels"] = _spec_bm25().search(
-            rewritten or question, k=cfg["per_retriever_k"], doc_ids=documents
+            rewritten or question, k=cfg["per_retriever_k"], doc_ids=search_documents
         )
     weights = {"bm25_spec_labels": spec_weight} if spec_weight > 0 else {}
     question_weight = float(cfg.get("question_index_weight", 0) or 0)
     if question_weight > 0 and _question_bm25() is not None:
         rankings["bm25_questions"] = _dedupe_ranking(_question_bm25().search(
-            rewritten or question, k=cfg["per_retriever_k"] * 4, doc_ids=documents))[:cfg["per_retriever_k"]]
+            rewritten or question, k=cfg["per_retriever_k"] * 4, doc_ids=search_documents))[:cfg["per_retriever_k"]]
         weights["bm25_questions"] = question_weight
     section_weight = float(cfg.get("section_title_weight", 0) or 0)
     if section_weight > 0:
         rankings["bm25_sections"] = _section_bm25().search(expanded or rewritten or question,
-                                                           k=cfg["per_retriever_k"], doc_ids=documents)
+                                                           k=cfg["per_retriever_k"], doc_ids=search_documents)
         weights["bm25_sections"] = section_weight
     if expanded:
         weights.update({"bm25_expansion": expansion_weight, "vector_expansion": expansion_weight})
@@ -922,7 +988,7 @@ def retrieve(question: str, found: dict, trace: Trace, *, manual_chunk: dict | N
         parts = _compound_parts(rewritten or question)
         for index, part in enumerate(parts):
             key = f"bm25_part_{index + 1}"
-            rankings[key] = bm25.search(part, k=cfg["per_retriever_k"], doc_ids=documents)
+            rankings[key] = bm25.search(part, k=cfg["per_retriever_k"], doc_ids=search_documents)
             part_rankings.append(rankings[key])
             weights[key] = part_weight
     fused = rrf_fuse(rankings, k=cfg["rrf_k"], weights=weights)
@@ -1023,6 +1089,7 @@ def retrieve(question: str, found: dict, trace: Trace, *, manual_chunk: dict | N
         "retriever": "official_hybrid_openai+route" if documents else "official_hybrid_openai",
         "detected_models": found,
         "documents": documents,
+        **({"search_documents": search_documents} if _use_companions() else {}),  # 가이드 포함 검색일 때만 기록
         "query_rewrite": {"original": question, "rewritten": rewritten} if rewritten else None,
         "spec_intent": spec_intent,
         "spec_label_weight": spec_weight,
@@ -1039,10 +1106,10 @@ def retrieve(question: str, found: dict, trace: Trace, *, manual_chunk: dict | N
     return final
 
 
-def _contexts(final: list[dict], by_id: dict) -> list[dict]:
+def _contexts(final: list[dict], by_id: dict, targets: list[str] | tuple = ()) -> list[dict]:
     """생성 모델에 줄 근거. context_mode=page 이면 final 의 쪽마다 근거 1개(같은 쪽 행·안내문·각주를
     context_page_chars 글자까지), chunk 이면 예전처럼 청크 그대로. page 묶음의 공식 evidence는
-    묶음에 포함된 원본 청크의 위치를 보존한다."""
+    묶음에 포함된 원본 청크의 위치를 보존한다. targets(질문 모델)는 빠른 설정 가이드의 모델 묶음 고르기에만 쓴다."""
     cfg = CONFIG["retrieval"]
     selected = final[:cfg["context_k"]]
     if cfg.get("context_mode", "chunk") == "page":
@@ -1056,6 +1123,7 @@ def _contexts(final: list[dict], by_id: dict) -> list[dict]:
             continuation_chars=int(cfg.get("context_continuation_chars", 0) or 0),
             top_pages=int(cfg.get("context_top_pages", 0) or 0),
             top_page_chars=int(cfg.get("context_top_page_chars", 0) or 0),
+            variant_models=tuple(targets) if _use_companions() else (),
         )
     return [by_id[item["chunk_id"]] for item in selected]
 
@@ -1235,7 +1303,7 @@ def answer(question: dict, trace: Trace) -> dict:
         }
 
     _, by_id = _chunks()
-    contexts = [{**fact.chunk, "prepared_answer": fact.answer}] if fact else _contexts(final, by_id)
+    contexts = [{**fact.chunk, "prepared_answer": fact.answer}] if fact else _contexts(final, by_id, found["targets"])
     partial_index = None
     if partial_fact:
         source_id = partial_fact.chunk["chunk_id"]

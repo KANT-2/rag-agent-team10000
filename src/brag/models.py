@@ -42,13 +42,46 @@ _SHORT = re.compile(r"(?<![A-Za-z0-9\-])([TL])[\s\-]?(\d{3,4})(DW|DWXL)?(?![A-Za
 
 
 @lru_cache(maxsize=1)
+def _source_documents() -> tuple[dict, ...]:
+    return tuple(yaml.safe_load(SOURCES.read_text(encoding="utf-8"))["documents"])
+
+
+@lru_cache(maxsize=1)
 def catalog() -> dict:
-    """{'targets': {model: doc}, 'out_of_scope': {model: doc}}"""
-    docs = yaml.safe_load(SOURCES.read_text(encoding="utf-8"))["documents"]
+    """{'targets': {model: doc}, 'out_of_scope': {model: doc}}
+
+    모델 → 문서는 제품군의 기본 문서(사용자 설명서)만 본다. 빠른 설정 가이드처럼 companion_of 가 있는
+    보조 문서는 같은 모델을 다시 적어도 이 표를 바꾸지 않는다(모델 인식·범위 판정이 문서 추가로 달라지지 않게).
+    """
+    docs = [d for d in _source_documents() if not d.get("companion_of")]
     return {
         "targets": {m: d["document_id"] for d in docs for m in d.get("target_models", [])},
         "out_of_scope": {m: d["document_id"] for d in docs for m in d.get("out_of_scope_models", [])},
     }
+
+
+@lru_cache(maxsize=1)
+def companion_documents() -> dict[str, tuple[str, ...]]:
+    """기본 문서 → 함께 검색할 보조 문서.  {'inkjet_ko': ('inkjet_qsg_ko',), 'laser_ko': ('laser_qsg_ko',)}"""
+    out: dict[str, list[str]] = {}
+    for d in _source_documents():
+        if d.get("companion_of"):
+            out.setdefault(d["companion_of"], []).append(d["document_id"])
+    return {k: tuple(v) for k, v in out.items()}
+
+
+def primary_document(document_id: str | None) -> str | None:
+    """보조 문서(빠른 설정 가이드)면 같은 제품군 설명서의 ID, 아니면 그대로.  'inkjet_qsg_ko' -> 'inkjet_ko'"""
+    for primary, extra in companion_documents().items():
+        if document_id in extra:
+            return primary
+    return document_id
+
+
+@lru_cache(maxsize=1)
+def official_document_ids() -> dict[str, str]:
+    """내부 document_id → 공식 평가 document_id.  {'inkjet_ko': 'MAN-INKJET-CVT830', ...}"""
+    return {d["document_id"]: d["official_document_id"] for d in _source_documents() if d.get("official_document_id")}
 
 
 def _key(series_letter: str, digits: str) -> str:
@@ -181,6 +214,14 @@ def document_for(model: str) -> str | None:
     return cat["targets"].get(model) or cat["out_of_scope"].get(model)
 
 
-def documents_for(models: list[str]) -> list[str]:
-    """여러 모델의 PDF 목록 (순서 유지, 중복 제거). 검색할 문서를 고를 때 쓴다."""
-    return list(dict.fromkeys(d for d in (document_for(m) for m in models) if d))
+def documents_for(models: list[str], companions: bool = False) -> list[str]:
+    """여러 모델의 PDF 목록 (순서 유지, 중복 제거). 검색할 문서를 고를 때 쓴다.
+
+    companions=True 이면 각 설명서 바로 뒤에 같은 제품군의 보조 문서(빠른 설정 가이드)를 붙인다.
+        documents_for(["DCP-T830DW"], companions=True) -> ["inkjet_ko", "inkjet_qsg_ko"]
+    """
+    primary = list(dict.fromkeys(d for d in (document_for(m) for m in models) if d))
+    if not companions:
+        return primary
+    extra = companion_documents()
+    return list(dict.fromkeys(doc for d in primary for doc in (d, *extra.get(d, ()))))

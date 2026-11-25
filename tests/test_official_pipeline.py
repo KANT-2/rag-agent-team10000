@@ -359,9 +359,21 @@ class BatchedQueryEmbedding(unittest.TestCase):
         fake = mock.Mock()
         fake.search_many.side_effect = lambda queries, k=50, doc_ids=None: [[] for _ in queries]
         question = "MFC-L2805DW의 피크 소비 전력은 얼마입니까?"
-        with mock.patch.object(op, "_vector", return_value=fake):
-            trace = Trace()
-            op.retrieve(question, detect_models(question), trace)
+        # 이 테스트는 임베딩 호출 횟수만 본다. 가이드 조각 파일이 없는 PC에서도 돌도록 가이드 검색을 끄고,
+        # 끈 상태로 만든 색인이 다른 테스트에 남지 않게 앞뒤로 캐시를 비운다.
+        cached = [getattr(op, name) for name in (
+            "_main_chunks", "_companion_chunks", "_chunks", "_bm25", "_page_index", "_spec_bm25", "_section_bm25",
+            "_question_bm25", "_procedure_index", "_spec_row_label_patterns")]
+        for item in cached:
+            item.cache_clear()
+        try:
+            with mock.patch.dict(op.CONFIG["retrieval"], include_companion_documents=False), \
+                    mock.patch.object(op, "_vector", return_value=fake):
+                trace = Trace()
+                op.retrieve(question, detect_models(question), trace)
+        finally:
+            for item in cached:
+                item.cache_clear()
         self.assertEqual(fake.search_many.call_count, 1)
         queries = fake.search_many.call_args.args[0]
         self.assertEqual(queries[0], question)
@@ -701,4 +713,124 @@ class QueryWords(unittest.TestCase):
         self.assertEqual(query_words("MFC-L2805DW의 피크 소비 전력은 얼마입니까?"), ["피크", "소비", "전력"])
         self.assertEqual(query_words("저소음 모드로 인쇄할 때 소비 전력은 얼마입니까?"),
                          ["저소음", "모드", "인쇄", "소비", "전력"])
+
+
+class CompanionDocumentSearch(unittest.TestCase):
+    """빠른 설정 가이드(공지 #714)를 검색 대상에 넣는 스위치: retrieval.include_companion_documents."""
+
+    def chunk(self, chunk_id, document):
+        return {"chunk_id": chunk_id, "document_id": document, "text": chunk_id}
+
+    def test_filter_is_unchanged_when_companions_are_off(self):
+        from brag import official_pipeline as op
+
+        self.assertEqual(op.search_document_filter(["inkjet_ko"], False), ["inkjet_ko"])
+        self.assertEqual(op.search_document_filter([], False), [])  # 모델 없는 질문: 기존처럼 전체
+
+    def test_filter_adds_the_guide_of_the_same_family(self):
+        from brag import official_pipeline as op
+
+        self.assertEqual(op.search_document_filter(["inkjet_ko"], True), ["inkjet_ko", "inkjet_qsg_ko"])
+        self.assertEqual(op.search_document_filter(["laser_ko", "inkjet_ko"], True),
+                         ["laser_ko", "laser_qsg_ko", "inkjet_ko", "inkjet_qsg_ko"])
+        self.assertEqual(op.search_document_filter([], True), [])  # 모델 없는 질문: 설명서 + 가이드 전체
+
+    def test_companion_file_is_not_read_when_off(self):
+        from brag import official_pipeline as op
+
+        op._companion_chunks.cache_clear()
+        try:
+            with patch.dict(op.CONFIG["retrieval"], include_companion_documents=False), \
+                    patch.object(op, "load_chunks", side_effect=AssertionError("가이드 파일을 읽으면 안 된다")):
+                self.assertEqual(op._companion_chunks(), [])
+        finally:
+            op._companion_chunks.cache_clear()
+
+    def test_companion_chunks_are_appended_after_manual_chunks(self):
+        from brag import official_pipeline as op
+
+        manual = [self.chunk("inkjet_ko:p0001:001", "inkjet_ko")]
+        guide = [self.chunk("inkjet_qsg_ko:p0001:001", "inkjet_qsg_ko")]
+        files = {op.CHUNKS_PATH: manual, op.COMPANION_CHUNKS_PATH: guide}
+        for cached in (op._main_chunks, op._companion_chunks, op._chunks):
+            cached.cache_clear()
+        try:
+            with patch.dict(op.CONFIG["retrieval"], include_companion_documents=True), \
+                    patch.object(op, "load_chunks", side_effect=lambda path: files[path]):
+                chunks, by_id = op._chunks()
+            self.assertEqual([c["chunk_id"] for c in chunks], ["inkjet_ko:p0001:001", "inkjet_qsg_ko:p0001:001"])
+            self.assertEqual(set(by_id), {"inkjet_ko:p0001:001", "inkjet_qsg_ko:p0001:001"})
+        finally:
+            for cached in (op._main_chunks, op._companion_chunks, op._chunks):
+                cached.cache_clear()
+
+    def test_companion_file_must_contain_only_guide_documents(self):
+        from brag import official_pipeline as op
+
+        files = {op.CHUNKS_PATH: [], op.COMPANION_CHUNKS_PATH: [self.chunk("laser_ko:p0001:001", "laser_ko")]}
+        for cached in (op._main_chunks, op._companion_chunks):
+            cached.cache_clear()
+        try:
+            with patch.dict(op.CONFIG["retrieval"], include_companion_documents=True), \
+                    patch.object(op, "load_chunks", side_effect=lambda path: files[path]):
+                with self.assertRaises(ValueError):
+                    op._companion_chunks()
+        finally:
+            for cached in (op._main_chunks, op._companion_chunks):
+                cached.cache_clear()
+
+    def test_guide_model_group_is_chosen_only_when_companions_are_on(self):
+        from brag import official_pipeline as op
+        from brag.context_builder import PageIndex
+
+        def piece(seq, text, models):
+            return {"chunk_id": f"inkjet_qsg_ko:p0006:{seq:03d}", "document_id": "inkjet_qsg_ko", "page_pdf": 6,
+                    "page_pdf_end": 6, "section_path": ["빠른 설정 가이드", "13. 시험 단계"], "subsection": "", "step": 13,
+                    "chunk_type": "text", "applicable_models": models, "models_source": "model_group",
+                    "text": f"빠른 설정 가이드 > 13. 시험 단계\n{text}"}
+
+        chunks = [piece(1, "DCP 조작", ["DCP-T830DW"]), piece(2, "MFC 조작", ["MFC-T930DW"])]
+        by_id = {c["chunk_id"]: c for c in chunks}
+        final = [{"chunk_id": chunks[0]["chunk_id"]}]
+        page = {"context_mode": "page", "context_k": 5, "context_page_chars": 10}
+        with patch.object(op, "_page_index", return_value=PageIndex(chunks)):
+            with patch.dict(op.CONFIG["retrieval"], page, include_companion_documents=True):
+                on = op._contexts(final, by_id, ["MFC-T930DW"])[0]
+            with patch.dict(op.CONFIG["retrieval"], page, include_companion_documents=False):
+                off = op._contexts(final, by_id, ["MFC-T930DW"])[0]
+        self.assertEqual(on["chunk_id"], "inkjet_qsg_ko:p0006:002")     # 질문 모델(MFC)용 묶음으로 바뀜
+        self.assertIn("MFC 조작", on["text"])
+        self.assertNotIn("DCP 조작", on["text"])
+        self.assertEqual(off["chunk_id"], "inkjet_qsg_ko:p0006:001")    # 스위치가 꺼져 있으면 기존 그대로
+
+    def test_merged_vector_index_keeps_each_file_cache(self):
+        import numpy as np
+
+        from brag.retrieval import VectorRetriever
+
+        def encoder(prefix):
+            return lambda texts: np.array([[1.0, 0.0] if t.startswith(prefix) else [0.0, 1.0] for t in texts])
+
+        manual = VectorRetriever([self.chunk("inkjet_ko:p0001:001", "inkjet_ko")], encoder("inkjet_ko"))
+        guide = VectorRetriever([self.chunk("inkjet_qsg_ko:p0001:001", "inkjet_qsg_ko")], encoder("inkjet_ko"))
+        merged = VectorRetriever.merged([manual, guide])
+        merged.encode = lambda texts: np.array([[0.0, 1.0] for _ in texts])
+        self.assertEqual(merged.matrix.shape, (2, 2))
+        self.assertEqual([c["chunk_id"] for c in merged.chunks], ["inkjet_ko:p0001:001", "inkjet_qsg_ko:p0001:001"])
+        self.assertEqual(merged.search("질문", k=1)[0]["chunk_id"], "inkjet_qsg_ko:p0001:001")
+        # 설명서만 검색하도록 제한하면 가이드 청크는 나오지 않는다
+        self.assertEqual([h["chunk_id"] for h in merged.search("질문", k=5, doc_ids=["inkjet_ko"])],
+                         ["inkjet_ko:p0001:001"])
+
+    def test_balance_counts_a_guide_as_its_family(self):
+        from brag import official_pipeline as op
+
+        ids = (["inkjet_qsg_ko:p0001:001", "inkjet_ko:p0010:001", "inkjet_ko:p0011:001", "inkjet_ko:p0012:001"]
+               + ["laser_ko:p0020:001", "laser_ko:p0021:001"])
+        by_id = {i: {"document_id": i.split(":")[0]} for i in ids}
+        ranked = [{"chunk_id": i} for i in ids]
+        out = op.balance_documents(ranked, by_id, ["inkjet_ko", "laser_ko"], 4)
+        top = [item["chunk_id"].split(":")[0] for item in out[:4]]
+        self.assertEqual(top.count("laser_ko"), 2)       # 부족한 레이저 설명서 청크 2개가 올라온다
+        self.assertIn("inkjet_qsg_ko", top)               # 순위가 가장 높던 가이드 청크는 남는다
 

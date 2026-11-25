@@ -157,6 +157,114 @@ class PageContexts(unittest.TestCase):
         self.assertEqual(page_hits(fused, BY_ID)[("laser_ko", 625)], ["laser_ko:p0625:020", "laser_ko:p0625:016"])
 
 
+class ContinuationScope(unittest.TestCase):
+    """다음 쪽으로 이어 붙는 조각: 빠른 설정 가이드는 적용 모델이 다르면 표시하고, 설명서는 기존 그대로 둔다."""
+
+    def chunk(self, document, page, seq, text, models):
+        return {"chunk_id": f"{document}:p{page:04d}:{seq:03d}", "document_id": document, "page_pdf": page,
+                "page_pdf_end": page, "section_path": ["빠른 설정 가이드", "8. 시험 단계"], "subsection": "",
+                "chunk_type": "text", "applicable_models": list(models), "models_source": "model_group",
+                "text": f"빠른 설정 가이드 > 8. 시험 단계\n{text}"}
+
+    def context(self, document):
+        first = self.chunk(document, 4, 1, "첫 쪽 안내", ["DCP-T530DW"])
+        chunks = [first, self.chunk(document, 5, 1, "다른 모델 안내", ["MFC-T930DW"]),
+                  self.chunk(document, 5, 2, "같은 모델 안내", ["DCP-T530DW"])]
+        by_id = {c["chunk_id"]: c for c in chunks}
+        return build_page_contexts([{"chunk_id": first["chunk_id"]}], by_id, PageIndex(chunks), continuation_chars=400)[0]
+
+    def test_guide_piece_for_other_models_is_tagged(self):
+        context = self.context("inkjet_qsg_ko")
+        self.assertIn("(같은 절이 PDF 5쪽으로 이어짐) [적용 모델: MFC-T930DW] 다른 모델 안내 같은 모델 안내", context["text"])
+        self.assertEqual(context["citation_chunk_ids"],
+                         ["inkjet_qsg_ko:p0004:001", "inkjet_qsg_ko:p0005:001", "inkjet_qsg_ko:p0005:002"])
+
+    def test_manual_piece_is_left_as_before(self):
+        self.assertIn("(같은 절이 PDF 5쪽으로 이어짐) 다른 모델 안내 같은 모델 안내", self.context("inkjet_ko")["text"])
+
+
+class GuideModelVariants(unittest.TestCase):
+    """빠른 설정 가이드의 한 단계가 모델 묶음별로 나뉘어 있을 때, 질문 모델용 묶음만 근거에 남긴다 (문장은 시험용 가짜)."""
+
+    DCP = ["DCP-T530DW", "DCP-T830DW"]
+    MFC = ["MFC-T930DW"]
+    ALL = DCP + MFC
+
+    def chunk(self, page, seq, text, models, source="model_group", step=13, document="inkjet_qsg_ko"):
+        title = f"{step}. 시험 단계"
+        return {"chunk_id": f"{document}:p{page:04d}:{seq:03d}", "document_id": document, "page_pdf": page,
+                "page_pdf_end": page, "section_path": ["빠른 설정 가이드", title], "subsection": "", "step": step,
+                "chunk_type": "text", "applicable_models": list(models), "models_source": source,
+                "text": f"빠른 설정 가이드 > {title}\n{text}"}
+
+    def setUp(self):
+        self.chunks = [
+            self.chunk(6, 1, "공통 안내", self.ALL, "document_default"),
+            self.chunk(6, 2, "DCP 첫 조작", self.DCP),
+            self.chunk(7, 1, "DCP 다음 조작", self.DCP),
+            self.chunk(7, 2, "MFC 조작", self.MFC),
+            self.chunk(7, 3, "공통 마무리", self.ALL, "document_default"),
+        ]
+        self.by_id = {c["chunk_id"]: c for c in self.chunks}
+
+    def contexts(self, anchor, targets, hits=(), **options):
+        ids = [self.chunks[i]["chunk_id"] for i in hits]
+        return build_page_contexts([{"chunk_id": self.chunks[anchor]["chunk_id"], "page_hits": ids}], self.by_id,
+                                   PageIndex(self.chunks), continuation_chars=400, variant_models=targets, **options)
+
+    def test_next_page_piece_of_the_asked_model_replaces_the_other_group(self):
+        context = self.contexts(0, self.MFC, hits=[0, 1])[0]
+        self.assertNotIn("DCP", context["text"])
+        self.assertIn("(같은 절이 PDF 7쪽으로 이어짐) [적용 모델: MFC-T930DW] MFC 조작 공통 마무리", context["text"])
+        self.assertEqual(context["citation_chunk_ids"],
+                         ["inkjet_qsg_ko:p0006:001", "inkjet_qsg_ko:p0007:002", "inkjet_qsg_ko:p0007:003"])
+
+    def test_the_asked_group_keeps_its_own_pieces(self):
+        context = self.contexts(0, ["DCP-T830DW"], hits=[0, 1])[0]
+        self.assertIn("DCP 첫 조작", context["text"])
+        self.assertIn("(같은 절이 PDF 7쪽으로 이어짐) [적용 모델: DCP-T530DW, DCP-T830DW] DCP 다음 조작 공통 마무리",
+                      context["text"])
+        self.assertNotIn("MFC 조작", context["text"])
+
+    def test_hit_on_the_other_group_moves_to_the_page_of_the_asked_group(self):
+        context = self.contexts(1, self.MFC)[0]          # DCP 조각에 걸렸지만 질문은 MFC
+        self.assertEqual((context["chunk_id"], context["page_pdf"]), ("inkjet_qsg_ko:p0007:002", 7))
+        self.assertIn("MFC 조작", context["text"])
+        self.assertNotIn("DCP", context["text"])
+
+    def test_same_page_piece_of_the_asked_model_is_swapped_in(self):
+        self.chunks[3] = self.chunk(6, 3, "MFC 조작", self.MFC)      # MFC 묶음이 같은 쪽에 있는 단계
+        self.by_id = {c["chunk_id"]: c for c in self.chunks}
+        context = self.contexts(0, self.MFC, hits=[0, 1])[0]
+        self.assertIn("MFC 조작", context["text"])
+        self.assertNotIn("DCP 첫 조작", context["text"])
+        self.assertIn("inkjet_qsg_ko:p0006:003", context["citation_chunk_ids"])
+
+    def test_both_groups_stay_when_the_question_names_both(self):
+        text = self.contexts(0, ["DCP-T830DW", "MFC-T930DW"], hits=[0, 1])[0]["text"]
+        self.assertIn("DCP 첫 조작", text)
+        self.assertIn("DCP 다음 조작", text)
+
+    def test_unchanged_without_models_and_for_steps_of_one_group_only(self):
+        with_models = self.contexts(0, self.MFC, hits=[0, 1])[0]["text"]
+        without = self.contexts(0, (), hits=[0, 1])[0]["text"]
+        self.assertIn("DCP 첫 조작", without)
+        self.assertNotEqual(with_models, without)
+        only = [self.chunk(2, 1, "MFC 전용 단계", self.MFC, step=3)]      # 질문 모델용 묶음이 없는 단계는 그대로(범위 근거)
+        context = build_page_contexts([{"chunk_id": only[0]["chunk_id"]}], {only[0]["chunk_id"]: only[0]},
+                                      PageIndex(only), variant_models=["DCP-T830DW"])[0]
+        self.assertIn("MFC 전용 단계", context["text"])
+
+    def test_manual_chunks_are_never_swapped(self):
+        chunks = [self.chunk(6, 1, "DCP 설명", self.DCP, document="inkjet_ko"),
+                  self.chunk(6, 2, "MFC 설명", self.MFC, document="inkjet_ko")]
+        by_id = {c["chunk_id"]: c for c in chunks}
+        context = build_page_contexts([{"chunk_id": chunks[0]["chunk_id"]}], by_id, PageIndex(chunks),
+                                      variant_models=self.MFC)[0]
+        self.assertEqual(context["chunk_id"], "inkjet_ko:p0006:001")
+        self.assertIn("DCP 설명", context["text"])
+
+
 class FakeVector:
     def search_many(self, queries, k=50, doc_ids=None):
         return [[] for _ in queries]

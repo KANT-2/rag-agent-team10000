@@ -7,7 +7,10 @@
 1. 정답 쪽(gold_evidence)의 쪽 번호가 PDF 범위 안이고, 적어 둔 인쇄 쪽 번호(page_label)가 실제와 같은지
 2. checks 파일의 핵심 사실 문자열(terms)이 정답 쪽 원문에 모두 있는지 (공백 무시)
 3. not_on: "안 된다" 질문에서 그 쪽에 해당 모델명이 없어야 하는 경우
-4. absent: 근거 없음 질문의 관련 단어가 두 PDF 어디에도 없는지 (목차 이전 쪽 제외)
+4. absent: 근거 없음 질문의 관련 단어가 공식 문서 어디에도 없는지 (설명서는 목차 이전 쪽 제외, 빠른 설정 가이드는 전체)
+
+대상 문서는 configs/sources.yaml 의 문서 전부다(설명서 2종 + 빠른 설정 가이드 2종). 가이드 PDF 가 없으면 설명서만으로
+확인하고 그렇게 알린다. 다만 질문의 정답 쪽이 가이드에 있으면 그 PDF 가 꼭 있어야 한다.
 5. 질문 문장에서 인식한 모델(brag.models)이 target_models 와 같은지
 종료 코드: 0 = 모두 통과, 1 = 하나라도 실패
 """
@@ -20,11 +23,14 @@ import sys
 from pathlib import Path
 
 import pymupdf
+import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from brag.models import detect_models  # noqa: E402
+
+FRONT_PAGES = 7   # 설명서의 표지·목차 쪽. '근거 없음' 단어 확인에서 뺀다(목차에만 나오는 말)
 
 
 def norm(s: str) -> str:
@@ -41,14 +47,24 @@ def main() -> int:
 
     qs = [json.loads(l) for l in args.questions.read_text(encoding="utf-8").splitlines() if l.strip()]
     checks = json.loads(args.checks.read_text(encoding="utf-8"))
-    pages = {}
-    for d in ("inkjet_ko", "laser_ko"):
-        pdf_path = ROOT / "data" / "raw" / f"{d}.pdf"
+    documents = yaml.safe_load((ROOT / "configs" / "sources.yaml").read_text(encoding="utf-8"))["documents"]
+    needed = {g["document_id"] for q in qs for g in q["gold_evidence"]}
+    pages, skip = {}, {}
+    for doc in documents:
+        d, pdf_path = doc["document_id"], ROOT / doc["local_path"]
         if not pdf_path.exists():
+            if doc.get("companion_of") and d not in needed:   # 보조 문서는 없어도 설명서 질문은 확인할 수 있다
+                print(f"[알림] {pdf_path.name} 없음 → 빠른 설정 가이드는 빼고 확인합니다 (근거 없음 단어도 설명서에서만 확인)")
+                continue
             print(f"{pdf_path} 없음 → 먼저 python scripts/fetch_sources.py")
             return 1
         pdf = pymupdf.open(pdf_path)
         pages[d] = [(norm(p.get_text()), p.get_label()) for p in pdf]
+        skip[d] = 0 if doc.get("companion_of") else FRONT_PAGES
+    unknown = sorted(needed - set(pages))
+    if unknown:
+        print(f"gold_evidence 의 document_id 가 configs/sources.yaml 에 없습니다: {unknown}")
+        return 1
 
     ok = bad = 0
     for q in qs:
@@ -68,7 +84,7 @@ def main() -> int:
         errs += [f"원문에 없음: {t}" for t in c.get("terms", []) if norm(t) not in text]
         errs += [f"{m}이(가) {d} p{p}에 있음(없어야 함)" for d, p, m in c.get("not_on", []) if m in pages[d][p - 1][0]]
         for t in c.get("absent", []):
-            hits = [f"{d}:p{i + 1}" for d in pages for i, (tx, _) in enumerate(pages[d]) if i >= 7 and norm(t) in tx]
+            hits = [f"{d}:p{i + 1}" for d in pages for i, (tx, _) in enumerate(pages[d]) if i >= skip[d] and norm(t) in tx]
             if hits:
                 errs.append(f"근거 없음 질문인데 '{t}'가 {hits[:5]}에 있음")
         found = detect_models(q["question"])["targets"]

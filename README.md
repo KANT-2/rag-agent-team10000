@@ -106,6 +106,20 @@ python scripts/build_chunks.py
 - 2026-11-20 기준 결과: 잉크젯 1,411개, 레이저 2,565개, 약 20초
 - 조각마다 적용 모델(`applicable_models`)과 그 판단 근거(`models_source`)가 붙습니다. 규칙은 [docs/data_contract.md](docs/data_contract.md) 2절에 있습니다.
 
+### 빠른 설정 가이드 2종 (보조 문서, 2026-11-25부터 기본 켜짐)
+
+RAG League 공식 범위에는 설명서 2종 말고 빠른 설정 가이드 2종(잉크젯 7쪽, 레이저 2쪽)도 들어 있습니다. 가이드는 설명서와 따로 조각을 만들고, 공식 답변 경로에서 설명서와 함께 검색합니다. **가이드 조각 파일이 없으면 공식 서버(`app/team_agent_api.py`)가 시작할 때 오류로 멈추므로, `main`을 받은 뒤 아래 두 줄을 한 번 실행하세요.**
+
+```powershell
+python scripts/fetch_sources.py --only inkjet_qsg_ko laser_qsg_ko   # 가이드 PDF 받기 (팀 기록·공지 해시와 비교)
+python scripts/build_chunks.py --companions-only                    # data/processed/companion_chunks.jsonl 만들기
+```
+
+- 가이드 PDF가 없는 PC에서는 `python scripts/build_chunks.py`가 가이드를 건너뛰고 설명서 조각만 만듭니다. 설명서 조각 파일(`chunks.jsonl`)은 가이드 유무와 상관없이 같습니다.
+- 스위치는 `configs/official.yaml`의 `retrieval.include_companion_documents`입니다. 2026-11-25 실제 API 실측(처음 보는 30문항 2회, 끔 59.9 → 켬 76.2) 뒤 기본값을 `true`로 바꿨습니다. `false`로 돌리면 가이드 파일을 읽지 않고 가이드 추가 전과 같게 동작합니다.
+- 가이드는 글이 아니라 그림으로 인쇄된 기호(버튼 화살표 ▲▼◀▶, 단계 번호, 순서 화살표)가 많아 따로 읽어 문장에 넣습니다. 규칙과 한계는 [docs/data_contract.md](docs/data_contract.md) 2.1절에 있습니다.
+- 2026-11-25 기준 결과: 잉크젯 35개, 레이저 17개
+
 ## 검색해 보기
 
 조각을 만든 뒤(`python scripts/build_chunks.py`) 아래 화면에서 질문하면 실제 매뉴얼의 근거 페이지가 나옵니다.
