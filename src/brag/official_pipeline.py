@@ -17,9 +17,10 @@ from pathlib import Path
 
 import yaml
 
-from .context_builder import (DEFAULT_RENDER, TAG_RUNS, PageIndex, RenderOptions, alternative_table_rows,
+from .context_builder import (DEFAULT_RENDER, TABLE_CELLS, TAG_RUNS, PageIndex, RenderOptions, alternative_table_rows,
                               build_page_contexts, diversify_pages, matching_page_chunks, named_table_rows, page_hits,
-                              page_of, prune_page_context, render_page_context, scoped_table_rows)
+                              page_of, prune_page_context, render_page_context, rewrites_rows, scoped_table_rows,
+                              table_row_text)
 from .manual_facts import find_manual_comparison, find_manual_fact
 from .models import (catalog, companion_documents, detect_models, documents_for, official_document_ids,
                      primary_document, strip_models)
@@ -80,6 +81,12 @@ def _validate_retrieval_config(cfg: dict) -> None:
     if cfg.get("context_tag_runs", "off") not in TAG_RUNS:   # YAML 에서 따옴표 없는 off 는 false 로 읽힌다
         raise ValueError(
             f"retrieval.context_tag_runs 는 따옴표로 쓴 \"off\" 또는 \"neutral\" 이어야 합니다: {cfg['context_tag_runs']!r}")
+    if cfg.get("context_table_cells", "text") not in TABLE_CELLS:
+        raise ValueError(
+            f"retrieval.context_table_cells 는 {', '.join(TABLE_CELLS)} 중 하나여야 합니다: {cfg['context_table_cells']!r}")
+    if not isinstance(cfg.get("context_row_continuation", False), bool):
+        raise ValueError(
+            f"retrieval.context_row_continuation 는 boolean 이어야 합니다: {cfg['context_row_continuation']!r}")
     for key in {
         "bm25_k1", "spec_label_weight", "spec_label_default_weight", "spec_label_procedure_weight",
         "spec_label_row_match_weight", "procedure_step_boost", "compound_part_weight", "query_expansion_weight",
@@ -1337,6 +1344,16 @@ def _budget_context_indices(question: str, contexts: list[dict], models: list[st
     return sorted(selected)
 
 
+def _render_options() -> RenderOptions:
+    """보낼 근거 글의 표시 방식(retrieval.context_tag_runs·context_scope_source_names·context_table_cells·
+    context_row_continuation). 모두 기본값이면 DEFAULT_RENDER(지금과 같은 글자)."""
+    cfg = CONFIG["retrieval"]
+    return RenderOptions(tag_runs=cfg.get("context_tag_runs", "off"),
+                         source_names=cfg.get("context_scope_source_names", True),
+                         table_cells=cfg.get("context_table_cells", "text"),
+                         row_continuation=cfg.get("context_row_continuation", False))
+
+
 def _generate_grounded(question: str, contexts: list[dict], models: list[str], trace: Trace) -> dict:
     generator = _generator()
     profile = CONFIG["generation"].get("context_profile")
@@ -1355,12 +1372,12 @@ def _generate_grounded(question: str, contexts: list[dict], models: list[str], t
                 c, by_id, words,
                 extra=matching_page_chunks(c, index, words, match_chars) if match_chars > 0 else (),
                 prune=keep_full > 0 and n >= keep_full) for n, c in enumerate(selected)]
-        render = RenderOptions(tag_runs=CONFIG["retrieval"].get("context_tag_runs", "off"),
-                               source_names=CONFIG["retrieval"].get("context_scope_source_names", True))
+        render = _render_options()
         if render != DEFAULT_RENDER:
-            # 토큰 절약 A안: 고르기·줄이기가 끝난 근거의 범위 표시만 다시 쓴다(보내는 청크·순서·인용은 그대로).
+            # 토큰 절약 A안·표 칸(2026-11-26): 고르기·줄이기가 끝난 근거의 표시와 표 행 줄만 다시 쓴다
+            # (보내는 청크·순서·인용은 그대로).
             by_id = _chunks()[1]
-            selected = [render_page_context(c, by_id, render) for c in selected]
+            selected = [render_page_context(c, by_id, render, _page_index()) for c in selected]
         if trace.retrieval is not None:
             # 생성 호출에 실제로 보낸 근거의 청크 ID(줄이기·더하기 뒤). 원래 묶음은 context_chunk_ids 에 남는다.
             trace.retrieval.setdefault("generation_context_chunk_ids", []).append(
@@ -1503,7 +1520,11 @@ def answer(question: dict, trace: Trace) -> dict:
         draft = " ".join([f"{model}의 {label} 항목은 {value}입니다.", *notes])
         row_context = {**row_chunk, "prepared_answer": draft,
                        "context_chunk_ids": [row_chunk["chunk_id"]], "citation_chunk_ids": [row_chunk["chunk_id"]]}
-        checked = _generator().generate(text, [row_context], found["targets"], trace)
+        render = _render_options()
+        # 표 칸 스위치(2026-11-26)가 켜져 있으면 확인 호출에 보내는 행 줄도 같은 방식으로 쓴다(근거·인용은 그대로).
+        prompt_row = ({**row_context, "text": table_row_text(row_chunk, _page_index(), render)}
+                      if rewrites_rows(render) else row_context)
+        checked = _generator().generate(text, [prompt_row], found["targets"], trace)
         if checked["status"] == "answered" and checked["used_evidence"] == [1]:
             generated = {**checked, "issues": [*checked.get("issues", []), "spec_row_first"]}
             contexts = [row_context]

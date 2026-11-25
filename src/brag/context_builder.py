@@ -12,11 +12,13 @@
   반환 값은 앵커 청크를 복사하되 생성 본문에 실제로 포함된 원본 청크 ID를
   citation_chunk_ids 에 보존한다. 공식 evidence 는 이 목록을 펼쳐 원본 쪽을 추적한다.
 - render_page_context(): 고르기·줄이기가 끝난 근거 묶음의 범위 표시만 RenderOptions 방식으로 다시 쓴다
-  (토큰 절약 A안, 2026-11-25). 청크·순서·인용 목록은 그대로다.
+  (토큰 절약 A안, 2026-11-25). 청크·순서·인용 목록은 그대로다. 표 행 줄을 칸(cells)으로 다시 쓰는 방식
+  (table_cells, row_continuation, 2026-11-26)도 같은 자리에서 적용한다.
 
 청크 파일(chunks.jsonl)은 바꾸지 않는다. 질의 시점에 같은 쪽 청크를 다시 모으는 방식이다.
 설정: configs/official.yaml 의 max_chunks_per_page, context_mode, context_page_chars,
-context_hits_per_page, context_hit_depth, context_tag_runs, context_scope_source_names.
+context_hits_per_page, context_hit_depth, context_tag_runs, context_scope_source_names,
+context_table_cells, context_row_continuation.
 """
 from __future__ import annotations
 
@@ -34,20 +36,37 @@ SCOPE_NOTE_RE = re.compile(r"모델에서 사용할 수 있습니다|모델만 �
 FOOTNOTE_RE = re.compile(r"(?:^|\n)\s*주\s*\d+\)")
 MODEL_CODE = re.compile(r"(?:DCP|MFC|HL)-[A-Z]\d{3,5}[A-Z0-9]*", re.IGNORECASE)
 TAG_RUNS = ("off", "neutral")
+TABLE_CELLS = ("text", "cells", "labeled")
+# 머리글을 알아내지 못한 표의 칸 이름(col1, col2 …). 머리글 이름 칸 행은 청크 글이 이미 '이름: 값' 꼴이다.
+POSITIONAL_KEY = re.compile(r"col\d+")
+# 열 이름이 될 수 없는 표 값(예·아니요·없음·-).
+TABLE_VALUE = re.compile(r"^(?:예|아니요|아니오|yes|no|없음|-|–|—)(?=\s|\(|$)", re.IGNORECASE)
+# 열 이름 뒤의 각주·번호 표시('팩스 1', '상단 (1)', '레벨 3'). 이것을 빼고도 숫자가 남으면 열 이름이 아니라 값이다.
+CELL_MARK = re.compile(r"(?<!\S)\(?\d\)?(?!\S)")
+# 앞쪽 행 마지막 칸 끝의 값 없는 모델 묶음('• (A/B)'). 그 값은 다음 쪽 첫 행에 이어진다(예: 레이저 622→623쪽 사양표 행).
+DANGLING_GROUP = re.compile(rf"(?:•\s*)?\((?:{MODEL_CODE.pattern}\s*/?\s*)+\)$", re.IGNORECASE)
+CELL_LABEL_CHARS = 30   # 열 이름·값 칸·이어짐 표시의 행 이름으로 쓰는 칸의 최대 글자 수
 
 
 @dataclass(frozen=True)
 class RenderOptions:
-    """근거 본문의 범위 표시 방식(토큰 절약 A안, 2026-11-25 설계). 기본값은 지금과 같은 글자를 만든다.
+    """근거 본문의 표시 방식(토큰 절약 A안 2026-11-25, 표 칸 2026-11-26). 기본값은 지금과 같은 글자를 만든다.
 
     tag_runs: "off" = 조각마다 범위 표시를 쓴다. "neutral" = 모델을 제한하지 않는 표시(문서 기본값·미확인·
               설정표 대상 모델)는 같은 제목 아래 바로 앞 조각과 같으면 다시 쓰지 않는다. 원문 명시 범위의 표시
               ([적용 모델] 포함)는 조각마다 쓰고, 제목이 바뀌면 첫 조각에 다시 쓴다.
     source_names: False 면 '[범위 근거: 원문 명시]'처럼 영어 출처 이름('(table_cell_models)')을 뺀다.
                   남는 글자는 프롬프트 규칙이 인용하는 표시와 같다.
+    table_cells: 표 행 줄. "text" = 청크 글 그대로(빈 칸을 빼고 같은 값을 한 번만 써서 칸 위치가 어긋날 수 있다).
+                 "cells" = 칸(cells)에서 다시 쓴다: 칸 위치를 지키고(빈 칸은 빈 자리, 같은 값도 칸마다) 맨 끝 빈 칸만 뺀다.
+                 "labeled" = cells + 머리글 행을 알아낸 표(table_row_labels)의 짧은 값 칸에 '열 이름: 값'을 쓴다.
+    row_continuation: True 면 쪽이 바뀌며 끊긴 표 행(continued_row)에 '(PDF n쪽 '행 이름' 행에서 이어짐)'을 앞에,
+                      앞쪽 행에는 '(PDF n쪽으로 이어짐)'을 뒤에 쓰고, 앞쪽 행 끝의 값 없는 모델 묶음을 이어지는 값 앞에 다시 쓴다.
     """
     tag_runs: str = "off"
     source_names: bool = True
+    table_cells: str = "text"
+    row_continuation: bool = False
 
 
 DEFAULT_RENDER = RenderOptions()
@@ -163,6 +182,7 @@ class PageIndex:
         self.pages: dict[tuple[str, int], list[dict]] = defaultdict(list)
         # (문서, 단계 번호) → 그 단계에서 모델 묶음별로 나뉜 조각(읽는 순서). 빠른 설정 가이드 조각에만 step 이 있다.
         self.variants: dict[tuple[str, int], list[dict]] = defaultdict(list)
+        self.tables: dict[tuple[str, int], list[dict]] = {}   # 쪽 → 위치 칸 표 묶음(page_tables 가 채우는 캐시)
         for c in chunks:
             self.pages[page_of(c)].append(c)
             if c.get("step") is not None and c.get("models_source") == "model_group":
@@ -206,6 +226,205 @@ def _scope_tag(c: dict, source_names: bool = True) -> str:
 
 def _cost(c: dict) -> int:
     return len(_body(c)) + 1
+
+
+# ---------------------------------------------------------------- 표 행을 칸으로 다시 쓰기 (2026-11-26)
+# 청크 글의 표 행 줄은 빈 칸을 빼고 같은 값을 한 번만 쓴다(ingest.table_items). 그래서 머리글 행과 값 행의 칸 수가
+# 달라져 어떤 열의 값을 옆 열의 값으로 읽는 일이 생긴다(예: 잉크젯 60쪽 7칸 표). 아래 함수는 청크의 cells 로
+# 칸 위치를 지킨 행 줄을 만든다. 청크 파일·근거 고르기·인용은 바꾸지 않고 보낼 글에만 쓴다.
+
+def _positional(c: dict) -> bool:
+    """칸 이름이 col1, col2 … 인 표 행(ingest 가 머리글을 못 알아낸 표)."""
+    cells = c.get("cells") or {}
+    return c.get("chunk_type") == "table_row" and bool(cells) and all(POSITIONAL_KEY.fullmatch(k) for k in cells)
+
+
+def _name_cell(value: str) -> bool:
+    """열 이름으로 볼 수 있는 칸: 짧고 글자가 있으며, 각주 번호 말고는 숫자·글머리·메뉴 괄호·쉼표·모델명·표 값이 없다."""
+    if (len(value) > CELL_LABEL_CHARS or any(mark in value for mark in "•[],") or MODEL_CODE.search(value)
+            or TABLE_VALUE.match(value)):
+        return False
+    rest = CELL_MARK.sub("", value)
+    return not re.search(r"\d", rest) and bool(re.search(r"[가-힣A-Za-z]", rest))
+
+
+def _header_block(rows: list[dict]) -> tuple[int, list[str] | None]:
+    """표 맨 위 머리글의 줄 수와 칸별 열 이름. 채운 칸이 하나뿐인 표 제목 줄('… 경우')은 건너뛴다. 첫 칸이 같은
+    머리글 줄이 바로 이어지면(위아래 두 줄 머리글) 아래 줄 이름을 쓰고 아래 줄이 빈 칸은 위 줄 이름으로 채운다.
+    채운 칸이 둘 이상이고 모두 열 이름 같은 줄이 없으면 머리글 없음 (0, None)."""
+    header, i = None, 0
+    while i < len(rows):
+        values = list(rows[i]["cells"].values())
+        filled = [v for v in values if v]
+        if len(filled) >= 2 and all(_name_cell(v) for v in filled) and (
+                header is None or filled[0] == next(v for v in header if v)):
+            header = values if header is None else [v or h for v, h in zip(values, header)]
+        elif header is not None or len(filled) > 1:
+            break
+        i += 1
+    return (i, header) if header else (0, None)
+
+
+def page_tables(index: "PageIndex", key: tuple[str, int]) -> list[dict]:
+    """쪽 안의 위치 칸 표: 같은 절·소제목·칸 수의 표 행이 다른 조각 없이 이어지는 묶음.
+    {"shape": (절, 칸 수), "rows": [...], "header_rows": 머리글 줄 수, "header": 열 이름 | None}. 쪽마다 한 번 만든다."""
+    if key not in index.tables:
+        tables, run = [], None
+        for c in index.pages.get(key, []):
+            shape = (_group(c), len(c["cells"])) if _positional(c) else None
+            if shape is None:
+                run = None
+            elif run is not None and run["shape"] == shape:
+                run["rows"].append(c)
+            else:
+                run = {"shape": shape, "rows": [c]}
+                tables.append(run)
+        for table in tables:
+            table["header_rows"], table["header"] = _header_block(table["rows"])
+        index.tables[key] = tables
+    return index.tables[key]
+
+
+def _first_of_group(c: dict, index: "PageIndex", page_shift: int) -> dict | None:
+    """c 와 같은 문서·절·소제목인, page_shift 쪽 옮긴 쪽의 첫 조각(page_shift=0 이면 c 의 쪽)."""
+    doc, page = page_of(c)
+    return next((x for x in index.pages.get((doc, page + page_shift), []) if _group(x) == _group(c)), None)
+
+
+def _last_of_group(c: dict, index: "PageIndex", page_shift: int) -> dict | None:
+    doc, page = page_of(c)
+    return next((x for x in reversed(index.pages.get((doc, page + page_shift), [])) if _group(x) == _group(c)), None)
+
+
+def _table_header(table: dict, key: tuple[str, int], index: "PageIndex", pages_back: int = 3) -> list[str] | None:
+    """표의 열 이름. 이 쪽에 머리글이 없어도 표가 이 쪽 그 절의 첫 조각에서 시작하고, 앞쪽에서 그 절의 마지막
+    조각까지 이어진 같은 칸 수의 표가 있으면 그 표의 머리글을 쓴다(머리글을 다시 찍지 않고 쪽을 넘긴 표)."""
+    if table["header"] is not None or pages_back <= 0:
+        return table["header"]
+    first = table["rows"][0]
+    if (_first_of_group(first, index, 0) or {}).get("chunk_id") != first["chunk_id"]:
+        return None
+    last = _last_of_group(first, index, -1)
+    prev_key = (key[0], key[1] - 1)
+    previous = next((t for t in page_tables(index, prev_key)
+                     if last is not None and t["rows"][-1]["chunk_id"] == last["chunk_id"]), None)
+    if previous is None or previous["shape"] != table["shape"]:
+        return None
+    return _table_header(previous, prev_key, index, pages_back - 1)
+
+
+def table_row_labels(c: dict, index: "PageIndex") -> list[str] | None:
+    """labeled 방식에서 값 행의 칸마다 붙일 열 이름. 머리글을 알아낸 표의 머리글 아래 행만 붙인다.
+    칸이 셋 이하이거나 열 이름이 셋 미만인 표('항목 | 값', '항목 | 세부 항목 | 값' 사양표)와 값 행 대부분에 메뉴
+    이름('[…]')으로 시작하는 칸이 있는 설정 메뉴 표(레벨별 메뉴 경로)는 지금 글로도 읽히므로 붙이지 않는다(토큰 절약).
+    가운데 빈 칸(옆 칸과 합친 칸)이나 머리글 이름을 그대로 옮겨 적은 칸이 있는 행도 칸과 열이 맞는지 알 수 없으므로
+    붙이지 않는다(칸 위치만 지킨다)."""
+    key = page_of(c)
+    for table in page_tables(index, key):
+        ids = [row["chunk_id"] for row in table["rows"]]
+        if c["chunk_id"] not in ids:
+            continue
+        header = _table_header(table, key, index)
+        if (not header or ids.index(c["chunk_id"]) < table["header_rows"] or len(header) < 4
+                or sum(1 for h in header if h) < 3):
+            return None
+        data = table["rows"][table["header_rows"]:]
+        menus = sum(any(v.startswith(("[", "([")) for v in row["cells"].values()) for row in data)
+        values = list(c["cells"].values())
+        last = max((i for i, value in enumerate(values) if value), default=0)
+        merged = any(not values[i] for i in range(last)) or any(v and v == h for v, h in zip(values[1:], header[1:]))
+        return None if 2 * menus > len(data) or merged else header
+    return None
+
+
+def _labeled(value: str, name: str, column: int) -> str:
+    """값 칸에 열 이름을 붙인다. 첫 칸(행 이름), 빈 칸, 이름 없는 열, 긴 값, 메뉴 이름('[…]')은 그대로 둔다."""
+    if column == 0 or not value or not name or len(value) > CELL_LABEL_CHARS or value.startswith("["):
+        return value
+    return f"{name}: {value}"
+
+
+def continued_row(c: dict, index: "PageIndex") -> dict | None:
+    """c 가 앞쪽 마지막 표 행이 쪽을 넘어 이어진 행이면 그 앞쪽 행을 돌려준다.
+    c 가 이 쪽에서 그 절의 첫 조각이고 앞쪽 그 절의 마지막 조각이 표 행이며, 앞쪽 행이 채운 이름 칸이 c 에서 비었거나
+    (칸 수가 다르면 c 의 첫 칸이 비었거나) 앞쪽 행이 값 없는 모델 묶음('• (A/B)')으로 끝날 때다."""
+    if c.get("chunk_type") != "table_row" or (_first_of_group(c, index, 0) or {}).get("chunk_id") != c["chunk_id"]:
+        return None
+    previous = _last_of_group(c, index, -1)
+    if previous is None or previous.get("chunk_type") != "table_row":
+        return None
+    mine, theirs = list((c.get("cells") or {}).values()), list((previous.get("cells") or {}).values())
+    last = max((i for i, value in enumerate(mine) if value), default=0)
+    if last == 0:
+        return None
+    if len(mine) == len(theirs):
+        gap = any(not mine[i] and theirs[i] for i in range(last))
+    else:
+        gap = not mine[0]
+    dangling = DANGLING_GROUP.search(next((v for v in reversed(theirs) if v), ""))
+    return previous if gap or dangling else None
+
+
+def _continues_next_page(c: dict, index: "PageIndex") -> bool:
+    following = _first_of_group(c, index, 1)
+    return following is not None and (continued_row(following, index) or {}).get("chunk_id") == c["chunk_id"]
+
+
+def table_row_line(c: dict, index: "PageIndex", render: RenderOptions) -> str:
+    """표 행 청크의 행 줄(본문 첫 줄)을 render 방식으로 만든다. text 방식이고 이어짐 표시가 없으면 원래 줄 그대로다."""
+    line = _body(c).split("\n", 1)[0]
+    cells = c.get("cells") or {}
+    if c.get("chunk_type") != "table_row" or not cells:
+        return line
+    names, values = list(cells), list(cells.values())
+    note = suffix = ""
+    if render.row_continuation:
+        previous = continued_row(c, index)
+        if previous is not None:
+            theirs = list(previous["cells"].values())
+            last = max(i for i, value in enumerate(values) if value)
+            if len(theirs) == len(values):
+                gaps = [theirs[i] for i in range(last) if not values[i] and theirs[i]]
+            else:
+                gaps = [v for v in theirs[:1] if v]
+            name = next((v for v in gaps[:1] if len(v) <= CELL_LABEL_CHARS and re.search(r"[가-힣A-Za-z]", v)), "")
+            note = f"(PDF {previous['page_pdf']}쪽 '{name}' 행에서 이어짐) " if name else f"(PDF {previous['page_pdf']}쪽 행에서 이어짐) "
+            group = DANGLING_GROUP.search(next((v for v in reversed(theirs) if v), ""))
+            if group:   # 앞쪽 행 끝의 모델 묶음에 이 값이 이어진다
+                values[last] = f"{group[0]} {values[last]}"
+        if _continues_next_page(c, index):
+            suffix = f" (PDF {c['page_pdf'] + 1}쪽으로 이어짐)"
+    if _positional(c) and render.table_cells in ("cells", "labeled"):
+        labels = table_row_labels(c, index) if render.table_cells == "labeled" else None
+        parts = [_labeled(v, labels[i], i) if labels else v for i, v in enumerate(values)]
+        while parts and not parts[-1]:
+            parts.pop()   # 맨 끝 빈 칸은 뒤 칸의 위치를 바꾸지 않으므로 뺀다
+        line = re.sub(r"\|  (?=\|)", "| ", " | ".join(parts)).strip()   # 가운데 빈 칸은 빈 자리('| |')로 남긴다
+    elif note or suffix or values != list(cells.values()):
+        line = (" | ".join(v for v in dict.fromkeys(values) if v) if _positional(c)
+                else " | ".join(f"{h}: {v}" for h, v in zip(names, values) if v))   # ingest 의 행 줄 만들기와 같다
+    return note + line + suffix
+
+
+def rewrites_rows(render: RenderOptions) -> bool:
+    return render.table_cells != "text" or render.row_continuation
+
+
+def _table_body(c: dict, index: "PageIndex | None", render: RenderOptions) -> str:
+    """조각 본문. 표 행이고 render 가 표 행을 다시 쓰면 첫 줄(행 줄)만 바꾸고 각주 줄은 그대로 둔다."""
+    body = _body(c)
+    if index is None or c.get("chunk_type") != "table_row" or not rewrites_rows(render):
+        return body
+    _, newline, notes = body.partition("\n")
+    return table_row_line(c, index, render) + newline + notes
+
+
+def table_row_text(c: dict, index: "PageIndex", render: RenderOptions) -> str:
+    """청크 글 전체(제목 줄 + 본문)에서 표 행 줄만 render 방식으로 바꾼 글. 표 직답·표 사실 확인 호출용."""
+    text = c.get("text") or ""
+    if "\n" not in text:
+        return text
+    return f"{_heading(c)}\n{_table_body(c, index, render)}"
 
 
 def select_members(hit_ids: list[str], page_chunks: list[dict], page_chars: int, notes_chars: int = 300) -> list[dict]:
@@ -252,8 +471,10 @@ def carried_scope_notes(hit_ids: list[str], key: tuple[str, int], index: "PageIn
     return out
 
 
-def render_members(members: list[dict], render: RenderOptions = DEFAULT_RENDER) -> tuple[str, tuple[str, ...], str | None]:
-    """읽는 순서의 본문, 머리 적용 모델(글자 수 기준 다수), 그 models_source. render: 범위 표시 방식."""
+def render_members(members: list[dict], render: RenderOptions = DEFAULT_RENDER,
+                   index: "PageIndex | None" = None) -> tuple[str, tuple[str, ...], str | None]:
+    """읽는 순서의 본문, 머리 적용 모델(글자 수 기준 다수), 그 models_source. render: 표시 방식.
+    index(쪽 색인)가 있으면 표 행 줄을 render.table_cells·row_continuation 방식으로 쓴다(머리글·앞뒤 쪽 행을 찾는 데 쓴다)."""
     weight: Counter = Counter()
     source: dict[tuple, str | None] = {}
     for c in members:
@@ -269,6 +490,7 @@ def render_members(members: list[dict], render: RenderOptions = DEFAULT_RENDER) 
         body = _body(c) if "\n" in (c.get("text") or "") else ""
         if not body:
             continue
+        body = _table_body(c, index, render)
         restricting = False
         if _settings_section_scope(c):
             models = ", ".join(_models(c)) or NO_TARGET
@@ -339,13 +561,15 @@ def continuation_chunks(anchor: dict, key: tuple[str, int], index: "PageIndex", 
     return out
 
 
-def _continued(c: dict, anchor: dict) -> str:
+def _continued(c: dict, anchor: dict, render: RenderOptions = DEFAULT_RENDER, index: "PageIndex | None" = None) -> str:
     """다음 쪽에서 이어 붙이는 조각의 본문. 빠른 설정 가이드는 한 단계 안에서 모델 그룹이 바뀌므로, 근거 조각과
-    적용 모델이 다르면 표시를 붙인다. 설명서 조각은 기존 그대로다(바꾸려면 따로 측정한다)."""
+    적용 모델이 다르면 표시를 붙인다. 설명서 조각은 기존 그대로다(바꾸려면 따로 측정한다).
+    index 가 있으면 표 행 줄은 render 방식으로 쓴다(render_members 와 같다)."""
+    body = _table_body(c, index, render)
     document = c.get("document_id")
     if primary_document(document) != document and _models(c) != _models(anchor):   # 보조 문서(가이드) 조각만
-        return f"{_tag(_models(c))} {_body(c)}"
-    return _body(c)
+        return f"{_tag(_models(c))} {body}"
+    return body
 
 
 def build_page_contexts(final: list[dict], by_id: dict, index: PageIndex, page_chars: int = 800,
@@ -548,20 +772,25 @@ def prune_page_context(context: dict, by_id: dict, words: list[str], extra: list
     }
 
 
-def render_page_context(context: dict, by_id: dict, render: RenderOptions) -> dict:
-    """근거 묶음 글을 render 방식의 범위 표시로 다시 쓴다(토큰 절약 A안, 2026-11-25).
+def render_page_context(context: dict, by_id: dict, render: RenderOptions, index: "PageIndex | None" = None) -> dict:
+    """근거 묶음 글을 render 방식의 표시로 다시 쓴다(토큰 절약 A안 2026-11-25, 표 칸 2026-11-26).
 
     근거 고르기(_budget_context_indices 는 근거 글의 낱말을 센다)·줄이기가 기본 표시로 끝난 뒤에 부르므로 고르는
     결과는 바뀌지 않는다. 청크(context_chunk_ids)·순서·인용 목록은 그대로 두고 글만 build_page_contexts·
     prune_page_context 와 같은 짜임(앞쪽 표의 범위 안내 + 같은 쪽 조각 + 다음 쪽 이어짐)으로 다시 만든다.
     DEFAULT_RENDER 로 부르면 원래 글과 같다. 쪽 묶음이 아닌 근거(청크 그대로·표 사실)는 그대로 돌려준다.
+    다만 index 가 있고 render 가 표 행을 다시 쓰면, 청크 글 그대로인 표 행 근거(표 사실 확인)는 행 줄만 바꾼다.
     """
     ids = context.get("context_chunk_ids") or []
     if not ids:
+        source = by_id.get(context.get("chunk_id")) or {}
+        if (index is not None and rewrites_rows(render) and context.get("chunk_type") == "table_row"
+                and context.get("text") == source.get("text")):
+            return {**context, "text": table_row_text(context, index, render)}
         return context
     key = page_of(context)
     chunks = [by_id[i] for i in ids if i in by_id]
-    text = render_members([c for c in chunks if page_of(c) == key], render)[0]
+    text = render_members([c for c in chunks if page_of(c) == key], render, index)[0]
     lead = [f"(PDF {c['page_pdf']}쪽에서 이어지는 표의 안내) {_body(c)}"
             for c in chunks if page_of(c) != key and c["page_pdf"] < key[1]]
     if lead:
@@ -569,5 +798,6 @@ def render_page_context(context: dict, by_id: dict, render: RenderOptions) -> di
     following = [c for c in chunks if page_of(c) != key and c["page_pdf"] > key[1]]
     if following:
         anchor = by_id.get(context["chunk_id"]) or context
-        text += f"\n(같은 절이 PDF {key[1] + 1}쪽으로 이어짐) " + " ".join(_continued(c, anchor) for c in following)
+        text += f"\n(같은 절이 PDF {key[1] + 1}쪽으로 이어짐) " + " ".join(_continued(c, anchor, render, index)
+                                                                    for c in following)
     return {**context, "text": text}
