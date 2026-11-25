@@ -4,10 +4,25 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from brag.support_scope import supported_scope_exclusion
+from brag.support_scope import named_procedure_scope, supported_scope_exclusion
 
 
 class SupportScopeRegression(unittest.TestCase):
+    def test_named_procedure_requires_the_exact_feature_and_explicit_model_scope(self):
+        source = {
+            "section_title": "Secure Function Lock 3.0 사용",
+            "models_source": "section_related_models",
+            "applicable_models": ["MFC-L2885DW"],
+        }
+        question = "MFC-L2805DW에서 Secure Function Lock 3.0 설정 방법을 알려 주세요."
+        self.assertEqual(named_procedure_scope(question, "MFC-L2805DW", [source]),
+                         (1, "Secure Function Lock 3.0", {"MFC-L2885DW"}))
+        self.assertIsNone(named_procedure_scope(question, "MFC-L2805DW",
+                          [source, {**source, "applicable_models": ["MFC-L2805DW"]}]))
+        self.assertIsNone(named_procedure_scope(question, "MFC-L2805DW",
+                          [{**source, "models_source": "unresolved"}]))
+        self.assertIsNone(named_procedure_scope(question.replace("3.0", "2.0"), "MFC-L2805DW", [source]))
+
     def setUp(self):
         self.model = "DCP-T830DW"
         self.contexts = [{

@@ -177,6 +177,20 @@ class OfficialSpecRetrieval(unittest.TestCase):
 
 
 class OfficialAnswerRouting(unittest.TestCase):
+    def test_subprocedure_requires_an_explicitly_supported_named_menu(self):
+        from brag import official_pipeline as op
+
+        model = "MFC-T930DW"
+        title = "스캔한 데이터를 USB 플래시 드라이브에 저장"
+        context = {"section_title": title, "chunk_type": "text", "models_source": "section_related_models",
+                   "applicable_models": [model], "text": title + "\n3. [미디어로 스캔]를 선택합니다."}
+        question = "ADF 원고를 양면 스캔하여 USB로 저장하려면 어떤 메뉴를 쓰나요?"
+        evidence, answer = op._documented_subprocedure(question, model, [context])
+        self.assertEqual(evidence, 1)
+        self.assertIn("[미디어로 스캔]", answer)
+        self.assertIn("조건을 모두 결합한 절차는 확인할 수 없습니다", answer)
+        self.assertIsNone(op._documented_subprocedure(question, "DCP-T835DW", [context]))
+
     """대상 모델이 없고 범위 밖·미등록 모델명만 있으면 검색 없이 거부한다(생성 호출은 사용량 기록용으로 1회)."""
 
     def _run(self, text):

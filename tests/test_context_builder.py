@@ -232,6 +232,36 @@ class OfficialAnswerWithPageContexts(unittest.TestCase):
 
 
 class ScopedTableRows(unittest.TestCase):
+    def test_compound_request_keeps_table_subjects_with_the_same_field(self):
+        from brag.context_builder import related_subject_rows
+
+        def media_row(id, subject, sub, models):
+            return {**row(id, 461, subject, models=models, sub=sub),
+                    "cells": {"subject": subject, "field": "파일 형식", "value": "형식 목록"}}
+
+        anchor = media_row("photo", "사진", "USB 플래시 드라이브 사양", ["MFC-T930DW"])
+        scan = media_row("scan", "미디어로 스캔", "USB 플래시 드라이브 사양", ["MFC-T930DW"])
+        wrong_table = media_row("other", "스캔", "스캐너 사양", ["MFC-T930DW"])
+        wrong_model = media_row("wrong-model", "미디어로 스캔", "USB 플래시 드라이브 사양", ALL)
+        sources = [anchor, scan, wrong_table, wrong_model]
+        request = "사진·스캔 파일 형식과 파일 시스템을 함께 설명해 주세요."
+        self.assertEqual(related_subject_rows(sources, anchor, request, ["MFC-T930DW"]), ["scan"])
+        self.assertEqual(related_subject_rows(sources, anchor, "사진 인쇄 파일 형식은?", ["MFC-T930DW"]), [])
+
+    def test_prefers_the_unique_requested_model_paragraph_in_the_same_section(self):
+        from brag.context_builder import model_paragraph_on_page
+
+        def procedure(id, model, title):
+            return {**note(id, 204, "1. 모델에 맞는 조작을 선택합니다.", sub=title),
+                    "section_path": [title], "applicable_models": [model], "models_source": "model_group"}
+
+        initial = procedure("wrong", "MFC-L2885DW", "코드 설정")
+        exact = procedure("wanted", "MFC-L2805DW", "코드 설정")
+        related = procedure("other", "MFC-L2805DW", "코드 사용")
+        self.assertIs(model_paragraph_on_page([initial, related, exact], initial, "MFC-L2805DW"), exact)
+        self.assertIsNone(model_paragraph_on_page([initial, related], initial, "MFC-L2805DW"))
+        self.assertIsNone(model_paragraph_on_page([initial, exact], initial, "MFC-L2885DW"))
+
     def test_single_request_requires_model_and_full_row_condition(self):
         from brag.context_builder import named_table_rows
 

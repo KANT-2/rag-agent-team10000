@@ -17,12 +17,13 @@ from pathlib import Path
 import yaml
 
 from .context_builder import (PageIndex, alternative_table_rows, build_page_contexts, diversify_pages,
-                              named_table_rows, page_hits, page_of, scoped_table_rows)
+                              model_paragraph_on_page, named_table_rows, page_hits, page_of,
+                              related_subject_rows, scoped_table_rows)
 from .manual_facts import find_manual_comparison, find_manual_fact
 from .models import detect_models, documents_for, strip_models
 from .openai_models import OpenAIEmbedder, OpenAIResponseGenerator
 from .retrieval import BM25Retriever, VectorRetriever, load_chunks, rrf_fuse
-from .support_scope import supported_scope_exclusion
+from .support_scope import explicit_feature_scope, named_procedure_scope, supported_scope_exclusion
 from .textproc import hangul_words, query_tokens, tokenize
 from .tracing import RetrievalError, RetryableError, Trace
 
@@ -86,8 +87,8 @@ def _validate_retrieval_config(cfg: dict) -> None:
 
 
 _validate_retrieval_config(CONFIG["retrieval"])
-if CONFIG["generation"].get("context_profile", "standard") not in {"standard", "adaptive", "budget"}:
-    raise ValueError("generation.context_profile은 standard, adaptive, budget 중 하나여야 합니다.")
+if CONFIG["generation"].get("context_profile", "standard") not in {"standard", "adaptive", "budget", "grounded"}:
+    raise ValueError("generation.context_profile은 standard, adaptive, budget, grounded 중 하나여야 합니다.")
 CHUNKS_PATH = ROOT / "data" / "processed" / "chunks.jsonl"
 OFFICIAL_DOCUMENT_IDS = {
     "inkjet_ko": "MAN-INKJET-CVT830",
@@ -368,8 +369,9 @@ def _generator():
         timeout_s=cfg["timeout_s"],
         service_tier=cfg.get("service_tier"),
         temperature=cfg.get("temperature"),
-        compact_context=cfg.get("context_profile") in {"adaptive", "budget"},
-        budget_context=cfg.get("context_profile") == "budget",
+        compact_context=cfg.get("context_profile") in {"adaptive", "budget", "grounded"},
+        budget_context=cfg.get("context_profile") in {"budget", "grounded"},
+        grounded_requests=cfg.get("context_profile") == "grounded",
     )
 
 
@@ -776,6 +778,20 @@ def retrieve(question: str, found: dict, trace: Trace, *, manual_chunk: dict | N
         # 같은 쪽에서 함께 걸린 청크(원래 RRF 순위 순). 생성 근거를 쪽 단위로 넓힐 때 중심으로 쓴다.
         page = page_of(chunk)
         item["page_hits"] = hits.get(page, [item["chunk_id"]])
+        if len(found["targets"]) == 1 and chunk.get("models_source") == "model_group":
+            page_chunks = _page_index().pages[page]
+            model = found["targets"][0]
+            sibling = model_paragraph_on_page(page_chunks, chunk, model)
+            if sibling is not None:
+                item["context_anchor_id"] = sibling["chunk_id"]
+                chunk = sibling
+                overview = next((p["chunk_id"] for p in page_chunks
+                                 if p.get("chunk_type") == "text" and p.get("models_source") == "section_related_models"
+                                 and p.get("section_path") == sibling.get("section_path")
+                                 and model in (p.get("applicable_models") or ())), None)
+                if overview:
+                    item["page_hits"] = list(dict.fromkeys([overview, *item["page_hits"]]))
+                    item["required_context_hits"] = 2
         if chunk.get("chunk_type") == "table_row":
             page_chunks = _page_index().pages[page]
             scoped = scoped_table_rows(page_chunks, item["page_hits"], found["targets"], question) if part_rankings else []
@@ -786,6 +802,8 @@ def retrieve(question: str, found: dict, trace: Trace, *, manual_chunk: dict | N
             else:
                 named = named_table_rows(page_chunks, chunk, question, exact_condition=not part_rankings,
                                          targets=tuple(found["targets"]))
+                if part_rankings:
+                    named.extend(related_subject_rows(page_chunks, chunk, question, found["targets"]))
                 if named:
                     item["page_hits"] = list(dict.fromkeys(named + item["page_hits"]))
                     item["required_context_hits"] = min(3, len(set(named) | {item["chunk_id"]}))
@@ -935,6 +953,26 @@ def _generate_grounded(question: str, contexts: list[dict], models: list[str], t
     return result
 
 
+def _documented_subprocedure(question: str, model: str, contexts: list[dict]) -> tuple[int, str] | None:
+    """Recover one documented operation when its requested combination is unverified."""
+    expanded = expand_query(question)
+    if not expanded or not _is_procedure_question(question):
+        return None
+    folded = re.sub(r"\s+", "", expanded.casefold())
+    matches = {}
+    for index, context in enumerate(contexts, 1):
+        title = context.get("section_title") or ""
+        if (context.get("chunk_type") != "text" or len(title.split()) < 3
+                or model not in (explicit_feature_scope(context) or ())
+                or re.sub(r"\s+", "", title.casefold()) not in folded):
+            continue
+        menu = re.search(r"(?m)^\s*\d+\.\s+[^\n]*?(\[[^\[\]\r\n]+\])", context["text"])
+        if menu:
+            matches.setdefault(title, (index, f"설명서는 {model}에서 ‘{title}’ 절차의 {menu[1]} 메뉴를 안내합니다. "
+                                             "질문에 적힌 조건을 모두 결합한 절차는 확인할 수 없습니다."))
+    return next(iter(matches.values())) if len(matches) == 1 else None
+
+
 def _asks_for_current_router_password(question: str) -> bool:
     """현재 공유기 설정의 실제 값을 묻는 단일 요청만 정적 매뉴얼 범위 밖으로 처리한다."""
     return bool(ROUTER_PASSWORD.search(question) and re.search(r"현재|지금|실제", question)
@@ -1066,6 +1104,17 @@ def answer(question: dict, trace: Trace) -> dict:
                 used_evidence=[number],
                 issues=[*generated.get("issues", []), "explicit_scope_exclusion"],
             )
+        if generated["status"] == "no_evidence":
+            scoped = named_procedure_scope(text, model, contexts)
+            if scoped:
+                number, label, models = scoped
+                generated.update(
+                    status="answered",
+                    answer=f"설명서에서 {label}의 적용 모델은 {', '.join(sorted(models))}입니다. "
+                           f"{model}은 적용 범위에 포함되지 않아 이 절차를 적용할 수 없습니다.",
+                    used_evidence=[number],
+                    issues=[*generated.get("issues", []), "explicit_procedure_scope"],
+                )
         if generated["status"] == "no_evidence" and not (found["unknown"] or found["out_of_scope"]):
             literal = _direct_specification(text, model, contexts)
             if literal:
@@ -1076,6 +1125,15 @@ def answer(question: dict, trace: Trace) -> dict:
                     used_evidence=[number],
                     issues=[*generated.get("issues", []), "direct_specification_restored"],
                 )
+    if (generated["status"] == "no_evidence" and CONFIG["generation"].get("context_profile") == "grounded"
+            and len(found["targets"]) == 1 and not (found["unknown"] or found["out_of_scope"])):
+        procedure = _documented_subprocedure(text, found["targets"][0], contexts)
+        if procedure:
+            number, answer_text = procedure
+            generated.update(
+                status="answered", answer=answer_text, used_evidence=[number],
+                issues=[*generated.get("issues", []), "documented_subprocedure"],
+            )
     citations = []
     if generated["status"] == "answered":
         used = _complete_alternative_citation(

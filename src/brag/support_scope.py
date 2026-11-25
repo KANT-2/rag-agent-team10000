@@ -136,3 +136,28 @@ def supported_scope_exclusion(question: str, model: str, contexts: list[dict]) -
         if evidence is None:
             evidence = (number, label)
     return evidence
+
+
+NAMED_FEATURE = re.compile(r"^[A-Za-z][A-Za-z-]+(?:\s+[A-Za-z][A-Za-z-]+){1,4}(?:\s+\d+(?:\.\d+)*)?")
+
+
+def named_procedure_scope(question: str, model: str, contexts: list[dict]) -> tuple[int, str, set[str]] | None:
+    """Use an explicit model list for a precisely named procedure that cannot be answered."""
+    if not re.search(r"설정|구성|방법|어떻게|하려면", question):
+        return None
+    folded = question.casefold()
+    candidate = None
+    for index, context in enumerate(contexts, 1):
+        scope = explicit_feature_scope(context)
+        title = context.get("section_title") or ""
+        match = NAMED_FEATURE.match(title)
+        if not scope or not match:
+            continue
+        name = match[0]
+        if not re.search(r"(?<!\w)" + re.escape(name.casefold()) + r"(?![a-z0-9.])", folded):
+            continue
+        if model in scope:
+            return None
+        if candidate is None and context.get("anchor_models_source", context.get("models_source")) == "section_related_models":
+            candidate = index, name, scope
+    return candidate

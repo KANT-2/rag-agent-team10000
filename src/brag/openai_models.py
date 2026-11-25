@@ -100,7 +100,7 @@ answer는 빈 문자열로, used_evidence는 빈 목록으로 둡니다. 모델�
 원문으로 미지원이 확정되면 미지원도 답입니다. 어떤 항목을 답할 수 없어도 다른 항목의 사실과 근거를 모두 기록합니다."""
 
 
-def _parse_answer_items(text: str, n_contexts: int) -> dict:
+def _parse_answer_items(text: str, n_contexts: int, *, identify_items: bool = False) -> dict:
     try:
         payload = json.loads(text)
     except (json.JSONDecodeError, TypeError) as exc:
@@ -119,13 +119,15 @@ def _parse_answer_items(text: str, n_contexts: int) -> dict:
         if len(references) != len(item["used_evidence"]):
             issues.append("invalid_evidence_dropped")
         answer = TRAILING_REFERENCE.sub("", item["answer"]).strip()
+        topic = " ".join(item["topic"].split()).strip(":")
         if item["status"] == "answered" and answer and references:
+            if identify_items and len(items) > 1 and 0 < len(topic) <= 60 and topic.casefold() not in answer.casefold():
+                answer = f"[{topic}] {answer}"
             answered.append(answer)
             used_evidence.extend(references)
         else:
             if item["status"] == "answered":
                 issues.append("uncited_or_empty_item_omitted")
-            topic = " ".join(item["topic"].split())
             if topic:
                 unavailable.append(f"'{topic}'에 관한 정보는 제공된 설명서에서 확인할 수 없습니다.")
     return {
@@ -199,6 +201,17 @@ BUDGET_ITEM_INSTRUCTIONS = """
 근거 없는 항목은 no_evidence, 빈 answer, 빈 used_evidence로 기록하세요. 다른 항목에 근거가 있으면 해당 항목은 모두 답하세요. 본문에 인용 번호를 넣지 마세요."""
 
 
+GROUNDED_REQUESTS = """
+질문을 모델·요청 항목별로 나누고 각 항목의 원문 근거를 확인하세요. 비교는 질문한 모든 모델에 대해 값과 조건을 확인하세요.
+방법 질문의 전제를 먼저 검증합니다. 동일한 기능의 명시적 적용 모델 목록에서 질문 모델이 제외되면 적용되는 모델명, 제외된 이유와 근거를 설명하세요.
+적용 범위가 불명확한 기능은 문서에 명시된 부분을 답하고 불명인 부분을 표시하세요.
+한 요청에서 여러 동작이나 조건을 연결했으면 조합과 각 기능을 구분하세요. 조합을 확인할 수 없어도, 문서가 명시한 각 동작과 적용 조건은 답하세요.
+여러 쪽에 있는 조건, 제한, 절차와 마무리까지 점검하세요. 요청한 설정의 사용 가능 값, 금지값, 관련 메뉴 경로와 주의사항이 근거에 있으면 함께 적으세요.
+설정을 켠 상태나 설정의 동작을 물을 때도 동일 근거에 정확한 메뉴 경로가 있으면 한 문장으로 덧붙이세요.
+사용자의 실제 사용 기록이 확인되지 않아도, 함께 요청한 매뉴얼 정보는 항목별로 답하세요.
+"""
+
+
 class OpenAIEmbedder:
     """text-embedding-3-small 배치 임베더. 반환 벡터는 float32 numpy 배열이다."""
 
@@ -252,7 +265,7 @@ class OpenAIResponseGenerator:
     def __init__(self, model: str, reasoning_effort: str = "low", max_output_tokens: int = 1200,
                  timeout_s: float = 45, client=None, sdk=None, service_tier: str | None = None,
                  temperature: float | None = None, *, compact_context: bool = False,
-                 budget_context: bool = False):
+                 budget_context: bool = False, grounded_requests: bool = False):
         if sdk is None:
             import openai as sdk
         self.sdk = sdk
@@ -264,6 +277,7 @@ class OpenAIResponseGenerator:
         self.temperature = temperature
         self.compact_context = compact_context
         self.budget_context = budget_context
+        self.grounded_requests = grounded_requests
         self.timeout_s = timeout_s
         self.client = client or sdk.OpenAI(timeout=timeout_s, max_retries=0)
 
@@ -279,6 +293,8 @@ class OpenAIResponseGenerator:
             system = BUDGET_SYSTEM_PROMPT if self.budget_context else OFFICIAL_SYSTEM_PROMPT
             items = BUDGET_ITEM_INSTRUCTIONS if self.budget_context else ANSWER_ITEMS_INSTRUCTIONS
             instructions = system + (items if item_output else "")
+            if self.grounded_requests and item_output:
+                instructions += GROUNDED_REQUESTS
         timeout = trace.call_timeout(self.timeout_s)
         timeout = request_timeout_kwargs(timeout).get("timeout", timeout)
         try:
@@ -321,7 +337,7 @@ class OpenAIResponseGenerator:
         output_text = getattr(response, "output_text", "")
         if not output_text:
             raise GenerationError("OpenAI 응답에 출력 텍스트가 없습니다(거절 또는 불완전 응답 가능)")
-        parsed = (_parse_answer_items(output_text, len(contexts)) if item_output
+        parsed = (_parse_answer_items(output_text, len(contexts), identify_items=self.grounded_requests) if item_output
                   else parse_output(output_text, len(contexts)))
         answer = TRAILING_REFERENCE.sub("", parsed["answer"]).strip()
         if (parsed["status"] == "answered" and IMMEDIATE_REQUEST.search(question)

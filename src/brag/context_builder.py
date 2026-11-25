@@ -86,6 +86,35 @@ def named_table_rows(page_chunks: list[dict], anchor: dict, question: str, *,
             and (not exact_condition or all(name in folded_question for name in names))]
 
 
+def related_subject_rows(page_chunks: list[dict], anchor: dict, question: str, targets: list[str]) -> list[str]:
+    """Keep different requested subjects when a compound question shares a table field."""
+    heading = list((anchor.get("cells") or {}).values())
+    folded = re.sub(r"\s+", "", question.casefold())
+    if len(heading) != 3 or not heading[1] or re.sub(r"\s+", "", heading[1].casefold()) not in folded:
+        return []
+    models = set(targets)
+    matches = []
+    for row in page_chunks:
+        cells = list((row.get("cells") or {}).values())
+        if (len(cells) != 3 or cells[0] == heading[0] or cells[1] != heading[1] or _group(row) != _group(anchor)
+                or (models and not models.intersection(_models(row)))):
+            continue
+        subject = re.sub(r"\([^)]*\)", "", cells[0]).casefold().split()
+        if subject and len(subject[-1]) >= 2 and subject[-1] in folded:
+            matches.append(row["chunk_id"])
+    return matches
+
+
+def model_paragraph_on_page(page_chunks: list[dict], anchor: dict, model: str) -> dict | None:
+    """Pick the requested model's paragraph from a group of model-specific procedures."""
+    if anchor.get("chunk_type") != "text" or anchor.get("models_source") != "model_group" or model in _models(anchor):
+        return None
+    matches = [chunk for chunk in page_chunks if chunk.get("chunk_type") == "text"
+               and chunk.get("models_source") == "model_group" and _group(chunk) == _group(anchor)
+               and model in _models(chunk)]
+    return matches[0] if len(matches) == 1 else None
+
+
 def alternative_table_rows(page_chunks: list[dict], anchor: dict, question: str, targets: list[str]) -> list[str]:
     """대체 방법을 묻는 질문에서 같은 표의 다른 방법과 해당 제약 값을 찾는다."""
     anchor_cells = tuple((anchor.get("cells") or {}).values())

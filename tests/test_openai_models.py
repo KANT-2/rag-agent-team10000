@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from brag.openai_models import OpenAIEmbedder, OpenAIResponseGenerator, build_official_prompt  # noqa: E402
+from brag.openai_models import OpenAIEmbedder, OpenAIResponseGenerator, _parse_answer_items, build_official_prompt  # noqa: E402
 from brag.tracing import GenerationError, Trace  # noqa: E402
 
 
@@ -29,6 +29,15 @@ SDK = SimpleNamespace(APITimeoutError=FakeTimeout, APIConnectionError=FakeConnec
 
 
 class OpenAIModels(unittest.TestCase):
+    def test_grounded_answer_keeps_topics_for_multiple_scalar_values(self):
+        raw = json.dumps({"items": [
+            {"topic": "팩스 스캔 너비", "status": "answered", "answer": "최대 208 mm입니다.", "used_evidence": [1]},
+            {"topic": "팩스 인쇄 너비", "status": "answered", "answer": "최대 207.4 mm입니다.", "used_evidence": [1]},
+        ]})
+        result = _parse_answer_items(raw, 1, identify_items=True)
+        self.assertEqual(result["answer"], "[팩스 스캔 너비] 최대 208 mm입니다.\n[팩스 인쇄 너비] 최대 207.4 mm입니다.")
+        self.assertEqual(result["used_evidence"], [1])
+
     def test_embedding_batches_and_preserves_order(self):
         calls = []
 
