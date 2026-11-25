@@ -1232,7 +1232,8 @@ def _generate_grounded(question: str, contexts: list[dict], models: list[str], t
         if trace.retrieval is not None:
             # 생성 호출에 실제로 보낸 근거의 청크 ID(줄이기·더하기 뒤). 원래 묶음은 context_chunk_ids 에 남는다.
             trace.retrieval.setdefault("generation_context_chunk_ids", []).append(
-                [c.get("context_chunk_ids", [c["chunk_id"]]) for c in selected])
+                [{"context_number": i + 1, "chunk_ids": c.get("context_chunk_ids", [c["chunk_id"]])}
+                 for i, c in zip(indices, selected)])
         result = generator.generate(question, selected, models, trace)
         result["used_evidence"] = [indices[i - 1] + 1 for i in result["used_evidence"]]
         result["sent_contexts"] = {index + 1: context for index, context in zip(indices, selected)}
