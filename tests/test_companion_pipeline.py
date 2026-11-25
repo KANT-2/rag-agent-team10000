@@ -122,9 +122,30 @@ class EnvOverride(unittest.TestCase):
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertEqual(out.stdout.strip(), "True True")
 
-    def test_default_is_off(self):
+    def test_default_is_on(self):
+        # 2026-11-25 실제 API 실측(끔 59.9 → 켬 76.2) 뒤 configs/official.yaml 기본값을 true 로 바꿨다.
         out = self.run_import("{}")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(out.stdout.strip(), "True True")
+
+    def test_env_false_turns_off(self):
+        out = self.run_import('{"include_companion_documents": false}')
+        self.assertEqual(out.returncode, 0, out.stderr)
         self.assertEqual(out.stdout.strip(), "False False")
+
+    def test_missing_guide_file_stops_with_instructions(self):
+        # 켠 상태에서 가이드 조각 파일이 없으면 조용히 설명서만 쓰지 않고, 만드는 방법을 알려 주며 멈춘다.
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = Path(tmp) / "companion_chunks.jsonl"
+            op._companion_chunks.cache_clear()
+            try:
+                with patch.dict(op.CONFIG["retrieval"], include_companion_documents=True), \
+                        patch.object(op, "COMPANION_CHUNKS_PATH", missing):
+                    with self.assertRaises(FileNotFoundError) as caught:
+                        op._companion_chunks()
+            finally:
+                op._companion_chunks.cache_clear()
+        self.assertIn("--companions-only", str(caught.exception))
 
     def test_string_true_rejected(self):
         for value in ('{"include_companion_documents": "true"}', '{"include_companion_documents": 1}',

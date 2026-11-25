@@ -419,9 +419,21 @@ class BatchedQueryEmbedding(unittest.TestCase):
         fake = mock.Mock()
         fake.search_many.side_effect = lambda queries, k=50, doc_ids=None: [[] for _ in queries]
         question = "MFC-L2805DW의 피크 소비 전력은 얼마입니까?"
-        with mock.patch.object(op, "_vector", return_value=fake):
-            trace = Trace()
-            op.retrieve(question, detect_models(question), trace)
+        # 이 테스트는 임베딩 호출 횟수만 본다. 가이드 조각 파일이 없는 PC에서도 돌도록 가이드 검색을 끄고,
+        # 끈 상태로 만든 색인이 다른 테스트에 남지 않게 앞뒤로 캐시를 비운다.
+        cached = [getattr(op, name) for name in (
+            "_main_chunks", "_companion_chunks", "_chunks", "_bm25", "_page_index", "_spec_bm25", "_section_bm25",
+            "_question_bm25", "_procedure_index", "_spec_row_label_patterns")]
+        for item in cached:
+            item.cache_clear()
+        try:
+            with mock.patch.dict(op.CONFIG["retrieval"], include_companion_documents=False), \
+                    mock.patch.object(op, "_vector", return_value=fake):
+                trace = Trace()
+                op.retrieve(question, detect_models(question), trace)
+        finally:
+            for item in cached:
+                item.cache_clear()
         self.assertEqual(fake.search_many.call_count, 1)
         queries = fake.search_many.call_args.args[0]
         self.assertEqual(queries[0], question)

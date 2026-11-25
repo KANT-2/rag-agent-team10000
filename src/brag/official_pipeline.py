@@ -141,7 +141,15 @@ def _companion_chunks() -> list[dict]:
     """
     if not _use_companions():
         return []
-    chunks = load_chunks(COMPANION_CHUNKS_PATH)
+    try:
+        chunks = load_chunks(COMPANION_CHUNKS_PATH)
+    except FileNotFoundError as exc:
+        # 켠 상태에서 파일이 없으면 조용히 설명서만 쓰지 않는다(공식 서버가 가이드 없이 도는 것을 막는다).
+        raise FileNotFoundError(
+            f"{COMPANION_CHUNKS_PATH} 가 없습니다. 빠른 설정 가이드 조각을 먼저 만드세요: "
+            "python scripts/fetch_sources.py --only inkjet_qsg_ko laser_qsg_ko 다음에 "
+            "python scripts/build_chunks.py --companions-only. 가이드 없이 실행하려면 "
+            "configs/official.yaml 의 retrieval.include_companion_documents 를 false 로 둡니다.") from exc
     allowed = {doc for extra in companion_documents().values() for doc in extra}
     wrong = sorted({c["document_id"] for c in chunks} - allowed)
     if wrong:
