@@ -158,6 +158,25 @@ class TeamAgentContract(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual([item["pdf_page"] for item in response.json()["evidence"]], [622, 623])
 
+    def test_quick_setup_guide_uses_its_official_document_id(self):
+        # 공지 #714: 빠른 설정 가이드 인용은 document_id = PDF 파일 이름(QSG-...)으로 낸다.
+        def guide_answer(question, trace):
+            result = fake_answer(question, trace)
+            result["citations"] = [{**result["citations"][0], "document_id": "QSG-INKJET-CVT830", "pdf_page": 3}]
+            trace.retrieval = {"final_ranking": [
+                {"chunk_id": "inkjet_qsg_ko:p0003:002", "rank": 1}, {"chunk_id": "laser_qsg_ko:p0002:011", "rank": 2},
+            ]}
+            return result
+
+        with patch("app.team_agent_api.answer", side_effect=guide_answer):
+            with TestClient(app) as client:
+                response = client.post("/agent/invoke", json={"question": "잉크 채우는 법", "request_id": "r-qsg"})
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["evidence"][0]["document_id"], "QSG-INKJET-CVT830")
+        self.assertEqual(body["evidence"][0]["pdf_page"], 3)
+        self.assertEqual(body["retrieved_chunk_ids"], ["QSG-INKJET-CVT830#p3#02", "QSG-LASER-CVL2480#p2#11"])
+
     def test_deadline_exhaustion_returns_504(self):
         def exhausted(question, trace):
             trace.deadline = 0

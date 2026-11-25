@@ -37,8 +37,9 @@ def read_jsonl(path: Path) -> list[dict]:
 
 
 def model_to_doc(sources_yaml: Path) -> dict[str, str]:
+    """모델 → 그 제품군의 사용자 설명서. companion_of 가 있는 보조 문서(빠른 설정 가이드)는 건너뛴다."""
     docs = yaml.safe_load(Path(sources_yaml).read_text(encoding="utf-8"))["documents"]
-    return {m: d["document_id"] for d in docs for m in d.get("target_models", [])}
+    return {m: d["document_id"] for d in docs if not d.get("companion_of") for m in d.get("target_models", [])}
 
 
 def chunk_page(chunk_id: str) -> tuple[str, int] | None:
@@ -109,7 +110,10 @@ def cited_pages(answer: dict) -> list[tuple[str, int]]:
 
 def cross_doc_citation(answer: dict, target_models: list[str], m2d: dict[str, str]) -> bool:
     """질문 모델의 매뉴얼이 아닌 문서를 인용했는지 (예: 잉크젯 모델 질문에 레이저 매뉴얼 인용)."""
+    from .models import companion_documents
+
     allowed = {m2d[m] for m in target_models if m in m2d}
+    allowed |= {doc for manual in list(allowed) for doc in companion_documents().get(manual, ())}  # 같은 제품군 가이드
     return bool(allowed) and any(doc not in allowed for doc, _ in cited_pages(answer))
 
 

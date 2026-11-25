@@ -103,6 +103,10 @@ def main() -> int:
         )
         if data_identity["chunks_sha256"] != chunks_before:
             raise RuntimeError("Chunks changed during warmup")
+        if mod._use_companions():  # 빠른 설정 가이드를 함께 검색한 실행은 그 청크·색인도 기록(설정 해시에 반영)
+            data_identity["companions"] = collect_data_identity(
+                mod.COMPANION_CHUNKS_PATH, mod._vector_cache_path(mod.COMPANION_CHUNKS_PATH)
+            )
 
         print(f"Data identity: {data_identity}")
 

@@ -230,6 +230,16 @@ class CrossManualScopeSummary(unittest.TestCase):
         self.assertIn("[근거 2] 검색된 원문 행·소절의 모델 목록에 없음: MFC-L2805DW", summary)   # 같은 레이저 설명서
         self.assertNotIn("MFC-T930DW", summary)                                                  # 잉크젯 모델은 레이저 절로 판단 안 함
 
+    def test_companion_guide_counts_as_the_same_product_family(self):
+        # 빠른 설정 가이드의 document_id 는 설명서와 달라서, 그대로 비교하면 안내가 한 번도 붙지 않았다(2026-11-25 코드 점검).
+        guide = {"chunk_id": "inkjet_qsg_ko:p0005:002", "document_id": "inkjet_qsg_ko", "text": "알림 설정",
+                 "section_title": "9. 알림 설정", "applicable_models": ["MFC-T930DW"],
+                 "models_source": "section_related_models"}
+        prompt = build_official_prompt("알림 설정 방법", [guide], ["DCP-T730DW", "MFC-L2805DW"], compact=True)
+        summary = prompt.split("모델별 정보", 1)[1] if "모델별 정보" in prompt else ""
+        self.assertIn("[근거 1] 검색된 원문 행·소절의 모델 목록에 없음: DCP-T730DW", summary)   # 같은 잉크젯 제품군
+        self.assertNotIn("MFC-L2805DW", summary)                                              # 레이저 모델은 잉크젯 가이드로 판단 안 함
+
 
 class EmbeddingUsageRecord(unittest.TestCase):
     """질의 임베딩 호출도 요청 ID·사용량을 Trace 에 남긴다(공식 usage 합계와는 별도). 2026-11-25 양성용 리뷰."""

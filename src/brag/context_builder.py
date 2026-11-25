@@ -21,6 +21,8 @@ from __future__ import annotations
 import re
 from collections import Counter, OrderedDict, defaultdict
 
+from .models import primary_document
+
 NO_TARGET = "대상 모델 없음(범위 밖 모델 전용)"
 # 표 머리의 적용 범위 안내문. 표가 다음 쪽으로 이어지면 그 쪽 행에도 적용된다.
 SCOPE_NOTE_RE = re.compile(r"모델에서 사용할 수 있습니다|모델만 해당|관련 모델")
@@ -276,6 +278,15 @@ def continuation_chunks(anchor: dict, key: tuple[str, int], index: "PageIndex", 
     return out
 
 
+def _continued(c: dict, anchor: dict) -> str:
+    """다음 쪽에서 이어 붙이는 조각의 본문. 빠른 설정 가이드는 한 단계 안에서 모델 그룹이 바뀌므로, 근거 조각과
+    적용 모델이 다르면 표시를 붙인다. 설명서 조각은 기존 그대로다(바꾸려면 따로 측정한다)."""
+    document = c.get("document_id")
+    if primary_document(document) != document and _models(c) != _models(anchor):   # 보조 문서(가이드) 조각만
+        return f"{_tag(_models(c))} {_body(c)}"
+    return _body(c)
+
+
 def build_page_contexts(final: list[dict], by_id: dict, index: PageIndex, page_chars: int = 800,
                         max_hits_per_page: int = 3, notes_chars: int = 300,
                         carry_scope_notes: bool = True, keep_hit_groups: bool = False,
@@ -310,7 +321,7 @@ def build_page_contexts(final: list[dict], by_id: dict, index: PageIndex, page_c
         if (key[0], key[1] + 1) not in final_pages:
             following = continuation_chunks(anchor, key, index, continuation_chars)
         if following:
-            text += f"\n(같은 절이 PDF {key[1] + 1}쪽으로 이어짐) " + " ".join(_body(c) for c in following)
+            text += f"\n(같은 절이 PDF {key[1] + 1}쪽으로 이어짐) " + " ".join(_continued(c, anchor) for c in following)
             carried = carried + following
         contexts.append({
             **anchor,

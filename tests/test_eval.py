@@ -13,6 +13,7 @@ from brag import metrics as M  # noqa: E402
 from brag.runner import call_cost, run_one  # noqa: E402
 from brag.tracing import GenerationError, RetrievalError, RetryableError  # noqa: E402
 
+ROOT = Path(__file__).resolve().parents[1]
 M2D = {"DCP-T530DW": "inkjet_ko", "MFC-L2805DW": "laser_ko"}
 
 
@@ -68,6 +69,17 @@ class MetricHelpers(unittest.TestCase):
     def test_cross_doc_citation(self):
         self.assertTrue(M.cross_doc_citation(ans("a", cites=(("laser_ko", 5),)), ["DCP-T530DW"], M2D))
         self.assertFalse(M.cross_doc_citation(ans("a"), ["DCP-T530DW"], M2D))
+
+    def test_quick_setup_guide_of_same_family_is_not_cross_doc(self):
+        # 빠른 설정 가이드(보조 문서)는 같은 제품군 설명서와 한 묶음이다. 다른 제품군 가이드는 여전히 교차 인용.
+        self.assertFalse(M.cross_doc_citation(ans("a", cites=(("inkjet_qsg_ko", 3),)), ["DCP-T530DW"], M2D))
+        self.assertTrue(M.cross_doc_citation(ans("a", cites=(("laser_qsg_ko", 1),)), ["DCP-T530DW"], M2D))
+
+    def test_model_to_doc_ignores_companion_documents(self):
+        m2d = M.model_to_doc(ROOT / "configs" / "sources.yaml")
+        self.assertEqual(m2d["DCP-T830DW"], "inkjet_ko")
+        self.assertEqual(m2d["MFC-L2885DW"], "laser_ko")
+        self.assertEqual(len(m2d), 10)
 
     def test_cost_from_prices(self):
         prices = {"m": {"input_per_1m": 1.0, "output_per_1m": 2.0, "currency": "USD"}}
