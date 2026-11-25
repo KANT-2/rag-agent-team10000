@@ -11,7 +11,7 @@
 | `heldout_questions.jsonl` / `.md` / `.checks.json` | **시험용 40개** (`origin: heldout`). 설정을 고르는 데 쓰지 않고, 확정 후 한 번만 채점 | O |
 | `additional_questions_1124.jsonl` | 11월 24일 별도 작성한 32문항. 매뉴얼로 답할 수 있는 24개와 근거 없음 8개로 첫 시험과 보완 후 재시험에 동일하게 사용 | O |
 | `high_difficulty_questions_1124.jsonl` / `.checks.json` | 기존 100문항과 별도인 고난도 20문항. 다중 페이지·모델, 조건부 사양, 잘못된 전제, 복합 절차, 부분 근거·거부 각 4문항. 기존 공식 PDF 2종 원문 대조 | O |
-| `variation_questions_1125.jsonl` | **표현 바꾼 견고성 평가 118문항** (`origin: variation`). 시험용 40 + 고난도 20을 뜻은 같게 표현만 바꿈(바꿔 말하기·키워드·모델명 표기·오타·어순, Penha et al. 2022). 정답이 틀린 `ho-no_evidence-004`는 제외. 측정 전용, 설정 조정에 쓰지 않음. 생성: `python scripts/make_variations_1125.py` | O |
+| `variation_questions_1125.jsonl` | **표현 바꾼 견고성 평가 118문항** (`origin: variation`). 시험용 40 + 고난도 20을 뜻은 같게 표현만 바꿈(바꿔 말하기·키워드·모델명 표기·오타·어순, Penha et al. 2022). 정답이 틀린 `ho-no_evidence-004`는 제외. **시험용에서 만든 변형이라 탐색용**이다. 설정 조정·제출 설정 선택의 근거로 쓰지 않는다(11/25 양성용 리뷰). 생성: `python scripts/make_variations_1125.py` | O |
 | `private/` | 비공개 자료, 공개 범위가 불확실한 자료 | **X (무시됨)** |
 
 형식은 [`docs/data_contract.md`](../docs/data_contract.md) 5절을 따른다. 최종 비공개 평가 문항에 맞춘 수동 보정은 금지다.
