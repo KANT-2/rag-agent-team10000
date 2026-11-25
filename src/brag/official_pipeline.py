@@ -622,6 +622,7 @@ def _direct_specification(question: str, model: str, contexts: list[dict]) -> tu
     if not _is_spec_question(question) or _compound_parts(question):
         return None
     asked = _asked_words(question, model)
+    modes = _mode_names(question)
     question = " ".join(question.casefold().split())
     matches, limited = {}, None
     for number, context in enumerate(contexts, 1):
@@ -642,7 +643,7 @@ def _direct_specification(question: str, model: str, contexts: list[dict]) -> tu
         value = " ".join(cells[1].split())
         # 질문이 행 제목·소절 이름에 없는 조건을 더 말하면(예: 스캐너 사양의 '스캔 너비'에 '팩스') 그 행의 값이 아니다.
         named = [*sum(_row_label_words((label,)), []), *_subtable_words(context)]
-        if not all(_covered(word, named) for word in asked):
+        if not all(_row_covers(word, named, value, modes) for word in asked):
             continue
         if value and len(label.split()) >= 2 and label.casefold() in question:
             matches.setdefault((label, value), number)
@@ -662,8 +663,12 @@ ROW_MODEL_NAME = re.compile(r"\b[A-Z]{2,4}-[A-Z]?\d{3,4}")
 # 소절 머리말이 기능을 한 계열로 제한하는 문장. 예: '이 기능은 MFC 모델에서 사용할 수 있습니다.'
 SUBTABLE_FAMILY_NOTE = re.compile(r"이 기능은\s*([A-Z]{2,4}(?:\s*[/,]\s*[A-Z]{2,4})*)\s*모델에서?만?\s*사용할 수 있습니다")
 # 행 제목에 없어도 되는 질문 단어(값을 묻는 틀·일반 수식어). 평가 질문에서 뽑지 않고 사양 질문의 일반 표현으로 정했다.
+# 어느 값인지를 바꾸는 조건어(ROW_CONDITION_WORDS)는 여기 넣지 않는다: '최대 인쇄 소비 전력'에 평균 인쇄 행 값을 답하면 안 된다.
 ROW_GENERIC_WORDS = frozenset(
-    "사양 사양표 값 수치 제품 본체 기기 프린터 복합기 경우 상태 정도 범위 허용 최대 기준 평균 모드 사용 동안 중 시 때 약".split())
+    "사양 사양표 값 수치 제품 본체 기기 프린터 복합기 경우 상태 정도 범위 허용 기준 사용 동안 중 시 때 약".split())
+# 값의 조건을 정하는 질문 단어. 행 제목·괄호·소절 이름에 있거나 그 행의 값 칸이 같은 말을 쓸 때('최대 250매')만 맞는다.
+ROW_CONDITION_WORDS = frozenset("최대 최소 평균 모드".split())
+MODE_NAME = re.compile(r"([가-힣A-Za-z]+)\s*모드")                 # '절전 모드', '최대 절전 모드' → 절전
 
 
 def _in_spec_section(chunk: dict) -> bool:
@@ -730,6 +735,26 @@ def _covered(word: str, labels: list[str]) -> bool:
                for label in labels)
 
 
+def _mode_names(question: str) -> list[str]:
+    """질문이 이름을 붙여 말한 모드. 예: '최대 절전 모드의 소비 전력' → ['절전']."""
+    return [name.casefold() for name in MODE_NAME.findall(question)]
+
+
+def _row_covers(word: str, labels: list[str], value: str, modes: list[str]) -> bool:
+    """질문 단어가 이 행의 제목·괄호·소절 이름 단어(labels)에 있는가.
+
+    조건어는 값 칸이 같은 말을 쓸 때도 맞는다(질문 '최대 몇 매' ↔ 값 '최대 150매').
+    '모드'는 질문이 붙인 모드 이름이 행 제목에 있으면 맞는다(질문 '절전 모드' ↔ 행 '절전').
+    """
+    if _covered(word, labels):
+        return True
+    if word not in ROW_CONDITION_WORDS:
+        return False
+    if _covered(word, [part.casefold() for part in ROW_WORD.findall(value or "")]):
+        return True
+    return word == "모드" and any(_covered(name, labels) for name in modes)
+
+
 def _row_label_words(cells: tuple[str, ...]) -> tuple[list[str], list[str]]:
     """표 행 제목 칸들의 (필수 단어, 괄호 안 선택 단어)."""
     core, optional = [], []
@@ -771,7 +796,9 @@ def _spec_row_match(question: str, model: str, contexts: list[dict]) -> tuple[in
     """생성 모델이 거부한 단일 사양 질문을, 사양표 행 하나와 양방향으로 정확히 맞을 때만 구제한다.
 
     - 행 제목의 필수 단어가 모두 질문에 있고(예: '소비 전력 (평균) | 피크' → 소비·전력·피크),
-    - 질문의 내용어가 모두 그 행 제목(괄호 안 포함)이나 일반 수식어에 속하며,
+    - 질문의 내용어가 모두 그 행 제목(괄호 안 포함)·소절 이름이나 일반 수식어에 속하며,
+      조건어('최대'·'평균'·'모드' 등)는 행 제목·괄호·소절 이름이나 그 행의 값 칸에 같은 말이 있어야 하고
+      (예: '최대 인쇄 소비 전력'은 '소비 전력 (평균) | 인쇄' 행이 아니다),
     - 그 행이 질문 모델에 적용되고 값이 하나로 정해질 때만 (근거 번호, 행 제목, 값, 각주)를 돌려준다.
 
     행 제목은 검색된 문서의 사양표 전체에서 겨룬다(검색에 안 잡힌 쪽에 같은 제목의 다른 값이 있으면 구제하지 않는다).
@@ -783,6 +810,7 @@ def _spec_row_match(question: str, model: str, contexts: list[dict]) -> tuple[in
         return None
     words = _question_words(question, model)
     needed = _asked_words(question, model)
+    modes = _mode_names(question)
     if len(needed) < 2:
         return None
     numbers: dict[tuple, int] = {}
@@ -811,7 +839,7 @@ def _spec_row_match(question: str, model: str, contexts: list[dict]) -> tuple[in
         core, optional = _row_label_words(labels)
         if len(core) < 2 or not all(_said(label, words) for label in core):
             continue
-        if not all(_covered(word, [*core, *optional, *_subtable_words(chunk)]) for word in needed):
+        if not all(_row_covers(word, [*core, *optional, *_subtable_words(chunk)], value, modes) for word in needed):
             continue
         matched = sum(_said(label, words) for label in optional)
         score = len(core) + matched - (len(optional) - matched)

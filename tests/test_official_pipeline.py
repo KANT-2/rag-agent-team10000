@@ -578,6 +578,29 @@ class RefusedSpecificationRow(unittest.TestCase):
         self.assertIsNone(self.find("MFC-L2805DW의 팩스 수신 중 피크 소비 전력은 얼마입니까?", self.rows()))
         self.assertIsNone(self.find("MFC-L2805DW의 누적 소비 전력은 얼마입니까?", self.rows()))
 
+    def test_condition_words_must_match_the_row(self):
+        # 리뷰 반례: '최대'를 일반어로 버리면 평균 인쇄 행의 값을 최대 인쇄 소비 전력으로 답했다.
+        self.assertIsNone(self.find("MFC-L2805DW의 최대 인쇄 소비 전력은 얼마입니까?", self.rows()))
+        self.assertIsNone(self.find("MFC-L2805DW의 인쇄 소비 전력은 최대 얼마입니까?", self.rows()))
+        self.assertEqual(self.find("MFC-L2805DW의 평균 인쇄 소비 전력은 얼마입니까?", self.rows()),
+                         (1, "소비 전력 (평균) 인쇄", "25 °C에서 약 44 W", []))
+
+    def test_condition_word_stated_by_the_value_matches(self):
+        stated = [self.row(1, ["용지함 용량", "최대 55매"], subsection="인쇄 용지 사양")]
+        plain = [self.row(1, ["용지함 용량", "55매"], subsection="인쇄 용지 사양")]
+        question = "MFC-L2805DW의 용지함 용량은 최대 얼마입니까?"
+        self.assertEqual(self.find(question, stated), (1, "용지함 용량", "최대 55매", []))
+        self.assertIsNone(self.find(question, plain))
+
+    def test_named_mode_matches_the_row_named_after_it(self):
+        rows = self.rows() + [self.row(1, ["소비 전력 (평균)", "절전 2", "약 5.5 W"], page=623),
+                              self.row(2, ["소비 전력 (평균)", "최대 절전 2", "약 0.5 W"], page=623)]
+        self.assertEqual(self.find("MFC-L2805DW의 절전 모드 소비 전력은 얼마입니까?", rows),
+                         (2, "소비 전력 (평균) 절전", "약 5.5 W", []))
+        self.assertEqual(self.find("MFC-L2805DW의 최대 절전 모드 소비 전력은 얼마입니까?", rows),
+                         (2, "소비 전력 (평균) 최대 절전", "약 0.5 W", []))
+        self.assertIsNone(self.find("MFC-L2805DW의 최대 소비 전력은 얼마입니까?", rows))
+
     def test_leaves_refusal_for_other_models_procedures_and_non_spec_tables(self):
         question = "MFC-L2805DW의 피크 소비 전력은 얼마입니까?"
         only_other = [self.row(2, ["소비 전력 (평균)", "피크", "약 111 W"], models=["HL-L2464DW"])]
@@ -661,6 +684,14 @@ class DirectSpecificationScope(unittest.TestCase):
     def test_row_with_unconfirmed_scope_is_not_restored(self):
         context = self.context(models_source="unresolved")
         self.assertIsNone(self.find("MFC-L2805DW의 팩스 인쇄 너비는 얼마입니까?", "MFC-L2805DW", context, [context]))
+
+    def test_condition_word_must_be_in_the_row_or_its_value(self):
+        context = self.context()                                                  # 값 '최대 123 mm'
+        question = "MFC-L2805DW의 팩스 인쇄 너비는 최대 얼마입니까?"
+        self.assertEqual(self.find(question, "MFC-L2805DW", context, [context]), (1, "인쇄 너비", "최대 123 mm"))
+        plain = self.context(cells={"col1": "인쇄 너비", "col2": "123 mm"}, text="사양 > 팩스 사양\n인쇄 너비 | 123 mm")
+        self.assertIsNone(self.find(question, "MFC-L2805DW", plain, [plain]))
+        self.assertIsNone(self.find("MFC-L2805DW의 평균 팩스 인쇄 너비는 얼마입니까?", "MFC-L2805DW", context, [context]))
 
 
 class QueryWords(unittest.TestCase):
