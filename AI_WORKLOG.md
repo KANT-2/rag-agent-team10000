@@ -1720,3 +1720,21 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
 **다음 할 일**
 - 팀원 리뷰 후 병합 → 운영 서버를 병합 커밋으로 재시작 → Portal 사전 테스트 → 제출
 - 하루에 토큰이 많은 설정(standard)은 제출하지 않는다. 대표 제출이 기본 점수 최고 제출이라 그 토큰으로 감점된다.
+
+### 2026-11-25 — Claude (조영우 요청) · PR #30 보완 (Codex 검증, 장충만·양성용 리뷰 반영)
+
+**작업 내용과 변경 파일**
+- `src/brag/openai_models.py`: 다른 설명서 절로 "모델 목록에 없음"을 표시하지 않게 수정(PC-FAX 오답, Codex 지적). 테스트 `CrossManualScopeSummary`
+- `src/brag/tracing.py`, `src/brag/openai_models.py`, `app/team_agent_api.py`: HTTP 요청 ID·응답 ID 기록, usage 없는 실패 호출 사유 기록, 동시 기록 잠금. `tests/test_team_agent_api.py`: 모듈 전체 임시 로그 경로, 동시 기록 테스트
+- `eval/heldout_questions.jsonl`·`.checks.json`·`.md`: 정답 2건 정정(`ho-no_evidence-004` → spec, `ho-spec-009` 353.6/355.6 모두 인정). PDF 원문 확인
+- `reports/1125_budget_scope_prompt.md`: 평가셋 오염 주의, 보완 내역
+
+**검증 (실측)**
+- 전체 테스트 270개 통과. PR #28과 합친 상태 277개 통과(`AI_WORKLOG.md`만 충돌, 양쪽 보존)
+- PC-FAX 문항 3회 모두 정답. 55문항 점검: 정답형 거부 3(`hd-false-003`류), 근거 없음 오답 0(정정 라벨 기준)
+- 실제 API 경로 1회: 로그에 `req_…`, `resp_…`, 시각, 토큰 기록 확인
+- `verify_questions.py` 시험용 40/40 통과
+
+**미해결 문제**
+- PR #28의 `grounded` 프로필은 토큰이 약 2배라 토큰 조정점수에서 손해일 수 있다. 팀 결정이 필요하다.
+- 238문항 수치는 시험용 오염으로 탐색용이다(양성용 리뷰).
