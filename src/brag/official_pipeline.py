@@ -1054,6 +1054,16 @@ def _generation_context_count(question: str, contexts: list[dict], models: list[
     return min(6 if _is_spec_question(question) else 8, count)
 
 
+def _comparison_row_key(context: dict) -> tuple[str, tuple[str, ...]] | None:
+    """두 매뉴얼에서 같은 사양 소절과 행 이름을 찾을 때 쓰는 키."""
+    if context.get("chunk_type") != "table_row" or not _in_spec_section(context):
+        return None
+    subsection = " ".join((context.get("subsection") or "").split()).removesuffix("참고").strip()
+    cells = list((context.get("cells") or {}).values())
+    labels = tuple(ROW_FOOTNOTE_MARKS.sub("", cell).strip() for cell in cells[:-1] if cell)
+    return (subsection, labels) if subsection and labels else None
+
+
 def _budget_context_indices(question: str, contexts: list[dict], models: list[str]) -> list[int]:
     """Keep the strongest retrieval results and fill remaining slots with question-matched pages."""
     if len(models) != 1 or _compound_parts(question) or COMPOUND_CONTEXT_HINT.search(question):
@@ -1089,6 +1099,17 @@ def _budget_context_indices(question: str, contexts: list[dict], models: list[st
             pool.remove(scoped[0])
         if len(selected) == limit:
             return sorted(selected)
+    if len(documents_for(models)) > 1:
+        keys = [_comparison_row_key(context) for context in contexts]
+        preferred = {key for key in keys[:3] if key is not None}
+        covered_tables = {(contexts[i].get("document_id"), keys[i]) for i in selected}
+        peer = next((i for i, context in enumerate(contexts) if i in pool and keys[i] in preferred
+                     and (context.get("document_id"), keys[i]) not in covered_tables
+                     and set(models).intersection(context.get("anchor_applicable_models",
+                                                              context.get("applicable_models")) or ())), None)
+        if peer is not None:
+            selected.append(peer)
+            pool.remove(peer)
     while len(selected) < limit:
         covered = set().union(*(body_matches[i] for i in selected))
         index = max(pool, key=lambda i: (

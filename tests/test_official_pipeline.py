@@ -57,6 +57,30 @@ class AdaptiveGeneration(unittest.TestCase):
 
 
 class BudgetGeneration(unittest.TestCase):
+    def test_keeps_the_same_specification_from_the_other_manual(self):
+        from brag import official_pipeline as op
+
+        ink = "MFC-T930DW"
+        laser = "MFC-L2805DW"
+        question = f"{ink}와 {laser}에서 메모리 수신의 페이지 수는 어떻게 다릅니까?"
+        contexts = [
+            {"document_id": "inkjet_ko", "page_pdf": i, "section_title": "팩스 메모리 수신",
+             "text": "팩스 메모리 수신의 설정입니다.", "applicable_models": [ink]}
+            for i in range(10)
+        ]
+        row = {"chunk_type": "table_row", "section_path": ["부록", "사양"],
+               "cells": {"col1": "메모리 수신", "col2": "최대 20매"}}
+        contexts[0] = {**row, "document_id": "laser_ko", "page_pdf": 20, "subsection": "팩스 사양참고",
+                       "text": "메모리 수신 | 최대 20매", "applicable_models": [laser]}
+        contexts[9] = {**row, "document_id": "inkjet_ko", "page_pdf": 21, "subsection": "팩스 사양",
+                       "text": "메모리 수신 | 최대 20매", "applicable_models": [ink]}
+        other_section = {**contexts[9], "page_pdf": 22, "subsection": "복사 사양"}
+        contexts.insert(8, other_section)
+        selected = op._budget_context_indices(question, contexts, [ink, laser])
+        self.assertEqual(len(selected), 8)
+        self.assertIn(10, selected)
+        self.assertNotIn(8, selected)
+
     def test_keeps_a_relevant_section_lead_and_remaps_its_citation(self):
         from brag import official_pipeline as op
         from brag.tracing import Trace
