@@ -274,7 +274,7 @@ class EmbeddingUsageRecord(unittest.TestCase):
 
 
 class CompactScopeTags(unittest.TestCase):
-    """budget 압축 프롬프트는 범위 표시를 짧게 쓰고 문서 기본값 표시는 생략한다 (2026-11-25 토큰 절약)."""
+    """budget 압축 프롬프트는 범위 표시를 짧게 쓰고 문서 기본값은 [공통]으로 남긴다 (2026-11-25 토큰 절약)."""
 
     def test_short_tags_and_two_level_path(self):
         ctx = {"chunk_id": "laser_ko:p0622:002", "document_id": "laser_ko", "page_pdf": 622,
@@ -288,6 +288,7 @@ class CompactScopeTags(unittest.TestCase):
         self.assertIn("[명시]\n[적용 모델: MFC-L2805DW] 행", prompt)
         self.assertIn("[미확인]", prompt)
         self.assertNotIn("문서 기본값 (document_default)", prompt)
+        self.assertIn("[공통]\n다른 행", prompt)   # 기본값 표시를 지우면 앞 행의 모델 제한이 이어지는 것처럼 읽힌다
         self.assertIn("[근거 1] 레이저 PDF 622 사양 > 일반 사양", prompt)
         full = build_official_prompt("전력?", [ctx], ["MFC-L2805DW"], compact=False)
         self.assertIn("[범위 근거: 원문 명시 (section_related_models)]", full)   # standard 프롬프트는 그대로
