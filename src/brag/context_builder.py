@@ -648,13 +648,29 @@ def build_page_contexts(final: list[dict], by_id: dict, index: PageIndex, page_c
     return contexts
 
 
-def matching_page_chunks(context: dict, index: "PageIndex", words: list[str], limit_chars: int = 250) -> list[dict]:
+def _literal_pattern(term: str) -> re.Pattern:
+    """묶은 이름(소문자, 공백 한 칸)을 찾는 식. 질문이 띄어 쓴 자리는 붙여 써도 맞고(설명서 글의 띄어쓰기가 고르지 않다),
+    붙여 쓴 자리는 붙여 쓴 글자만 맞는다. 영문·숫자로 시작·끝나면 더 긴 영문·숫자 낱말의 일부는 맞지 않는다('ok' ≠ 'book')."""
+    body = r"\s*".join(map(re.escape, term.split()))
+    head = r"(?<![a-z0-9])" if term[0].isascii() and term[0].isalnum() else ""
+    tail = r"(?![a-z0-9])" if term[-1].isascii() and term[-1].isalnum() else ""
+    return re.compile(head + body + tail)
+
+
+def matching_page_chunks(context: dict, index: "PageIndex", words: list[str], limit_chars: int = 250,
+                         literals: list[str] | tuple = ()) -> list[dict]:
     """같은 쪽에서 근거 묶음에 빠진 청크 가운데 질문과 맞는 것을 limit_chars 까지 고른다(2026-11-25 실험).
 
     근거 묶음은 쪽 안에서 위치 순서로 글자 수 한도까지 담기 때문에, 질문과 맞는 표 행이 쪽 뒤쪽에 있으면 빠진다
     (예: 원격 명령 표의 '98 | 3 팩스만' 행, F25-14). 낱말마다 그 쪽에서 몇 개 청크에 나오는지 세어
     드문 낱말일수록 높게 점수를 매긴다(1/쪽 안 등장 청크 수의 합, 쪽의 절반 넘게 나오는 낱말 제외). 서로 다른 질문 낱말 2개 이상, 점수 1 이상인
     청크만 고른다. 빠른 설정 가이드 쪽은 근거에 든 마지막 단계 다음 단계들을 순서대로 고른다.
+
+    literals(2026-11-26, retrieval.context_match_literals): 질문이 대괄호·따옴표로 묶어 옮긴 이름(textproc.quoted_terms).
+    조사·어미를 떼지 않은 통째 글자로 찾아(_literal_pattern) 낱말과 같이 드문 정도(1/쪽 안 등장 청크 수, 쪽의 절반 넘게
+    나오면 뺌)로 센다. 낱말 수로는 하나다(그 이름 안에 든 질문 낱말은 따로 세지 않는다). query_words() 는 '[팩스만]'을
+    '팩스'로 줄이는데 '팩스'는 그 쪽 청크 절반 넘게 나와 점수에서 빠지므로, 그 이름의 표 행(laser_ko:p0206:015)이
+    점수 1에 못 미쳐 빠졌다(F25-14). 쪽에서 한 청크에만 나오는 이름은 그것만으로 점수 1이다.
     """
     words = list(dict.fromkeys(w.casefold() for w in words if len(w) >= 2))
     document = context.get("document_id")
@@ -679,6 +695,8 @@ def matching_page_chunks(context: dict, index: "PageIndex", words: list[str], li
         return out
     texts = {c["chunk_id"]: (c.get("text") or "").casefold() for c in page}
     df = {w: sum(1 for t in texts.values() if w in t) for w in words}
+    patterns = {q: _literal_pattern(q) for q in dict.fromkeys(" ".join(q.split()).casefold() for q in literals) if q}
+    ldf = {q: sum(1 for t in texts.values() if p.search(t)) for q, p in patterns.items()}
     scored = []
     for c in page:
         if c["chunk_id"] in have:
@@ -686,6 +704,10 @@ def matching_page_chunks(context: dict, index: "PageIndex", words: list[str], li
         found = [w for w in words if df[w] and w in texts[c["chunk_id"]]]
         # 쪽의 절반 넘는 청크에 나오는 낱말(예: 원격 명령 표의 '원격'·'명령')은 행을 가려 주지 못하므로 점수에서 뺀다.
         score = sum(1 / df[w] for w in found if df[w] * 2 <= len(page))
+        quoted = [q for q, p in patterns.items() if ldf[q] * 2 <= len(page) and p.search(texts[c["chunk_id"]])]
+        if quoted:
+            found = [w for w in found if not any(w in q for q in quoted)] + quoted
+            score += sum(1 / ldf[q] for q in quoted)
         if len(found) >= 2 and score >= 1:
             scored.append((score, c))
     scored.sort(key=lambda item: (-item[0], index.pos[item[1]["chunk_id"]]))

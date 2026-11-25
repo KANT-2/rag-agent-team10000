@@ -27,7 +27,7 @@ from .models import (catalog, companion_documents, detect_models, documents_for,
 from .openai_models import BUDGET_PROMPT_OPTIONS, OpenAIEmbedder, OpenAIResponseGenerator
 from .retrieval import BM25Retriever, VectorRetriever, load_chunks, rrf_fuse
 from .support_scope import apply_family_scope_notes, supported_scope_exclusion
-from .textproc import hangul_words, query_tokens, query_words, tokenize
+from .textproc import hangul_words, query_tokens, query_words, quoted_terms, tokenize
 from .tracing import RetrievalError, RetryableError, Trace
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -78,6 +78,8 @@ def _validate_retrieval_config(cfg: dict) -> None:
     if not isinstance(cfg.get("context_scope_source_names", True), bool):
         raise ValueError(
             f"retrieval.context_scope_source_names 는 boolean 이어야 합니다: {cfg['context_scope_source_names']!r}")
+    if not isinstance(cfg.get("context_match_literals", False), bool):
+        raise ValueError(f"retrieval.context_match_literals 는 boolean 이어야 합니다: {cfg['context_match_literals']!r}")
     if cfg.get("context_tag_runs", "off") not in TAG_RUNS:   # YAML 에서 따옴표 없는 off 는 false 로 읽힌다
         raise ValueError(
             f"retrieval.context_tag_runs 는 따옴표로 쓴 \"off\" 또는 \"neutral\" 이어야 합니다: {cfg['context_tag_runs']!r}")
@@ -1368,9 +1370,11 @@ def _generate_grounded(question: str, contexts: list[dict], models: list[str], t
             words = query_words(strip_models(question))
             by_id = _chunks()[1]
             index = _page_index()
+            # 질문이 대괄호·따옴표로 묶은 이름은 조사를 떼지 않고 통째로 맞춘다(2026-11-26, context_match_literals).
+            literals = quoted_terms(strip_models(question)) if CONFIG["retrieval"].get("context_match_literals") else ()
             selected = [prune_page_context(
                 c, by_id, words,
-                extra=matching_page_chunks(c, index, words, match_chars) if match_chars > 0 else (),
+                extra=matching_page_chunks(c, index, words, match_chars, literals) if match_chars > 0 else (),
                 prune=keep_full > 0 and n >= keep_full) for n, c in enumerate(selected)]
         render = _render_options()
         if render != DEFAULT_RENDER:
