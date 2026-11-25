@@ -202,5 +202,17 @@ class OpenAIModels(unittest.TestCase):
         self.assertEqual(create.call_count, 1)
 
 
+class BudgetPromptScopeRule(unittest.TestCase):
+    """budget 프롬프트도 '원문 명시 적용 모델에 없으면 미지원(answered)' 규칙을 가져야 한다.
+    2026-11-25 실측: 이 규칙이 없을 때 미지원·잘못된 전제 질문을 no_evidence 로 거부했다."""
+
+    def test_rule_present(self):
+        from brag.openai_models import BUDGET_SYSTEM_PROMPT
+        self.assertIn("[범위 근거: 원문 명시]", BUDGET_SYSTEM_PROMPT)
+        self.assertIn("지원하지 않음", BUDGET_SYSTEM_PROMPT)
+        self.assertIn("전제가 맞지 않다", BUDGET_SYSTEM_PROMPT)
+        self.assertIn("no_evidence는 질문 주제를 다룬 근거 자체가 없을 때만", BUDGET_SYSTEM_PROMPT)
+
+
 if __name__ == "__main__":
     unittest.main()
