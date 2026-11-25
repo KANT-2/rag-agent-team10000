@@ -1092,6 +1092,42 @@ def _comparison_row_key(context: dict) -> tuple[str, tuple[str, ...]] | None:
     return (subsection, labels) if subsection and labels else None
 
 
+def _exclude_competing_spec_rows(question: str, model: str, contexts: list[dict], by_id: dict) -> list[dict]:
+    """한 기능 아래 나열된 두 표 항목에 근거가 있으면 다른 소절의 동명 행을 제외한다."""
+    question = " ".join(question.casefold().split())
+    keyed = [(context, key) for context in contexts if (key := _comparison_row_key(context))]
+    omitted = set()
+    limited = None
+    for source, (section, labels) in keyed:
+        scope = section.removesuffix("사양").strip()
+        if len(scope) < 2 or scope.casefold() not in question or len(labels) != 1:
+            continue
+        members = [by_id[cid] for cid in source.get("context_chunk_ids", ()) if cid in by_id]
+        supported = {key for row in members if model in (row.get("applicable_models") or ())
+                     and row.get("models_source") != "unresolved" and (key := _comparison_row_key(row))}
+        if (section, labels) not in supported or len(supported) < 2:
+            continue
+        for other, (other_section, other_labels) in keyed:
+            other_scope = other_section.removesuffix("사양").strip()
+            if (section == other_section or len(other_labels) != 1 or other_labels == labels
+                    or not other_scope or other_scope.casefold() in question
+                    or (section, other_labels) not in supported):
+                continue
+            scope_text, left, right = map(re.escape, (scope.casefold(), labels[0].casefold(), other_labels[0].casefold()))
+            connector = r"\s*(?:와|과|및|·|,|랑)\s*"
+            pair = rf"\b{scope_text}\s+(?:{left}{connector}{right}|{right}{connector}{left})(?:은|는|을|를|이|가)?(?=\W|$)"
+            if not re.search(pair, question):
+                continue
+            other_rows = [by_id[cid] for cid in other.get("context_chunk_ids", ()) if cid in by_id]
+            if any(other_key != (other_section, other_labels) and " ".join(other_key[1]).casefold() in question
+                   for row in other_rows if (other_key := _comparison_row_key(row))):
+                continue
+            limited = _family_limited_subtables() if limited is None else limited
+            if not _outside_limited_subtable(source, model, limited):
+                omitted.add(other["chunk_id"])
+    return [context for context in contexts if context["chunk_id"] not in omitted]
+
+
 def _budget_context_indices(question: str, contexts: list[dict], models: list[str]) -> list[int]:
     """Keep the strongest retrieval results and fill remaining slots with question-matched pages."""
     if len(models) != 1 or _compound_parts(question) or COMPOUND_CONTEXT_HINT.search(question):
@@ -1264,6 +1300,8 @@ def answer(question: dict, trace: Trace) -> dict:
 
     _, by_id = _chunks()
     contexts = [{**fact.chunk, "prepared_answer": fact.answer}] if fact else _contexts(final, by_id)
+    if not lookup and len(found["targets"]) == 1 and CONFIG["generation"].get("context_profile") == "budget":
+        contexts = _exclude_competing_spec_rows(text, found["targets"][0], contexts, by_id)
     partial_index = None
     if partial_fact:
         source_id = partial_fact.chunk["chunk_id"]

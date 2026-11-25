@@ -57,6 +57,29 @@ class AdaptiveGeneration(unittest.TestCase):
 
 
 class BudgetGeneration(unittest.TestCase):
+    def test_shared_feature_keeps_the_matching_pair_of_rows(self):
+        from brag import official_pipeline as op
+
+        model = "MFC-L2805DW"
+        def row(cid, subsection, label, value):
+            return {"chunk_id": cid, "document_id": "laser_ko", "chunk_type": "table_row",
+                    "section_path": ["부록", "사양"], "subsection": subsection, "applicable_models": [model],
+                    "cells": {"name": label, "value": value}}
+
+        first = row("feature-a", "복사 사양", "인쇄 너비", "150 mm")
+        sibling = row("feature-b", "복사 사양", "스캔 너비", "160 mm")
+        competing = row("scanner", "스캐너 사양", "스캔 너비", "180 mm")
+        sources = {row["chunk_id"]: row for row in (first, sibling, competing)}
+        bundle = {**first, "context_chunk_ids": ["feature-a", "feature-b"]}
+        with patch.object(op, "_family_limited_subtables", return_value={}):
+            shared = "MFC-L2805DW에서 복사 인쇄 너비와 스캔 너비는 얼마인가요?"
+            mixed = "MFC-L2805DW에서 복사 인쇄 너비와 일반 스캐너의 스캔 너비는 얼마인가요?"
+            self.assertEqual(op._exclude_competing_spec_rows(shared, model, [bundle, competing], sources), [bundle])
+            self.assertEqual(op._exclude_competing_spec_rows(mixed, model, [bundle, competing], sources),
+                             [bundle, competing])
+            self.assertEqual(op._exclude_competing_spec_rows(shared, model, [first, competing], sources),
+                             [first, competing])
+
     def test_keeps_the_same_specification_from_the_other_manual(self):
         from brag import official_pipeline as op
 
