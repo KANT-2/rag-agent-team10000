@@ -1718,3 +1718,25 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
 **다음 할 일 (제안)**
 - 팀이 제출 설정을 정한다: `standard`(정확도 우선) 또는 budget 수정 후 재검증.
 - 정한 커밋과 운영 서버 SHA를 맞춘 뒤 Portal 사전 테스트.
+
+### 2026-11-25 — Claude (조영우 요청) · 표현 바꾼 질문 118개로 budget·standard·adaptive 비교
+
+**작업 내용과 변경 파일**
+- `scripts/make_variations_1125.py`, `eval/variation_questions_1125.jsonl`(118문항, `origin: variation`), `eval/README.md` 등록
+- `reports/1125_submission_candidate_compare.md`에 "추가 실험" 절 추가
+- 방법 근거: Penha et al. 2022(ECIR, doi:10.1007/978-3-030-99736-6_27). 조영우가 논문 PDF(arXiv 2111.13057v3)를 제공했다.
+
+**검증 (실측)**
+- 변형 자동 검사: 모델 인식이 원본과 모두 같음. 별도 에이전트의 뜻 보존 검사에서 116 통과, 애매 2개 수정, 원본 정답 오류 1문항(`ho-no_evidence-004`)의 변형 2개 제외
+- 블라인드 AI 채점 Answer: standard 94.1%, adaptive 91.5%, budget 88.6%. 정답형 거부 2 / 2 / 6
+- 토큰: budget 35.1만, adaptive 73.6만, standard 97.7만. P95: 3.43 / 4.91 / 3.53초. 오류·시간 초과·재시도 0
+- 원본 → 변형 점수 하락 없음(standard 93.2% → 94.1%, budget 87.3% → 88.6%)
+- 전체 테스트 266개 중 264개 통과(PyMuPDF 2.1의 알려진 2건)
+- 비용: 3회 실행 약 0.2~0.4달러(추정, 단가표 기준)
+
+**미해결 문제**
+- 채점은 AI 초안이라 사람 확인이 필요하다. 문항마다 실행 편차가 있어 2~3점 차이는 우연일 수 있다.
+- `ho-spec-009`, `ho-no_evidence-004`의 원본 정답 재확인이 필요하다.
+
+**다음 할 일 (제안)**
+- 팀이 제출 설정을 standard로 정하면 `configs/official.yaml` 한 줄 변경 PR → 리뷰 → 운영 서버 SHA 확인 → Portal 사전 테스트
