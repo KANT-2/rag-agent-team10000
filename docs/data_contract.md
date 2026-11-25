@@ -200,3 +200,29 @@ PDF 101쪽의 표를 설명하기 위해 PDF 100쪽의 모델 적용 범위 안�
 
 - 공개 개발 질문: `origin: public_dev`. 직접 만든 질문: `origin: extended` + `derived_from`.
 - 확장 유형: 모델명만 바꾼 질문, 표+각주를 함께 봐야 하는 질문, 근거 없는 질문.
+
+## 6. 호출 사용량 로그 (`logs/usage_calls.jsonl`, 커밋 안 함)
+
+RAG League 공지 #725·#727(2026-11-25)의 "호출별 공급자 요청 ID·호출 시각 보관"을 위한 Team Agent API(`app/team_agent_api.py`) 기록이다. 질문·답변·근거 원문, API 키는 남기지 않는다.
+
+- **기록 시점:** 요청 하나를 처리한 작업 스레드가 끝날 때 한 번에 쓴다. 요청이 시간 초과(HTTP 504)로 먼저 끝나도 스레드가 그 뒤에 한 호출까지 기록한다. 한 프로세스 안에서는 잠금으로 직렬화한다.
+- **범위:**
+  - `kind: "generation"`, `usage_received: true` — 생성 모델(gpt-6-luna) 호출. Agent API `usage` 합계에 들어가는 호출이다.
+  - `kind: "generation"`, `usage_received: false` — usage 를 받지 못한 생성 호출(연결 오류·시간 초과·HTTP 오류·usage 누락). `reason`에 사유. 합계에 넣지 않는다.
+  - `kind: "embedding"` — 질의 임베딩 호출(text-embedding-3-small, 과금). Agent API `usage`는 생성 모델만 받으므로 합계에 넣지 않고 로그에만 남긴다. 실패하면 `usage_received: false`와 `reason`.
+  - 서버 시작 때 청크 색인을 만드는 임베딩(`build_official_index.py`, `warmup`)은 평가 요청이 아니라서 범위 밖이다.
+- **필드**
+
+| 필드 | 뜻 |
+| --- | --- |
+| `request_id` | 평가 요청 ID(Agent API 입력의 `request_id`) |
+| `kind` | `generation` 또는 `embedding` |
+| `call_index` / `failed_index` / `embedding_index` | 요청 안에서의 순번 |
+| `usage_received` | 공급자 usage 를 받았는지 |
+| `provider_request_id` | 공급자 HTTP 요청 ID(OpenAI `x-request-id`, SDK `_request_id` / 오류의 `request_id`). 없으면 null |
+| `provider_response_id` | 생성 응답 객체 ID(`resp_…`). 생성 성공 호출만 |
+| `internal_call_id` | 공급자 요청 ID가 없을 때 쓰는 내부 ID(`<request_id>#<순번>`) |
+| `called_at` | 기록 시각(KST, ISO 8601) |
+| `model`, `purpose` | 모델 ID, 호출 목적 |
+| `input_tokens`, `output_tokens`, `total_tokens` | 공급자 usage 그대로(임베딩은 `prompt_tokens`를 `input_tokens`로) |
+| `reason` | usage 를 받지 못한 이유 |

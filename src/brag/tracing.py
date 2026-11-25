@@ -59,6 +59,7 @@ class Trace:
 
     calls: list[dict] = field(default_factory=list)
     failed_calls: list[dict] = field(default_factory=list)   # usage 를 받지 못한 호출(사유 기록용)
+    embedding_calls: list[dict] = field(default_factory=list)  # 질의 임베딩 호출(과금). 공식 usage 합계에는 넣지 않고 로그에만 남김
     retrieval: dict | None = None
     query_used: str | None = None
     cache_hit: bool = False
@@ -93,6 +94,17 @@ class Trace:
                 "called_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
             })
 
+    def add_embedding_call(self, model: str, input_tokens: int | None, total_tokens: int | None,
+                           request_id: str | None = None, reason: str | None = None) -> None:
+        """질의 임베딩 호출 1회. 공식 Agent API usage 는 생성 모델(gpt-6-luna) 호출만 합산하므로 여기 따로 둔다.
+        reason 이 있으면 usage 를 받지 못한 실패 호출이다(토큰 None)."""
+        with self._lock:
+            self.embedding_calls.append({
+                "model": model, "input_tokens": input_tokens, "total_tokens": total_tokens,
+                "request_id": request_id, "reason": reason,
+                "called_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+            })
+
     def add_failed_call(self, model: str, reason: str, request_id: str | None = None) -> None:
         """usage 를 받지 못한 호출(오류·시간 초과 등)을 사유와 함께 남긴다. 토큰 합계에는 넣지 않는다.
         RAG League 공지(11/25): usage 를 받지 못한 호출은 0으로 보지 말고 누락 사유를 기록한다."""
@@ -107,6 +119,7 @@ class Trace:
             return {
                 "calls": [dict(c) for c in self.calls],
                 "failed_calls": [dict(c) for c in self.failed_calls],
+                "embedding_calls": [dict(c) for c in self.embedding_calls],
                 "retrieval": self.retrieval,
                 "query_used": self.query_used,
                 "cache_hit": self.cache_hit,

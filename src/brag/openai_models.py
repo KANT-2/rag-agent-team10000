@@ -220,7 +220,7 @@ class OpenAIEmbedder:
         for start in range(0, len(texts), self.batch_size):
             yield texts[start:start + self.batch_size]
 
-    def __call__(self, texts: list[str], *, timeout: float | None = None):
+    def __call__(self, texts: list[str], *, timeout: float | None = None, trace: Trace | None = None):
         import numpy as np
 
         if not texts:
@@ -239,11 +239,28 @@ class OpenAIEmbedder:
                     **options,
                 )
             except (self.sdk.APITimeoutError, self.sdk.APIConnectionError) as exc:
+                if trace is not None:
+                    trace.add_embedding_call(self.model, None, None, reason=f"연결·시간 초과: {type(exc).__name__}")
                 raise RetryableError(f"OpenAI 임베딩 연결 오류: {exc}", stage="retrieval") from exc
             except self.sdk.APIStatusError as exc:
+                if trace is not None:
+                    trace.add_embedding_call(self.model, None, None, getattr(exc, "request_id", None),
+                                             reason=f"HTTP {exc.status_code}")
                 if exc.status_code in RETRYABLE_HTTP_STATUS:
                     raise RetryableError(f"OpenAI 임베딩 서버 오류 {exc.status_code}", stage="retrieval") from exc
                 raise RetrievalError(f"OpenAI 임베딩 API 오류 {exc.status_code}") from exc
+            if trace is not None:
+                usage = getattr(response, "usage", None)
+                prompt_tokens = getattr(usage, "prompt_tokens", None)
+                total_tokens = getattr(usage, "total_tokens", None)
+                request_id = getattr(response, "_request_id", None)
+                trace.add_embedding_call(
+                    self.model,
+                    prompt_tokens if type(prompt_tokens) is int else None,
+                    total_tokens if type(total_tokens) is int else None,
+                    request_id if isinstance(request_id, str) else None,
+                    reason=None if type(total_tokens) is int else "응답에 usage 없음",
+                )
             ordered = sorted(response.data, key=lambda item: item.index)
             rows.extend(item.embedding for item in ordered)
         matrix = np.asarray(rows, dtype="float32")

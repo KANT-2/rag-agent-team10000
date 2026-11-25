@@ -1738,3 +1738,19 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
 **미해결 문제**
 - PR #28의 `grounded` 프로필은 토큰이 약 2배라 토큰 조정점수에서 손해일 수 있다. 팀 결정이 필요하다.
 - 238문항 수치는 시험용 오염으로 탐색용이다(양성용 리뷰).
+
+### 2026-11-25 — Claude (조영우 요청) · PR #30 양성용 재리뷰 반영 (호출 로그 누락 2건)
+
+**작업 내용과 변경 파일**
+- `app/team_agent_api.py`: 사용량 로그를 작업 스레드가 끝날 때 기록 → 504 뒤에 스레드가 한 호출도 남김. 임베딩 호출 행(`kind: embedding`) 추가
+- `src/brag/tracing.py`, `src/brag/openai_models.py`, `src/brag/official_pipeline.py`: 질의 임베딩 호출의 요청 ID·usage·실패 사유를 Trace 에 기록(공식 usage 합계에는 넣지 않음)
+- `docs/data_contract.md` 6절: 로그 범위·필드
+- 테스트: `UsageLogAfterTimeout`(50ms 제한·200ms 작업에서 504 뒤 기록 확인), `EmbeddingUsageRecord`
+- PR #29 보고서: 하단 standard 권장 문장을 "당시 판단, 철회"로 표시(양성용 재검토)
+
+**검증 (실측)**
+- 전체 테스트 273개 통과(2회)
+- 참고: `tests/test_lexical_bm25.py`의 `test_weight_from_config`는 청크 데이터가 있을 때 단독 실행하면 실패한다. 원래 main `d7d794c`에서도 같아 이번 변경과 무관하다(전체 실행에서는 통과).
+
+**미해결 문제**
+- PR #28 포함 여부는 팀 결정. 장충만 의견: 오늘 제출에는 넣지 않음(토큰 약 1.9배).

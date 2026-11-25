@@ -432,5 +432,34 @@ class UsageLogConcurrency(unittest.TestCase):
         self.assertEqual({r["provider_request_id"] for r in rows}, {f"req_{i}_{s}" for i in range(200) for s in "ab"})
 
 
+class UsageLogAfterTimeout(unittest.TestCase):
+    """요청이 시간 초과(504)로 먼저 끝나도, 작업 스레드가 그 뒤에 한 과금 호출까지 기록한다 (2026-11-25 양성용 재리뷰)."""
+
+    def test_calls_after_504_are_logged_when_worker_finishes(self):
+        import json
+        import tempfile
+        import time as _time
+
+        def slow_answer(question, trace):
+            _time.sleep(0.2)
+            trace.add_call("gpt-6-luna", 300, 20, request_id="req_late")
+            trace.add_embedding_call("text-embedding-3-small", 9, 9, request_id="req_emb")
+            return {"status": "answered", "answer": "늦은 답", "citations": []}
+
+        with tempfile.TemporaryDirectory() as d:
+            log = Path(d) / "usage_calls.jsonl"
+            with patch.object(_api, "USAGE_LOG", log), patch.object(_api, "REQUEST_TIMEOUT_S", 0.05),                     patch("app.team_agent_api.answer", side_effect=slow_answer):
+                with TestClient(app) as client:
+                    response = client.post("/agent/invoke", json={"question": "질문", "request_id": "late-1"})
+                self.assertEqual(response.status_code, 504)
+                deadline = _time.monotonic() + 3
+                while not log.exists() and _time.monotonic() < deadline:
+                    _time.sleep(0.05)
+                rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual({(r["kind"], r["provider_request_id"]) for r in rows},
+                         {("generation", "req_late"), ("embedding", "req_emb")})
+        self.assertTrue(all(r["request_id"] == "late-1" for r in rows))
+
+
 if __name__ == "__main__":
     unittest.main()

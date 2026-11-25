@@ -193,12 +193,13 @@ _USAGE_LOG_LOCK = threading.Lock()
 
 def _log_usage(request_id: str, trace: Trace) -> None:
     """RAG League 공지(11/25): 호출별 공급자 요청 ID·호출 시각·사용량을 팀이 보관한다.
-    질문·답변·근거 원문과 키는 남기지 않는다. 기록 실패가 응답을 막지는 않는다."""
+    범위: 생성 호출(공식 usage 합계 대상), usage 를 받지 못한 생성 호출, 질의 임베딩 호출(합계 대상 아님).
+    형식은 docs/data_contract.md 6절. 질문·답변·근거 원문과 키는 남기지 않는다. 기록 실패가 응답을 막지는 않는다."""
     snapshot = trace.snapshot()
     lines = []
     for index, call in enumerate(snapshot["calls"], 1):
         lines.append(json.dumps({
-            "request_id": request_id, "call_index": index, "usage_received": True,
+            "request_id": request_id, "call_index": index, "kind": "generation", "usage_received": True,
             "provider_request_id": call.get("request_id"), "provider_response_id": call.get("response_id"),
             "internal_call_id": f"{request_id}#{index}" if not call.get("request_id") else None,
             "called_at": call.get("called_at"), "model": call["model"], "purpose": call.get("purpose"),
@@ -207,10 +208,20 @@ def _log_usage(request_id: str, trace: Trace) -> None:
         }, ensure_ascii=False))
     for index, call in enumerate(snapshot.get("failed_calls", []), 1):
         lines.append(json.dumps({
-            "request_id": request_id, "failed_index": index, "usage_received": False,
+            "request_id": request_id, "failed_index": index, "kind": "generation", "usage_received": False,
             "provider_request_id": call.get("request_id"),
             "internal_call_id": f"{request_id}#failed{index}",
             "called_at": call.get("called_at"), "model": call["model"], "reason": call.get("reason"),
+        }, ensure_ascii=False))
+    for index, call in enumerate(snapshot.get("embedding_calls", []), 1):
+        lines.append(json.dumps({
+            "request_id": request_id, "embedding_index": index, "kind": "embedding",
+            "usage_received": call.get("reason") is None,
+            "provider_request_id": call.get("request_id"),
+            "internal_call_id": f"{request_id}#emb{index}" if not call.get("request_id") else None,
+            "called_at": call.get("called_at"), "model": call["model"],
+            "input_tokens": call.get("input_tokens"), "total_tokens": call.get("total_tokens"),
+            "reason": call.get("reason"),
         }, ensure_ascii=False))
     if not lines:
         return
@@ -228,17 +239,24 @@ def _log_usage(request_id: str, trace: Trace) -> None:
 async def invoke(request: InvokeRequest) -> InvokeResponse:
     trace = Trace(deadline=time.monotonic() + REQUEST_TIMEOUT_S)
 
+    def run_and_log():
+        # 사용량 로그는 작업 스레드가 실제로 끝날 때 쓴다. 요청이 시간 초과(504)로 먼저 끝나도
+        # 스레드가 그 뒤에 한 과금 호출까지 남기기 위해서다(2026-11-25 양성용 리뷰).
+        try:
+            return answer(
+                {
+                    "question": request.question,
+                    "question_id": request.request_id,
+                },
+                trace,
+            )
+        finally:
+            _log_usage(request.request_id, trace)
+
     try:
         with request_budget(REQUEST_TIMEOUT_S):
             result = await asyncio.wait_for(
-                asyncio.to_thread(
-                    answer,
-                    {
-                        "question": request.question,
-                        "question_id": request.request_id,
-                    },
-                    trace,
-                ),
+                asyncio.to_thread(run_and_log),
                 timeout=REQUEST_TIMEOUT_S,
             )
 
@@ -260,6 +278,3 @@ async def invoke(request: InvokeRequest) -> InvokeResponse:
             detail="agent request failed",
         ) from exc
 
-    finally:
-        # 실패·시간 초과 요청도 이미 쓴 호출은 기록한다.
-        _log_usage(request.request_id, trace)

@@ -231,5 +231,37 @@ class CrossManualScopeSummary(unittest.TestCase):
         self.assertNotIn("MFC-T930DW", summary)                                                  # 잉크젯 모델은 레이저 절로 판단 안 함
 
 
+class EmbeddingUsageRecord(unittest.TestCase):
+    """질의 임베딩 호출도 요청 ID·사용량을 Trace 에 남긴다(공식 usage 합계와는 별도). 2026-11-25 양성용 리뷰."""
+
+    def test_success_and_failure_are_recorded_separately_from_generation(self):
+        def create(**kwargs):
+            data = [SimpleNamespace(index=i, embedding=[1.0, 0.0]) for i, _ in enumerate(kwargs["input"])]
+            response = SimpleNamespace(data=data, usage=SimpleNamespace(prompt_tokens=7, total_tokens=7))
+            response._request_id = "req_emb_1"
+            return response
+
+        trace = Trace()
+        ok = OpenAIEmbedder("text-embedding-3-small", client=SimpleNamespace(embeddings=SimpleNamespace(create=create)), sdk=SDK)
+        ok(["질문"], trace=trace)
+        self.assertEqual(trace.embedding_calls[0]["request_id"], "req_emb_1")
+        self.assertEqual((trace.embedding_calls[0]["input_tokens"], trace.embedding_calls[0]["total_tokens"]), (7, 7))
+        self.assertEqual(trace.calls, [])                                    # 생성 usage 합계에는 넣지 않는다
+
+        def fail(**kwargs):
+            raise FakeTimeout("slow")
+
+        bad = OpenAIEmbedder("text-embedding-3-small", client=SimpleNamespace(embeddings=SimpleNamespace(create=fail)), sdk=SDK)
+        with self.assertRaises(Exception):
+            bad(["질문"], trace=trace)
+        self.assertIsNone(trace.embedding_calls[1]["total_tokens"])
+        self.assertIn("FakeTimeout", trace.embedding_calls[1]["reason"])
+
+    def test_without_trace_nothing_is_recorded(self):
+        def create(**kwargs):
+            return SimpleNamespace(data=[SimpleNamespace(index=0, embedding=[1.0])], usage=None)
+        OpenAIEmbedder("m", client=SimpleNamespace(embeddings=SimpleNamespace(create=create)), sdk=SDK)(["a"])
+
+
 if __name__ == "__main__":
     unittest.main()
