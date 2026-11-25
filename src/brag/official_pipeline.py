@@ -21,10 +21,10 @@ from .context_builder import (PageIndex, alternative_table_rows, build_page_cont
                               matching_page_chunks, named_table_rows, page_hits, page_of, scoped_table_rows,
                               prune_page_context)
 from .manual_facts import find_manual_comparison, find_manual_fact
-from .models import companion_documents, detect_models, documents_for, official_document_ids, strip_models
+from .models import catalog, companion_documents, detect_models, documents_for, official_document_ids, strip_models
 from .openai_models import OpenAIEmbedder, OpenAIResponseGenerator
 from .retrieval import BM25Retriever, VectorRetriever, load_chunks, rrf_fuse
-from .support_scope import supported_scope_exclusion
+from .support_scope import apply_family_scope_notes, supported_scope_exclusion
 from .textproc import hangul_words, query_tokens, query_words, tokenize
 from .tracing import RetrievalError, RetryableError, Trace
 
@@ -130,7 +130,11 @@ def _use_companions() -> bool:
 
 @lru_cache(maxsize=1)
 def _main_chunks() -> list[dict]:
-    return load_chunks(CHUNKS_PATH)
+    # 'MFC 모델에서 사용할 수 있습니다' 같은 묶음 범위 안내를 읽어 들일 때 반영한다(조각 파일·임베딩 저장본은 그대로).
+    targets: dict[str, list[str]] = {}
+    for model, document in catalog()["targets"].items():
+        targets.setdefault(document, []).append(model)
+    return apply_family_scope_notes(load_chunks(CHUNKS_PATH), targets)
 
 
 @lru_cache(maxsize=1)
