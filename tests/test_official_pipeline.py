@@ -674,6 +674,26 @@ class RefusedSpecificationRow(unittest.TestCase):
             with self.subTest(question=question):
                 self.assertIsNone(self.find(question, self.rows()))
 
+    def test_footnote_number_in_a_label_is_not_a_required_word(self):
+        # B안 병합 점검: 각주 번호(주2)가 행 이름 가운데·한글 뒤에 붙으면 필수 단어가 되어 질문한 행이 빠졌다.
+        glued = [self.row(1, ["소비 전력2", "인쇄", "약 44 W"], notes=["주2) 시험용 각주."])]
+        self.assertEqual(self.find("MFC-L2805DW의 인쇄 소비 전력은 얼마입니까?", glued),
+                         (1, "소비 전력 인쇄", "약 44 W", ["주2) 시험용 각주."], "laser_ko:p0622:001"))
+        middle = [self.row(1, ["용지함 2 (MFC-L2805DW)", "최대 용지용량", "최대 80매"], notes=["주2) 시험용 각주."])]
+        self.assertEqual(self.find("MFC-L2805DW 용지함의 최대 용지용량은 얼마입니까?", middle)[2], "최대 80매")
+        # 그 행에 같은 번호의 각주가 없으면 숫자는 행 이름(용지함 2)으로 남는다.
+        tray = [self.row(1, ["용지함 2 용량", "123매"], notes=["주1) 시험용 각주."])]
+        self.assertIsNone(self.find("MFC-L2805DW 용지함의 용량은 얼마입니까?", tray))
+        self.assertEqual(self.find("MFC-L2805DW 용지함 2의 용량은 얼마입니까?", tray)[2], "123매")
+
+    def test_footnote_row_does_not_lose_to_a_broader_row(self):
+        # 실제 행 inkjet_ko:p0459:010/013 모양: 다용도 용지함 질문에 표준 용지함 값(150매)을 답하면 안 된다.
+        rows = [self.row(1, ["용지 입력", "용지함", "최대 용지용량", "최대 150매"]),
+                self.row(2, ["용지 입력", "다용도 용지함 2 (MFC-L2805DW)", "최대 용지용량 3", "최대 80매"],
+                         notes=["주2) 시험용 각주.", "주3) 시험용 각주."])]
+        found = self.find("MFC-L2805DW의 용지 입력 다용도용지함 최대 용지용량은 얼마입니까?", rows)
+        self.assertNotEqual(found and found[2], "최대 150매")
+
     def test_does_not_use_the_capacity_of_a_different_tray(self):
         rows = [self.row(1, ["용지함 1", "용량", "250매"]), self.row(2, ["용지함 22 용량", "150매"])]
         question = "MFC-L2805DW 용지함 2의 용량은 얼마입니까?"

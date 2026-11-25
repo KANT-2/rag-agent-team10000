@@ -758,6 +758,8 @@ def _direct_specification(question: str, model: str, contexts: list[dict]) -> tu
 
 
 ROW_FOOTNOTE_MARKS = re.compile(r"(?:\s+\d)+\s*$")           # 행 제목 끝의 각주 번호: '인쇄 2', '전원 Off 2 3 4'
+ROW_NOTE_NUMBER = re.compile(r"^주\s*(\d+)", re.MULTILINE)       # 행 본문의 각주 줄 '주2) …'
+ROW_LONE_DIGIT = re.compile(r"(?:(?<=[가-힣])|(?<![\w.,\-/]))\d(?![\w.,\-/])")  # 따로 서거나 한글에 붙은 한 자리 숫자
 ROW_PARENTHESES = re.compile(r"\(([^)]*)\)")
 ROW_WORD = re.compile(r"[가-힣]+|[A-Za-z0-9][A-Za-z0-9.\-/]*[A-Za-z0-9]|[A-Za-z0-9]")
 ROW_NEGATIVE_QUESTION = re.compile(r"\b(?:없\w*|않\w*|아닌|아니면|안)\b")
@@ -862,6 +864,21 @@ def _row_covers(word: str, labels: list[str], value: str | None, modes: list[str
     return word == "모드" and any(_covered(name, labels) for name in modes)
 
 
+def _row_label_cells(chunk: dict, cells: list[str]) -> tuple[str, ...]:
+    """행 제목 칸에서 각주 번호를 뺀다. 칸 끝의 번호('인쇄 2')와, 그 행의 각주(주N)와 같은 번호가 칸 가운데
+    따로 서거나 한글에 붙은 경우('다용도 용지함 2 (DCP-…)'의 2 = 주2). 그 행에 같은 번호의 각주가 없으면
+    숫자는 행 이름의 일부('용지함 2')로 남는다. 각주 번호가 필수 단어가 되면 질문한 행이 빠지고 더 넓은 행이
+    답으로 남았다(B안 병합 점검: '다용도 용지함 최대 용지용량'에 표준 용지함의 150매)."""
+    notes = set(ROW_NOTE_NUMBER.findall(chunk.get("text") or ""))
+    labels = []
+    for cell in cells:
+        cell = ROW_FOOTNOTE_MARKS.sub("", cell)
+        if notes:
+            cell = " ".join(ROW_LONE_DIGIT.sub(lambda m: " " if m[0] in notes else m[0], cell).split())
+        labels.append(cell)
+    return tuple(labels)
+
+
 def _row_label_words(cells: tuple[str, ...]) -> tuple[list[str], list[str]]:
     """표 행 제목 칸들의 (필수 단어, 괄호 안 선택 단어)."""
     core, optional = [], []
@@ -935,7 +952,7 @@ def _spec_row_match(question: str, model: str, contexts: list[dict]) -> tuple[in
                 continue
             cells = [" ".join(cell.split()) for cell in (chunk.get("cells") or {}).values() if cell and cell.strip()]
             if len(cells) >= 2:
-                labels = tuple(ROW_FOOTNOTE_MARKS.sub("", cell) for cell in cells[:-1])
+                labels = _row_label_cells(chunk, cells[:-1])
                 rows.append((chunk, labels, cells[-1]))
                 paths[_subtable(chunk)].add(labels)
     limited = _family_limited_subtables()
