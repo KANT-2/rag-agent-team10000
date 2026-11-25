@@ -139,6 +139,20 @@ def _parse_answer_items(text: str, n_contexts: int) -> dict:
     }
 
 
+COMPACT_SCOPE_TAGS = (
+    # budget 전용 짧은 범위 표시(2026-11-25 토큰 절약). 정보는 같고 글자만 줄인다. 문서 기본값 표시는 생략한다.
+    (re.compile(r"\[범위 근거: 원문 명시 \([a-z_]+\)\]"), "[명시]"),
+    (re.compile(r"\[범위 근거: 미확인 \([a-z_]+\)\]"), "[미확인]"),
+    (re.compile(r"\[범위 근거: 문서 기본값 \(document_default\)\]\n?"), ""),
+)
+
+
+def _compact_context_text(text: str) -> str:
+    for pattern, short in COMPACT_SCOPE_TAGS:
+        text = pattern.sub(short, text)
+    return text
+
+
 def _compact_prompt(question: str, contexts: list[dict], detected_models: list[str]) -> str:
     """Keep source text and numbered references, with shared page guidance once."""
     models = ", ".join(detected_models) if detected_models else "없음"
@@ -147,7 +161,7 @@ def _compact_prompt(question: str, contexts: list[dict], detected_models: list[s
         lines.append("페이지 묶음은 개별 행·문단의 적용 모델과 범위 근거만 사용합니다.")
     document_labels = {"laser_ko": "레이저", "inkjet_ko": "잉크젯"}
     for number, context in enumerate(contexts, 1):
-        path = " > ".join(context.get("section_path") or [])
+        path = " > ".join((context.get("section_path") or [])[-2:])   # 절 경로는 마지막 두 단계만
         doc = context.get("document_id") or ""
         lines.append(f"[근거 {number}] {document_labels.get(doc, doc)} PDF {context.get('page_pdf')} {path}")
         if not context.get("context_chunk_ids"):
@@ -157,7 +171,7 @@ def _compact_prompt(question: str, contexts: list[dict], detected_models: list[s
             elif context.get("models_source") in EXPLICIT_MODEL_SOURCES:
                 scope += " (원문에 명시된 모델 목록)"
             lines.append(f"적용 모델: {scope}")
-        lines.extend([context["text"], ""])
+        lines.extend([_compact_context_text(context["text"]), ""])
     lines.append("위 근거로만 지정된 JSON 형식으로 답하세요.")
     return "\n".join(lines)
 
@@ -197,7 +211,8 @@ BUDGET_SYSTEM_PROMPT = """Brother 설명서 기술지원. 한국어로 질문에
 질문의 모델·기능·동작·조건을 원문 행·단계와 맞추세요. 적용 모델 제한은 그 행·소절에만 적용합니다. 별도 제한이 없는 문서 공통 사양은 대상 기종에도 적용됩니다. 명시적 기능 범위에서 제외된 모델은 그 근거를 써서 미지원으로 답하세요.
 절차에는 필요한 선택·확정 단계까지 포함하세요. 비교 답변의 answer에 각 모델명과 해당 값·지원 여부를 명시하세요. 여러 모델의 값이 같아도 어떤 모델들에 적용되는지 쓰세요.
 허용·권장·기본 사양과 실제 설치·사용·운송 기록을 구분하세요. 매뉴얼 수치로 실제값을 대신 추정하지 마세요.
-질문 기능을 다룬 근거가 [범위 근거: 원문 명시]이고 그 [적용 모델]에 질문 모델이 없으면, "그 모델은 해당 기능을 지원하지 않음"이 답입니다(answered, 그 근거 번호). 질문이 그 모델에 없는 기능을 전제하면 전제가 맞지 않다고 답하고 그 모델용 절차를 만들지 마세요. 적용 모델이 문서 기본값·미확인뿐이면 그것만으로 미지원을 단정하지 마세요. no_evidence는 질문 주제를 다룬 근거 자체가 없을 때만 씁니다."""
+범위 표시: [명시]는 원문에 명시된 적용 모델 목록, [미확인]은 확인 안 된 범위, 표시가 없으면 문서 기본값입니다.
+질문 기능을 다룬 근거가 [명시]이고 그 [적용 모델]에 질문 모델이 없으면, "그 모델은 해당 기능을 지원하지 않음"이 답입니다(answered, 그 근거 번호). 질문이 그 모델에 없는 기능을 전제하면 전제가 맞지 않다고 답하고 그 모델용 절차를 만들지 마세요. 적용 모델이 문서 기본값·미확인뿐이면 그것만으로 미지원을 단정하지 마세요. no_evidence는 질문 주제를 다룬 근거 자체가 없을 때만 씁니다."""
 
 BUDGET_ITEM_INSTRUCTIONS = """
 독립 요청마다 topic, status, answer, used_evidence를 반환하세요. 실제로 답하거나 미지원이 확인되면 answered와 직접 근거 번호를 쓰세요. 같은 근거로 여러 항목을 답할 수 있습니다.

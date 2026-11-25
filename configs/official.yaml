@@ -51,6 +51,8 @@ retrieval:
   structured_spec_context: true
   # 검색에 걸린 청크와 같은 절·소제목에 속하는 인접 근거만 남긴다.
   context_keep_hit_groups: true
+  # budget 근거 중 이 순위부터(0부터 셈) 질문과 겹치지 않는 같은 쪽 청크를 뺀다. 0 = 끔. (2026-11-25 실험)
+  context_prune_from_rank: 0
   route_by_document: true
   strip_models: true
   # 사양 질문에서는 긴 모델 목록보다 표의 행 제목(인쇄 방법, 소비 전력, LAN 등)을

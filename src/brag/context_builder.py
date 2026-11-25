@@ -327,3 +327,49 @@ def build_page_contexts(final: list[dict], by_id: dict, index: PageIndex, page_c
             )),
         })
     return contexts
+
+
+def prune_page_context(context: dict, by_id: dict, words: list[str]) -> dict:
+    """질문과 겹치지 않는 같은 쪽 청크를 뺀 근거 묶음(토큰 절약, 2026-11-25 실험).
+
+    RECOMP(Xu et al., 2023)·LongLLMLingua(Jiang et al., ACL 2024)의 '질문 관련 정보만 남기기'를 단순화했다.
+    청크(표 행·문단·절차) 단위로만 빼므로 한 절차나 한 행이 중간에 잘리지 않는다.
+    남기는 것: 묶음의 중심 청크, 질문 내용어가 하나라도 들어 있는 청크, 범위 안내문(SCOPE_NOTE_RE),
+    앞쪽에서 이어지는 표의 범위 안내. 다음 쪽 이어짐은 질문과 겹칠 때만 남긴다.
+    """
+    words = [w.casefold() for w in words if len(w) >= 2]
+    ids = context.get("context_chunk_ids") or []
+    if not words or not ids:
+        return context
+    key = page_of(context)
+    members = [by_id[i] for i in ids if i in by_id and page_of(by_id[i]) == key]
+    others = [by_id[i] for i in ids if i in by_id and page_of(by_id[i]) != key]
+
+    def hits(c: dict) -> bool:
+        text = (c.get("text") or "").casefold()
+        return any(w in text for w in words)
+
+    anchor = context.get("chunk_id")
+    kept = [c for c in members
+            if c["chunk_id"] == anchor or hits(c) or (c.get("chunk_type") == "text" and SCOPE_NOTE_RE.search(_body(c)))]
+    carried = [c for c in others if c["page_pdf"] < key[1]]
+    following = [c for c in others if c["page_pdf"] > key[1] and hits(c)]
+    if len(kept) == len(members) and len(following) == len(others) - len(carried):
+        return context
+    text, header, source = render_members(kept)
+    if carried:
+        lead = [f"(PDF {c['page_pdf']}쪽에서 이어지는 표의 안내) {_body(c)}" for c in carried]
+        text = "\n".join(dict.fromkeys(lead)) + "\n" + text
+    if following:
+        text += f"\n(같은 절이 PDF {key[1] + 1}쪽으로 이어짐) " + " ".join(_body(c) for c in following)
+    kept_ids = [c["chunk_id"] for c in kept] + [c["chunk_id"] for c in carried + following]
+    return {
+        **context,
+        "text": text,
+        "applicable_models": list(header) if kept else context.get("applicable_models", []),
+        "models_source": source if kept else context.get("models_source"),
+        "context_chunk_ids": kept_ids,
+        "citation_chunk_ids": [cid for cid in context.get("citation_chunk_ids", kept_ids) if cid in set(kept_ids)]
+                              or kept_ids,
+        "pruned_from": len(ids),
+    }

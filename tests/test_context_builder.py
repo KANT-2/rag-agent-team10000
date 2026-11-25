@@ -237,3 +237,30 @@ class ScopedTableRows(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PrunePageContext(unittest.TestCase):
+    """질문과 겹치지 않는 같은 쪽 청크를 빼되, 중심 청크·범위 안내는 남긴다 (2026-11-25 토큰 절약 실험)."""
+
+    def test_keeps_anchor_matches_and_scope_note(self):
+        from brag.context_builder import prune_page_context
+        def row(i, text, kind="table_row"):
+            return {"chunk_id": f"laser_ko:p0622:{i:03d}", "document_id": "laser_ko", "page_pdf": 622,
+                    "chunk_type": kind, "text": f"사양 > 일반 사양\n{text}", "section_path": ["부록", "사양"],
+                    "subsection": "일반 사양", "applicable_models": ["MFC-L2805DW"], "models_source": "document_default"}
+        chunks = [row(1, "무게 | 11.6 kg"), row(2, "소비 전력 (평균) | 피크 | 약 920 W"),
+                  row(3, "메모리 용량 | 표준 | 256 MB"), row(4, "이 기능은 MFC 모델에서 사용할 수 있습니다.", "text")]
+        by_id = {c["chunk_id"]: c for c in chunks}
+        ctx = {**chunks[0], "text": "전체", "context_chunk_ids": [c["chunk_id"] for c in chunks],
+               "citation_chunk_ids": [c["chunk_id"] for c in chunks]}
+        out = prune_page_context(ctx, by_id, ["피크", "소비", "전력"])
+        self.assertEqual(out["context_chunk_ids"], ["laser_ko:p0622:001", "laser_ko:p0622:002", "laser_ko:p0622:004"])
+        self.assertIn("920 W", out["text"])
+        self.assertNotIn("256 MB", out["text"])
+        self.assertEqual(out["pruned_from"], 4)
+
+    def test_no_words_or_nothing_to_drop_returns_same(self):
+        from brag.context_builder import prune_page_context
+        ctx = {"chunk_id": "a:p0001:001", "document_id": "a", "page_pdf": 1, "context_chunk_ids": []}
+        self.assertIs(prune_page_context(ctx, {}, ["전력"]), ctx)
+        self.assertIs(prune_page_context(ctx, {}, []), ctx)

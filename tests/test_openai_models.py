@@ -208,7 +208,7 @@ class BudgetPromptScopeRule(unittest.TestCase):
 
     def test_rule_present(self):
         from brag.openai_models import BUDGET_SYSTEM_PROMPT
-        self.assertIn("[범위 근거: 원문 명시]", BUDGET_SYSTEM_PROMPT)
+        self.assertIn("[명시]", BUDGET_SYSTEM_PROMPT)                       # budget 프롬프트의 짧은 범위 표시(11/25)
         self.assertIn("지원하지 않음", BUDGET_SYSTEM_PROMPT)
         self.assertIn("전제가 맞지 않다", BUDGET_SYSTEM_PROMPT)
         self.assertIn("no_evidence는 질문 주제를 다룬 근거 자체가 없을 때만", BUDGET_SYSTEM_PROMPT)
@@ -261,6 +261,26 @@ class EmbeddingUsageRecord(unittest.TestCase):
         def create(**kwargs):
             return SimpleNamespace(data=[SimpleNamespace(index=0, embedding=[1.0])], usage=None)
         OpenAIEmbedder("m", client=SimpleNamespace(embeddings=SimpleNamespace(create=create)), sdk=SDK)(["a"])
+
+
+class CompactScopeTags(unittest.TestCase):
+    """budget 압축 프롬프트는 범위 표시를 짧게 쓰고 문서 기본값 표시는 생략한다 (2026-11-25 토큰 절약)."""
+
+    def test_short_tags_and_two_level_path(self):
+        ctx = {"chunk_id": "laser_ko:p0622:002", "document_id": "laser_ko", "page_pdf": 622,
+               "section_path": ["부록", "사양", "일반 사양"], "context_chunk_ids": ["laser_ko:p0622:002"],
+               "text": "\n".join([
+                   "[범위 근거: 원문 명시 (section_related_models)]", "[적용 모델: MFC-L2805DW] 행",
+                   "[범위 근거: 문서 기본값 (document_default)]", "다른 행",
+                   "[범위 근거: 미확인 (unresolved)]", "셋째 행",
+               ])}
+        prompt = build_official_prompt("전력?", [ctx], ["MFC-L2805DW"], compact=True)
+        self.assertIn("[명시]\n[적용 모델: MFC-L2805DW] 행", prompt)
+        self.assertIn("[미확인]", prompt)
+        self.assertNotIn("문서 기본값 (document_default)", prompt)
+        self.assertIn("[근거 1] 레이저 PDF 622 사양 > 일반 사양", prompt)
+        full = build_official_prompt("전력?", [ctx], ["MFC-L2805DW"], compact=False)
+        self.assertIn("[범위 근거: 원문 명시 (section_related_models)]", full)   # standard 프롬프트는 그대로
 
 
 if __name__ == "__main__":

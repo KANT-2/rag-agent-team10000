@@ -18,7 +18,7 @@ from pathlib import Path
 import yaml
 
 from .context_builder import (PageIndex, alternative_table_rows, build_page_contexts, diversify_pages,
-                              named_table_rows, page_hits, page_of, scoped_table_rows)
+                              named_table_rows, page_hits, page_of, scoped_table_rows, prune_page_context)
 from .manual_facts import find_manual_comparison, find_manual_fact
 from .models import detect_models, documents_for, strip_models
 from .openai_models import OpenAIEmbedder, OpenAIResponseGenerator
@@ -1099,7 +1099,14 @@ def _generate_grounded(question: str, contexts: list[dict], models: list[str], t
     profile = CONFIG["generation"].get("context_profile")
     if profile == "budget":
         indices = _budget_context_indices(question, contexts, models)
-        result = generator.generate(question, [contexts[i] for i in indices], models, trace)
+        selected = [contexts[i] for i in indices]
+        keep_full = int(CONFIG["retrieval"].get("context_prune_from_rank", 0) or 0)
+        if keep_full > 0:
+            # 상위 keep_full 개 근거는 그대로, 그 아래는 질문과 겹치는 청크만 남긴다(토큰 절약 실험).
+            words = query_words(strip_models(question))
+            by_id = _chunks()[1]
+            selected = [c if n < keep_full else prune_page_context(c, by_id, words) for n, c in enumerate(selected)]
+        result = generator.generate(question, selected, models, trace)
         result["used_evidence"] = [indices[i - 1] + 1 for i in result["used_evidence"]]
         return result
     if profile != "adaptive":
