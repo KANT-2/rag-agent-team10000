@@ -208,6 +208,19 @@ class VectorRetriever:
                 Path(str(cache_path) + ".ids.json").write_text(json.dumps(ids), encoding="utf-8")
         self.doc_of = np.array([c["document_id"] for c in chunks])
 
+    @classmethod
+    def merged(cls, parts: list["VectorRetriever"]) -> "VectorRetriever":
+        """청크 파일별로 만든 색인을 하나로 잇는다(순서 = parts 순서). 벡터를 다시 계산하지 않는다."""
+        import numpy as np
+
+        out = cls.__new__(cls)
+        out.chunks = [c for part in parts for c in part.chunks]
+        out.encode = parts[0].encode
+        out.matrix = np.vstack([part.matrix for part in parts])
+        out.from_cache = all(part.from_cache for part in parts)
+        out.doc_of = np.concatenate([part.doc_of for part in parts])
+        return out
+
     def search(self, query: str, models: list[str] | None = None, k: int = 50,
                doc_ids: list[str] | None = None) -> list[dict]:
         return self.search_many([query], k=k, doc_ids=doc_ids)[0]

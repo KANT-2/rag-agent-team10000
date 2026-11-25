@@ -513,3 +513,100 @@ class ControlPanelProcedureRetrieval(unittest.TestCase):
             question = "MFC-L2805DW는 [자동 절전 설정]을 지원합니까?"
             ranking = op.retrieve(question, detect_models(question), Trace())
             self.assertEqual([r["chunk_id"] for r in ranking], ["table", "other-model", "steps"])
+
+
+class CompanionDocumentSearch(unittest.TestCase):
+    """빠른 설정 가이드(공지 #714)를 검색 대상에 넣는 스위치: retrieval.include_companion_documents."""
+
+    def chunk(self, chunk_id, document):
+        return {"chunk_id": chunk_id, "document_id": document, "text": chunk_id}
+
+    def test_filter_is_unchanged_when_companions_are_off(self):
+        from brag import official_pipeline as op
+
+        self.assertEqual(op.search_document_filter(["inkjet_ko"], False), ["inkjet_ko"])
+        self.assertEqual(op.search_document_filter([], False), [])  # 모델 없는 질문: 기존처럼 전체
+
+    def test_filter_adds_the_guide_of_the_same_family(self):
+        from brag import official_pipeline as op
+
+        self.assertEqual(op.search_document_filter(["inkjet_ko"], True), ["inkjet_ko", "inkjet_qsg_ko"])
+        self.assertEqual(op.search_document_filter(["laser_ko", "inkjet_ko"], True),
+                         ["laser_ko", "laser_qsg_ko", "inkjet_ko", "inkjet_qsg_ko"])
+        self.assertEqual(op.search_document_filter([], True), [])  # 모델 없는 질문: 설명서 + 가이드 전체
+
+    def test_companion_file_is_not_read_when_off(self):
+        from brag import official_pipeline as op
+
+        op._companion_chunks.cache_clear()
+        try:
+            with patch.dict(op.CONFIG["retrieval"], include_companion_documents=False), \
+                    patch.object(op, "load_chunks", side_effect=AssertionError("가이드 파일을 읽으면 안 된다")):
+                self.assertEqual(op._companion_chunks(), [])
+        finally:
+            op._companion_chunks.cache_clear()
+
+    def test_companion_chunks_are_appended_after_manual_chunks(self):
+        from brag import official_pipeline as op
+
+        manual = [self.chunk("inkjet_ko:p0001:001", "inkjet_ko")]
+        guide = [self.chunk("inkjet_qsg_ko:p0001:001", "inkjet_qsg_ko")]
+        files = {op.CHUNKS_PATH: manual, op.COMPANION_CHUNKS_PATH: guide}
+        for cached in (op._main_chunks, op._companion_chunks, op._chunks):
+            cached.cache_clear()
+        try:
+            with patch.dict(op.CONFIG["retrieval"], include_companion_documents=True), \
+                    patch.object(op, "load_chunks", side_effect=lambda path: files[path]):
+                chunks, by_id = op._chunks()
+            self.assertEqual([c["chunk_id"] for c in chunks], ["inkjet_ko:p0001:001", "inkjet_qsg_ko:p0001:001"])
+            self.assertEqual(set(by_id), {"inkjet_ko:p0001:001", "inkjet_qsg_ko:p0001:001"})
+        finally:
+            for cached in (op._main_chunks, op._companion_chunks, op._chunks):
+                cached.cache_clear()
+
+    def test_companion_file_must_contain_only_guide_documents(self):
+        from brag import official_pipeline as op
+
+        files = {op.CHUNKS_PATH: [], op.COMPANION_CHUNKS_PATH: [self.chunk("laser_ko:p0001:001", "laser_ko")]}
+        for cached in (op._main_chunks, op._companion_chunks):
+            cached.cache_clear()
+        try:
+            with patch.dict(op.CONFIG["retrieval"], include_companion_documents=True), \
+                    patch.object(op, "load_chunks", side_effect=lambda path: files[path]):
+                with self.assertRaises(ValueError):
+                    op._companion_chunks()
+        finally:
+            for cached in (op._main_chunks, op._companion_chunks):
+                cached.cache_clear()
+
+    def test_merged_vector_index_keeps_each_file_cache(self):
+        import numpy as np
+
+        from brag.retrieval import VectorRetriever
+
+        def encoder(prefix):
+            return lambda texts: np.array([[1.0, 0.0] if t.startswith(prefix) else [0.0, 1.0] for t in texts])
+
+        manual = VectorRetriever([self.chunk("inkjet_ko:p0001:001", "inkjet_ko")], encoder("inkjet_ko"))
+        guide = VectorRetriever([self.chunk("inkjet_qsg_ko:p0001:001", "inkjet_qsg_ko")], encoder("inkjet_ko"))
+        merged = VectorRetriever.merged([manual, guide])
+        merged.encode = lambda texts: np.array([[0.0, 1.0] for _ in texts])
+        self.assertEqual(merged.matrix.shape, (2, 2))
+        self.assertEqual([c["chunk_id"] for c in merged.chunks], ["inkjet_ko:p0001:001", "inkjet_qsg_ko:p0001:001"])
+        self.assertEqual(merged.search("질문", k=1)[0]["chunk_id"], "inkjet_qsg_ko:p0001:001")
+        # 설명서만 검색하도록 제한하면 가이드 청크는 나오지 않는다
+        self.assertEqual([h["chunk_id"] for h in merged.search("질문", k=5, doc_ids=["inkjet_ko"])],
+                         ["inkjet_ko:p0001:001"])
+
+    def test_balance_counts_a_guide_as_its_family(self):
+        from brag import official_pipeline as op
+
+        ids = (["inkjet_qsg_ko:p0001:001", "inkjet_ko:p0010:001", "inkjet_ko:p0011:001", "inkjet_ko:p0012:001"]
+               + ["laser_ko:p0020:001", "laser_ko:p0021:001"])
+        by_id = {i: {"document_id": i.split(":")[0]} for i in ids}
+        ranked = [{"chunk_id": i} for i in ids]
+        out = op.balance_documents(ranked, by_id, ["inkjet_ko", "laser_ko"], 4)
+        top = [item["chunk_id"].split(":")[0] for item in out[:4]]
+        self.assertEqual(top.count("laser_ko"), 2)       # 부족한 레이저 설명서 청크 2개가 올라온다
+        self.assertIn("inkjet_qsg_ko", top)               # 순위가 가장 높던 가이드 청크는 남는다
+

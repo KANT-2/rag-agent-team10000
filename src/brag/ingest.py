@@ -497,3 +497,83 @@ def extract_pages(pdf_path: Path) -> list[dict]:
     """쪽별 원문. [{"page_pdf": 1, "page_label": "C1", "text": "..."}] (원문 대조용)"""
     doc = pymupdf.open(pdf_path)
     return [{"page_pdf": i + 1, "page_label": p.get_label(), "text": p.get_text()} for i, p in enumerate(doc)]
+
+
+# ================================================================ 빠른 설정 가이드 (전단지형 PDF)
+# 사용자 설명서와 달리 `Home >` 경로가 없고, 한 쪽에 여러 단이 있으며 번호가 붙은 설정 단계가 단·쪽을 넘어 이어진다.
+# 1) 쪽의 글자 줄을 읽는 순서로 놓고(reading_order), 2) 단계 번호 제목마다 끊고, 3) 모델 목록 상자 아래는 그 모델 전용으로 둔다.
+
+@dataclass
+class Box:
+    """쪽 위의 글자 줄 하나(또는 이어 붙인 문단)."""
+    page: int
+    x0: float
+    y0: float
+    x1: float
+    y1: float
+    size: float
+    text: str
+    font: str = ""
+
+
+def _widest_gap(spans: list[tuple[float, float]], minimum: float) -> float | None:
+    """구간들 사이의 가장 넓은 빈틈의 가운데 좌표. minimum 보다 좁으면 None."""
+    best, cut, reach = minimum, None, None
+    for start, end in sorted(spans):
+        if reach is not None and start - reach >= best:
+            best, cut = start - reach, (start + reach) / 2
+        reach = end if reach is None else max(reach, end)
+    return cut
+
+
+def _first_gap(spans: list[tuple[float, float]], minimum: float) -> float | None:
+    """구간들 사이의 첫 빈틈(minimum 이상)의 가운데 좌표."""
+    reach = None
+    for start, end in sorted(spans):
+        if reach is not None and start - reach >= minimum:
+            return (start + reach) / 2
+        reach = end if reach is None else max(reach, end)
+    return None
+
+
+def reading_order(boxes: list[Box], column_gap: float = 12.0, row_gap: float = 4.0, wide: float = 0.6) -> list[Box]:
+    """여러 단으로 짠 쪽의 글자 상자를 읽는 순서로 놓는다 (재귀 XY 자르기).
+
+    1. 세로 빈틈(단 사이)이 있으면 왼쪽 단 전체 → 오른쪽 단 전체.
+    2. 없는데, 영역 폭의 wide 이상을 가로지르는 상자(제목·안내 줄)를 빼면 세로 빈틈이 생기는 경우:
+       그 가로지르는 상자를 경계로 위 / 상자 / 아래로 나눈다(제목 아래 2단, 2단 아래 맺음말).
+    3. 그래도 없으면 첫 가로 빈틈에서 위/아래로 나눈다. 빈틈이 없으면 위→아래, 왼→오른 순서.
+    """
+    if len(boxes) <= 1:
+        return list(boxes)
+    cut = _widest_gap([(b.x0, b.x1) for b in boxes], column_gap)
+    if cut is not None:
+        left = [b for b in boxes if (b.x0 + b.x1) / 2 < cut]
+        right = [b for b in boxes if (b.x0 + b.x1) / 2 >= cut]
+        return reading_order(left, column_gap, row_gap, wide) + reading_order(right, column_gap, row_gap, wide)
+    width = max(b.x1 for b in boxes) - min(b.x0 for b in boxes)
+    spanning = [b for b in boxes if b.x1 - b.x0 >= wide * width]
+    narrow = [b for b in boxes if b.x1 - b.x0 < wide * width]
+    if spanning and narrow and _widest_gap([(b.x0, b.x1) for b in narrow], column_gap) is not None:
+        bar = min(spanning, key=lambda b: (b.y0, b.x0))
+        above = [b for b in boxes if b is not bar and (b.y0 + b.y1) / 2 < bar.y0]
+        below = [b for b in boxes if b is not bar and (b.y0 + b.y1) / 2 >= bar.y0]
+        return (reading_order(above, column_gap, row_gap, wide) + [bar]
+                + reading_order(below, column_gap, row_gap, wide))
+    cut = _first_gap([(b.y0, b.y1) for b in boxes], row_gap)
+    if cut is not None:
+        top = [b for b in boxes if (b.y0 + b.y1) / 2 < cut]
+        bottom = [b for b in boxes if (b.y0 + b.y1) / 2 >= cut]
+        return reading_order(top, column_gap, row_gap, wide) + reading_order(bottom, column_gap, row_gap, wide)
+    return sorted(boxes, key=lambda b: (round(b.y0 / 3), b.x0))
+
+
+def build_guide_chunks(doc: dict, manifest_entry: dict | None = None, max_chars: int = 500,
+                       chunker_version: str = "qsg-0.1", root: Path | None = None) -> tuple[list[dict], dict]:
+    """빠른 설정 가이드 1종을 조각 목록으로 만든다 (아직 구현 전).
+
+    실제 PDF로 단·단계 번호·모델 목록 상자 표시를 확인한 뒤 구현한다. 그 전까지는 분명하게 멈춘다.
+    """
+    raise NotImplementedError(
+        f"[{doc.get('document_id')}] 빠른 설정 가이드 조각 만들기는 아직 구현 전입니다. "
+        "설명서만 만들려면: python scripts/build_chunks.py --manuals-only")

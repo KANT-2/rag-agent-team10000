@@ -145,7 +145,8 @@ def _compact_prompt(question: str, contexts: list[dict], detected_models: list[s
     lines = [f"질문: {question}", f"질문 모델: {models}"]
     if any(context.get("context_chunk_ids") for context in contexts):
         lines.append("페이지 묶음은 개별 행·문단의 적용 모델과 범위 근거만 사용합니다.")
-    document_labels = {"laser_ko": "레이저", "inkjet_ko": "잉크젯"}
+    document_labels = {"laser_ko": "레이저", "inkjet_ko": "잉크젯",
+                       "laser_qsg_ko": "레이저 빠른 설정 가이드", "inkjet_qsg_ko": "잉크젯 빠른 설정 가이드"}
     for number, context in enumerate(contexts, 1):
         path = " > ".join(context.get("section_path") or [])
         doc = context.get("document_id") or ""

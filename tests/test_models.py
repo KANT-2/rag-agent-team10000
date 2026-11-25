@@ -5,7 +5,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from brag.models import catalog, detect_models, document_for, documents_for  # noqa: E402
+from brag.models import (catalog, companion_documents, detect_models, document_for, documents_for,  # noqa: E402
+                         official_document_ids)
 
 
 class DetectModels(unittest.TestCase):
@@ -85,6 +86,29 @@ class DetectModels(unittest.TestCase):
         self.assertEqual(document_for("MFC-L2920DW"), "laser_ko")  # 범위 밖도 문서는 알려줌
         self.assertIsNone(document_for("XYZ"))
         self.assertEqual(documents_for(["MFC-L2805DW", "DCP-T530DW", "HL-L2464DW"]), ["laser_ko", "inkjet_ko"])
+
+
+class CompanionDocuments(unittest.TestCase):
+    """빠른 설정 가이드(공지 #714)는 같은 제품군 설명서의 보조 문서다."""
+
+    def test_guides_do_not_change_model_catalog(self):
+        # 가이드 표지에만 있는 형제 모델(MFC-L2886DW 등)을 범위 밖 목록에 넣지 않는다 → 모델 인식이 그대로다.
+        self.assertEqual(document_for("DCP-T830DW"), "inkjet_ko")
+        self.assertEqual(document_for("MFC-L2885DW"), "laser_ko")
+        self.assertEqual(detect_models("MFC-L2886DW 설치")["unknown"], ["MFC-L2886DW"])
+
+    def test_companions_follow_their_manual(self):
+        self.assertEqual(companion_documents(), {"inkjet_ko": ("inkjet_qsg_ko",), "laser_ko": ("laser_qsg_ko",)})
+        self.assertEqual(documents_for(["DCP-T830DW"]), ["inkjet_ko"])
+        self.assertEqual(documents_for(["DCP-T830DW"], companions=True), ["inkjet_ko", "inkjet_qsg_ko"])
+        self.assertEqual(documents_for(["HL-L2464DW", "DCP-T530DW"], companions=True),
+                         ["laser_ko", "laser_qsg_ko", "inkjet_ko", "inkjet_qsg_ko"])
+
+    def test_official_document_ids_cover_four_documents(self):
+        self.assertEqual(official_document_ids(), {
+            "inkjet_ko": "MAN-INKJET-CVT830", "laser_ko": "MAN-LASER-CVL2508",
+            "inkjet_qsg_ko": "QSG-INKJET-CVT830", "laser_qsg_ko": "QSG-LASER-CVL2480",
+        })
 
 
 if __name__ == "__main__":
