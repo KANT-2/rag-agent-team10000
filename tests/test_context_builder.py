@@ -414,6 +414,24 @@ class PrunePageContext(unittest.TestCase):
         self.assertIn("3 팩스만", out["text"])
         self.assertEqual(matching_page_chunks(ctx, index, words, 0), [])
 
+    def test_guide_page_gets_the_following_steps(self):
+        """가이드 쪽은 근거에 든 마지막 단계 다음 단계를 이어 붙인다(F25-24). 다른 모델 묶음 조각은 넣지 않는다."""
+        from brag.context_builder import PageIndex, matching_page_chunks, prune_page_context
+        guide = GuideModelVariants()
+        def step(seq, n, text, source="document_default", models=None):
+            c = guide.chunk(1, seq, text, models or guide.ALL, source, step=n, document="laser_qsg_ko")
+            return c
+        chunks = [step(1, 1, "포장재 제거"), step(2, 2, "용지 넣기"), step(3, 3, "전원 켜기"),
+                  step(4, 4, "DCP 전용 조작", "model_group", guide.DCP)]
+        by_id = {c["chunk_id"]: c for c in chunks}
+        ctx = {**chunks[0], "text": "1단계", "context_chunk_ids": [chunks[0]["chunk_id"]],
+               "citation_chunk_ids": [chunks[0]["chunk_id"]]}
+        extra = matching_page_chunks(ctx, PageIndex(chunks), ["설치", "순서"], 250)
+        self.assertEqual([c["chunk_id"] for c in extra], ["laser_qsg_ko:p0001:002", "laser_qsg_ko:p0001:003"])
+        out = prune_page_context(ctx, by_id, ["설치", "순서"], extra=extra, prune=True)
+        self.assertIn("전원 켜기", out["text"])
+        self.assertIn("포장재 제거", out["text"])   # 가이드 쪽은 prune=True 여도 빼지 않는다
+
     def test_quick_setup_guide_page_is_not_pruned(self):
         """가이드 쪽은 단계를 빼면 순서가 끊기므로 질문 낱말과 겹치지 않아도 그대로 둔다."""
         from brag.context_builder import prune_page_context

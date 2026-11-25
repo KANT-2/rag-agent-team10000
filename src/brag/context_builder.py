@@ -389,15 +389,29 @@ def matching_page_chunks(context: dict, index: "PageIndex", words: list[str], li
     근거 묶음은 쪽 안에서 위치 순서로 글자 수 한도까지 담기 때문에, 질문과 맞는 표 행이 쪽 뒤쪽에 있으면 빠진다
     (예: 원격 명령 표의 '98 | 3 팩스만' 행, F25-14). 낱말마다 그 쪽에서 몇 개 청크에 나오는지 세어
     드문 낱말일수록 높게 점수를 매긴다(1/쪽 안 등장 청크 수의 합, 쪽의 절반 넘게 나오는 낱말 제외). 서로 다른 질문 낱말 2개 이상, 점수 1 이상인
-    청크만 고른다. 빠른 설정 가이드 쪽은 고르지 않는다.
+    청크만 고른다. 빠른 설정 가이드 쪽은 근거에 든 마지막 단계 다음 단계들을 순서대로 고른다.
     """
     words = list(dict.fromkeys(w.casefold() for w in words if len(w) >= 2))
     document = context.get("document_id")
-    if not words or limit_chars <= 0 or primary_document(document) != document:
+    if not words or limit_chars <= 0:
         return []
     key = page_of(context)
     have = set(context.get("context_chunk_ids") or [])
     page = index.pages.get(key, [])
+    if primary_document(document) != document:
+        # 빠른 설정 가이드: 단계 조각이 짧고 순서가 답이다(F25-24 포장 풀기 → 용지 → 전원). 근거에 든 마지막 단계
+        # 다음 단계들을 같은 쪽에서 이어 붙인다. 다른 모델 묶음 조각(model_group)은 넣지 않는다.
+        last = max((c.get("step") or 0 for c in page if c["chunk_id"] in have), default=0)
+        out, used = [], 0
+        for c in page:
+            if (c["chunk_id"] in have or c.get("step") is None or c["step"] <= last
+                    or c.get("models_source") == "model_group"):
+                continue
+            if used + len(_body(c)) > limit_chars:
+                break
+            out.append(c)
+            used += len(_body(c))
+        return out
     texts = {c["chunk_id"]: (c.get("text") or "").casefold() for c in page}
     df = {w: sum(1 for t in texts.values() if w in t) for w in words}
     scored = []
@@ -435,12 +449,13 @@ def prune_page_context(context: dict, by_id: dict, words: list[str], extra: list
     ids = context.get("context_chunk_ids") or []
     if not words or not ids:
         return context
-    document = context.get("document_id")
-    if primary_document(document) != document:
-        # 빠른 설정 가이드 쪽은 짧은 단계 절차라 단계를 빼면 순서가 끊긴다(모델 묶음 바꾸기도 이미 끝난 상태). 그대로 둔다.
-        return context
     key = page_of(context)
     added = [c for c in extra if page_of(c) == key and c["chunk_id"] not in set(ids)]
+    document = context.get("document_id")
+    if primary_document(document) != document:
+        # 빠른 설정 가이드 쪽은 짧은 단계 절차라 단계를 빼면 순서가 끊긴다(모델 묶음 바꾸기도 이미 끝난 상태).
+        # 빼지 않고, 이어지는 단계(extra)만 더한다.
+        prune = False
     if not prune and not added:
         return context
     members = [by_id[i] for i in ids if i in by_id and page_of(by_id[i]) == key]
