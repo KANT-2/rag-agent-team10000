@@ -11,6 +11,8 @@ generation:
   reasoning_effort: none
   temperature: 0
   max_output_tokens: 1200
+  # 단일 사양 질문이 사양표 한 행과 정확히 맞으면 그 행만 짧게 확인 호출(2026-11-25 실험). false = 끔.
+  spec_row_first: true
   timeout_s: 45
 embedding:
   model: text-embedding-3-small
@@ -51,6 +53,10 @@ retrieval:
   structured_spec_context: true
   # 검색에 걸린 청크와 같은 절·소제목에 속하는 인접 근거만 남긴다.
   context_keep_hit_groups: true
+  # budget 근거 중 이 순위부터(0부터 셈) 질문과 겹치지 않는 같은 쪽 청크를 뺀다. 0 = 끔. (2026-11-25 실험)
+  context_prune_from_rank: 1
+  # budget 근거 쪽마다, 위치 순서 한도 때문에 빠진 '질문과 맞는 청크'를 이 글자 수까지 더 넣는다. 0 = 끔. (2026-11-25 실험)
+  context_match_chars: 250
   route_by_document: true
   # 빠른 설정 가이드 2종(QSG-INKJET-CVT830, QSG-LASER-CVL2480 — 공지 #714)을 같은 제품군 설명서와 함께 검색한다.
   # true = 가이드도 검색. data/processed/companion_chunks.jsonl 이 있어야 한다. 없으면 서버가 시작할 때 오류로 멈춘다

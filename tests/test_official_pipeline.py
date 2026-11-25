@@ -147,6 +147,19 @@ class OfficialSpecRetrieval(unittest.TestCase):
         self.assertIsNone(op._same_page_model_variant(anchor, [common, unrelated], model))
         self.assertIsNone(op._same_page_model_variant(requested, [anchor], model))
 
+    def test_guide_steps_are_left_to_the_guide_variant_logic(self):
+        # 가이드 13단계: MFC 조각을 같은 쪽 DCP 조각으로 바꾸면 앞쪽(6쪽)의 1단계가 빠졌다(병합 점검).
+        from brag import official_pipeline as op
+
+        model = "DCP-T835DW"
+        anchor = {"document_id": "inkjet_qsg_ko", "chunk_type": "text", "models_source": "model_group",
+                  "section_path": ["무선 설정", "13"], "subsection": "", "applicable_models": ["MFC-T930DW"]}
+        requested = {**anchor, "applicable_models": [model]}
+        self.assertIsNone(op._same_page_model_variant(anchor, [requested], model))
+        manual = {**anchor, "document_id": "inkjet_ko"}
+        self.assertIs(op._same_page_model_variant(manual, [{**manual, "applicable_models": [model]}], model)["document_id"],
+                      "inkjet_ko")
+
     def test_top_keyword_result_must_explicitly_give_the_requested_default(self):
         from brag import official_pipeline as op
 
@@ -679,10 +692,13 @@ class RefusedSpecificationRow(unittest.TestCase):
         trace = Trace(retrieval={})
         generated = dict(status="no_evidence", answer="확인할 수 없습니다.",
                          used_evidence=[], served_model="gpt-6-luna")
+        checker = Mock()   # spec_row_first 의 짧은 확인 호출도 확인하지 않은 경우(일반 경로 → 거부 → 행 구제)
+        checker.generate.return_value = dict(generated, issues=[])
         with patch.object(op, "_chunks", return_value=(rows, ids)), \
                 patch.object(op, "_page_index", return_value=PageIndex(rows)), \
                 patch.object(op, "retrieve", return_value=[{"chunk_id": neighbor["chunk_id"]}]), \
                 patch.object(op, "_contexts", return_value=[neighbor]), \
+                patch.object(op, "_generator", return_value=checker), \
                 patch.object(op, "_generate_grounded", return_value=generated):
             result = op.answer({"question": "MFC-L2805DW의 피크 소비 전력은 얼마입니까?"}, trace)
 
@@ -691,6 +707,35 @@ class RefusedSpecificationRow(unittest.TestCase):
         self.assertEqual([citation["chunk_id"] for citation in result["citations"]], [source["chunk_id"]])
         self.assertEqual(trace.retrieval["final_context_ids"], [neighbor["chunk_id"]])
         self.assertEqual(trace.retrieval["restored_spec_chunk_id"], source["chunk_id"])
+
+    def test_spec_row_first_answer_cites_only_the_checked_row(self):
+        from brag import official_pipeline as op
+        from brag.context_builder import PageIndex
+        from brag.tracing import Trace
+
+        rows = self.rows()
+        source, neighbor = rows[1:3]
+        ids = {row["chunk_id"]: row for row in rows}
+        trace = Trace(retrieval={})
+        checker = Mock()
+        checker.generate.return_value = dict(status="answered", answer="MFC-L2805DW의 피크 소비 전력은 약 111 W입니다.",
+                                             used_evidence=[1], served_model="gpt-6-luna", issues=[])
+        grounded = Mock()
+        with patch.dict(op.CONFIG["generation"], {"spec_row_first": True}), \
+                patch.object(op, "_chunks", return_value=(rows, ids)), \
+                patch.object(op, "_page_index", return_value=PageIndex(rows)), \
+                patch.object(op, "retrieve", return_value=[{"chunk_id": neighbor["chunk_id"]}]), \
+                patch.object(op, "_contexts", return_value=[neighbor]), \
+                patch.object(op, "_generator", return_value=checker), \
+                patch.object(op, "_generate_grounded", grounded):
+            result = op.answer({"question": "MFC-L2805DW의 피크 소비 전력은 얼마입니까?"}, trace)
+
+        grounded.assert_not_called()
+        sent = checker.generate.call_args.args[1]
+        self.assertEqual([context["chunk_id"] for context in sent], [source["chunk_id"]])
+        self.assertEqual(result["status"], "answered")
+        self.assertEqual([citation["chunk_id"] for citation in result["citations"]], [source["chunk_id"]])
+        self.assertEqual(trace.retrieval["answer_route"], "spec_row_first")
 
     def test_condition_words_must_match_the_row(self):
         # 리뷰 반례: '최대'를 일반어로 버리면 평균 인쇄 행의 값을 최대 인쇄 소비 전력으로 답했다.

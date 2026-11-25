@@ -288,5 +288,22 @@ class EmbeddingUsageRecord(unittest.TestCase):
         OpenAIEmbedder("m", client=SimpleNamespace(embeddings=SimpleNamespace(create=create)), sdk=SDK)(["a"])
 
 
+class CompactPromptKeepsScopeTags(unittest.TestCase):
+    """budget 압축 프롬프트는 범위 표시를 원문 그대로 둔다(짧은 표시 [명시]/[미확인]/[공통]은 11/25 실측에서
+    F25-06 각주 '[미확인]'을 적용 안 되는 것으로 읽어 오답을 내서 되돌렸다). 절 경로만 마지막 두 단계로 줄인다."""
+
+    def test_full_tags_and_two_level_path(self):
+        ctx = {"chunk_id": "laser_ko:p0622:002", "document_id": "laser_ko", "page_pdf": 622,
+               "section_path": ["부록", "사양", "일반 사양"], "context_chunk_ids": ["laser_ko:p0622:002"],
+               "text": "\n".join([
+                   "[범위 근거: 원문 명시 (section_related_models)]", "[적용 모델: MFC-L2805DW] 행",
+                   "[범위 근거: 문서 기본값 (document_default)]", "다른 행",
+               ])}
+        prompt = build_official_prompt("전력?", [ctx], ["MFC-L2805DW"], compact=True)
+        self.assertIn("[범위 근거: 원문 명시 (section_related_models)]\n[적용 모델: MFC-L2805DW] 행", prompt)
+        self.assertIn("[범위 근거: 문서 기본값 (document_default)]\n다른 행", prompt)
+        self.assertIn("[근거 1] 레이저 PDF 622 사양 > 일반 사양", prompt)
+
+
 if __name__ == "__main__":
     unittest.main()

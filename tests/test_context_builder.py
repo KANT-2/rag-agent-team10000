@@ -365,3 +365,97 @@ class ScopedTableRows(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PrunePageContext(unittest.TestCase):
+    """질문과 겹치지 않는 같은 쪽 청크를 빼되, 중심 청크·범위 안내는 남긴다 (2026-11-25 토큰 절약 실험)."""
+
+    def test_keeps_anchor_matches_and_scope_note(self):
+        from brag.context_builder import prune_page_context
+        def row(i, text, kind="table_row"):
+            return {"chunk_id": f"laser_ko:p0622:{i:03d}", "document_id": "laser_ko", "page_pdf": 622,
+                    "chunk_type": kind, "text": f"사양 > 일반 사양\n{text}", "section_path": ["부록", "사양"],
+                    "subsection": "일반 사양", "applicable_models": ["MFC-L2805DW"], "models_source": "document_default"}
+        chunks = [row(1, "무게 | 11.6 kg"), row(2, "소비 전력 (평균) | 피크 | 약 920 W"),
+                  row(3, "메모리 용량 | 표준 | 256 MB"), row(4, "이 기능은 MFC 모델에서 사용할 수 있습니다.", "text")]
+        by_id = {c["chunk_id"]: c for c in chunks}
+        ctx = {**chunks[0], "text": "전체", "context_chunk_ids": [c["chunk_id"] for c in chunks],
+               "citation_chunk_ids": [c["chunk_id"] for c in chunks]}
+        out = prune_page_context(ctx, by_id, ["피크", "소비", "전력"])
+        self.assertEqual(out["context_chunk_ids"], ["laser_ko:p0622:001", "laser_ko:p0622:002", "laser_ko:p0622:004"])
+        self.assertIn("920 W", out["text"])
+        self.assertNotIn("256 MB", out["text"])
+        self.assertEqual(out["pruned_from"], 4)
+
+    def test_no_words_or_nothing_to_drop_returns_same(self):
+        from brag.context_builder import prune_page_context
+        ctx = {"chunk_id": "a:p0001:001", "document_id": "a", "page_pdf": 1, "context_chunk_ids": []}
+        self.assertIs(prune_page_context(ctx, {}, ["전력"]), ctx)
+        self.assertIs(prune_page_context(ctx, {}, []), ctx)
+
+    def test_value_rows_after_a_matching_header_row_are_kept(self):
+        """값 행에는 열 이름이 없으므로, 질문과 겹치는 숫자 없는 열 이름 행 뒤의 표 행을 함께 남긴다(ext-spec-005)."""
+        from brag.context_builder import prune_page_context
+        def row(i, text, kind="table_row"):
+            return {"chunk_id": f"laser_ko:p0631:{i:03d}", "document_id": "laser_ko", "page_pdf": 631,
+                    "chunk_type": kind, "text": f"비품\n{text}", "section_path": ["부록", "비품"], "subsection": "",
+                    "applicable_models": ["HL-L2464DW"], "models_source": "document_default"}
+        chunks = [row(1, "토너 카트리지 안내", "text"), row(2, "제품 코드 | 대략적인 수명 (페이지 출력량) | 적용 모델"),
+                  row(3, "DR2560 | 약 15,000페이지 | HL-L2464DW"), row(4, "주2) 각주 안내", "text"),
+                  row(5, "TN2560 | 약 1,200페이지 | HL-L2464DW")]
+        by_id = {c["chunk_id"]: c for c in chunks}
+        ctx = {**chunks[0], "text": "전체", "context_chunk_ids": [c["chunk_id"] for c in chunks],
+               "citation_chunk_ids": [c["chunk_id"] for c in chunks]}
+        out = prune_page_context(ctx, by_id, ["드럼", "대략적인", "수명"])
+        self.assertIn("15,000페이지", out["text"])
+        self.assertNotIn("1,200페이지", out["text"])
+        self.assertIn("주2) 각주 안내", out["text"])   # 각주는 질문 낱말이 없어도 남긴다
+
+    def test_matching_rows_missing_from_the_page_context_are_added_in_page_order(self):
+        """쪽 뒤쪽에 있어 글자 수 한도에 밀린, 질문과 맞는 표 행을 더 넣는다(F25-14 원격 명령 98 | 3 팩스만)."""
+        from brag.context_builder import PageIndex, matching_page_chunks, prune_page_context
+        def row(i, text):
+            return {"chunk_id": f"laser_ko:p0206:{i:03d}", "document_id": "laser_ko", "page_pdf": 206,
+                    "chunk_type": "table_row", "text": f"원격 검색 명령\n{text}", "section_path": ["팩스"],
+                    "subsection": "", "applicable_models": ["MFC-L2805DW"], "models_source": "document_default"}
+        chunks = [row(1, "원격 명령: 95 | 옵션: 2 팩스 전달 | 변경이 적용"),
+                  row(2, "원격 명령: 97 | 옵션: 1 팩스 | 수신 여부 확인"),
+                  row(3, "원격 명령: 98 | 옵션: 수신 모드 변경"),
+                  row(4, "원격 명령: 98 | 옵션: 3 팩스만 | 긴 비프음이 1회 울리면 변경이 적용")]
+        by_id = {c["chunk_id"]: c for c in chunks}
+        index = PageIndex(chunks)
+        ctx = {**chunks[0], "text": "95행", "context_chunk_ids": [chunks[0]["chunk_id"]],
+               "citation_chunk_ids": [chunks[0]["chunk_id"]]}
+        words = ["원격", "수신", "모드", "팩스만", "명령", "옵션", "변경"]
+        extra = matching_page_chunks(ctx, index, words, 250)
+        self.assertEqual([c["chunk_id"] for c in extra], ["laser_ko:p0206:003", "laser_ko:p0206:004"])
+        out = prune_page_context(ctx, by_id, words, extra=extra, prune=False)
+        self.assertEqual(out["context_chunk_ids"], ["laser_ko:p0206:001", "laser_ko:p0206:003", "laser_ko:p0206:004"])
+        self.assertIn("3 팩스만", out["text"])
+        self.assertEqual(matching_page_chunks(ctx, index, words, 0), [])
+
+    def test_guide_page_gets_the_following_steps(self):
+        """가이드 쪽은 근거에 든 마지막 단계 다음 단계를 이어 붙인다(F25-24). 다른 모델 묶음 조각은 넣지 않는다."""
+        from brag.context_builder import PageIndex, matching_page_chunks, prune_page_context
+        guide = GuideModelVariants()
+        def step(seq, n, text, source="document_default", models=None):
+            c = guide.chunk(1, seq, text, models or guide.ALL, source, step=n, document="laser_qsg_ko")
+            return c
+        chunks = [step(1, 1, "포장재 제거"), step(2, 2, "용지 넣기"), step(3, 3, "전원 켜기"),
+                  step(4, 4, "DCP 전용 조작", "model_group", guide.DCP)]
+        by_id = {c["chunk_id"]: c for c in chunks}
+        ctx = {**chunks[0], "text": "1단계", "context_chunk_ids": [chunks[0]["chunk_id"]],
+               "citation_chunk_ids": [chunks[0]["chunk_id"]]}
+        extra = matching_page_chunks(ctx, PageIndex(chunks), ["설치", "순서"], 250)
+        self.assertEqual([c["chunk_id"] for c in extra], ["laser_qsg_ko:p0001:002", "laser_qsg_ko:p0001:003"])
+        out = prune_page_context(ctx, by_id, ["설치", "순서"], extra=extra, prune=True)
+        self.assertIn("전원 켜기", out["text"])
+        self.assertIn("포장재 제거", out["text"])   # 가이드 쪽은 prune=True 여도 빼지 않는다
+
+    def test_quick_setup_guide_page_is_not_pruned(self):
+        """가이드 쪽은 단계를 빼면 순서가 끊기므로 질문 낱말과 겹치지 않아도 그대로 둔다."""
+        from brag.context_builder import prune_page_context
+        guide = GuideModelVariants()
+        guide.setUp()
+        context = guide.contexts(0, guide.MFC, hits=[0, 1])[0]
+        self.assertIs(prune_page_context(context, guide.by_id, ["전혀", "없는", "낱말"]), context)
