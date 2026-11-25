@@ -479,6 +479,20 @@ def _citation(chunk: dict) -> dict:
     }
 
 
+# 생성 모델이 아니라 코드가 원래 근거에서 값을 찾아 만든 답. 이 답의 인용은 원래 근거 묶음에서 만든다.
+CODE_RESCUE_ISSUES = {"direct_specification_restored", "spec_row_restored", "explicit_scope_exclusion",
+                      "manual_fact_restored"}
+
+
+def citation_contexts(contexts: list[dict], sent: dict[int, dict] | None, issues) -> list[dict]:
+    """인용을 만들 근거 목록. budget 경로는 근거를 줄이거나 청크를 더한 묶음을 생성 모델에 보내므로(sent: 1부터 센
+    원래 번호 → 실제로 보낸 묶음), 생성 모델이 쓴 답의 인용은 실제로 보낸 묶음의 청크에서만 만든다(PR #32 리뷰,
+    모델이 읽지 않은 청크 인용 방지). 코드가 원래 근거에서 찾아 만든 답(CODE_RESCUE_ISSUES)은 원래 묶음을 쓴다."""
+    if not sent or CODE_RESCUE_ISSUES.intersection(issues or ()):
+        return contexts
+    return [sent.get(number, context) for number, context in enumerate(contexts, 1)]
+
+
 def _citations_for_context(context: dict, by_id: dict[str, dict]) -> list[dict]:
     """쪽 묶음에 포함되어 모델이 읽은 각 원본 청크를 실제 쪽으로 인용한다."""
     chunk_ids = context.get("citation_chunk_ids") or [context["chunk_id"]]
@@ -1215,8 +1229,14 @@ def _generate_grounded(question: str, contexts: list[dict], models: list[str], t
                 c, by_id, words,
                 extra=matching_page_chunks(c, index, words, match_chars) if match_chars > 0 else (),
                 prune=keep_full > 0 and n >= keep_full) for n, c in enumerate(selected)]
+        if trace.retrieval is not None:
+            # 생성 호출에 실제로 보낸 근거의 청크 ID(줄이기·더하기 뒤). 원래 묶음은 context_chunk_ids 에 남는다.
+            trace.retrieval.setdefault("generation_context_chunk_ids", []).append(
+                [{"context_number": i + 1, "chunk_ids": c.get("context_chunk_ids", [c["chunk_id"]])}
+                 for i, c in zip(indices, selected)])
         result = generator.generate(question, selected, models, trace)
         result["used_evidence"] = [indices[i - 1] + 1 for i in result["used_evidence"]]
+        result["sent_contexts"] = {index + 1: context for index, context in zip(indices, selected)}
         return result
     if profile != "adaptive":
         return generator.generate(question, contexts, models, trace)
@@ -1405,15 +1425,19 @@ def answer(question: dict, trace: Trace) -> dict:
                     used_evidence=[number],
                     issues=[*generated.get("issues", []), "spec_row_restored"],
                 )
+    sent = generated.pop("sent_contexts", None)
     citations = []
     if generated["status"] == "answered":
+        cited_from = citation_contexts(contexts, sent, generated.get("issues"))
+        if partial_index is not None:   # 코드가 찾은 부분 답의 근거는 원래 묶음 그대로
+            cited_from = [*cited_from[:partial_index - 1], contexts[partial_index - 1], *cited_from[partial_index:]]
         used = _complete_alternative_citation(
-            contexts, generated["used_evidence"], generated["answer"],
+            cited_from, generated["used_evidence"], generated["answer"],
             (trace.retrieval or {}).get("alternative_scope_pair") or {},
         )
         anchors, supplementary = [], []
         for index in used:
-            context = contexts[index - 1]
+            context = cited_from[index - 1]
             for citation in _citations_for_context(context, by_id):
                 if citation["chunk_id"] == context["chunk_id"]:
                     anchors.append(citation)
