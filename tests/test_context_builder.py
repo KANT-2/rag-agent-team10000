@@ -157,6 +157,32 @@ class PageContexts(unittest.TestCase):
         self.assertEqual(page_hits(fused, BY_ID)[("laser_ko", 625)], ["laser_ko:p0625:020", "laser_ko:p0625:016"])
 
 
+class ContinuationScope(unittest.TestCase):
+    """다음 쪽으로 이어 붙는 조각: 빠른 설정 가이드는 적용 모델이 다르면 표시하고, 설명서는 기존 그대로 둔다."""
+
+    def chunk(self, document, page, seq, text, models):
+        return {"chunk_id": f"{document}:p{page:04d}:{seq:03d}", "document_id": document, "page_pdf": page,
+                "page_pdf_end": page, "section_path": ["빠른 설정 가이드", "8. 시험 단계"], "subsection": "",
+                "chunk_type": "text", "applicable_models": list(models), "models_source": "model_group",
+                "text": f"빠른 설정 가이드 > 8. 시험 단계\n{text}"}
+
+    def context(self, document):
+        first = self.chunk(document, 4, 1, "첫 쪽 안내", ["DCP-T530DW"])
+        chunks = [first, self.chunk(document, 5, 1, "다른 모델 안내", ["MFC-T930DW"]),
+                  self.chunk(document, 5, 2, "같은 모델 안내", ["DCP-T530DW"])]
+        by_id = {c["chunk_id"]: c for c in chunks}
+        return build_page_contexts([{"chunk_id": first["chunk_id"]}], by_id, PageIndex(chunks), continuation_chars=400)[0]
+
+    def test_guide_piece_for_other_models_is_tagged(self):
+        context = self.context("inkjet_qsg_ko")
+        self.assertIn("(같은 절이 PDF 5쪽으로 이어짐) [적용 모델: MFC-T930DW] 다른 모델 안내 같은 모델 안내", context["text"])
+        self.assertEqual(context["citation_chunk_ids"],
+                         ["inkjet_qsg_ko:p0004:001", "inkjet_qsg_ko:p0005:001", "inkjet_qsg_ko:p0005:002"])
+
+    def test_manual_piece_is_left_as_before(self):
+        self.assertIn("(같은 절이 PDF 5쪽으로 이어짐) 다른 모델 안내 같은 모델 안내", self.context("inkjet_ko")["text"])
+
+
 class FakeVector:
     def search_many(self, queries, k=50, doc_ids=None):
         return [[] for _ in queries]

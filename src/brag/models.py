@@ -70,6 +70,14 @@ def companion_documents() -> dict[str, tuple[str, ...]]:
     return {k: tuple(v) for k, v in out.items()}
 
 
+def primary_document(document_id: str | None) -> str | None:
+    """보조 문서(빠른 설정 가이드)면 같은 제품군 설명서의 ID, 아니면 그대로.  'inkjet_qsg_ko' -> 'inkjet_ko'"""
+    for primary, extra in companion_documents().items():
+        if document_id in extra:
+            return primary
+    return document_id
+
+
 @lru_cache(maxsize=1)
 def official_document_ids() -> dict[str, str]:
     """내부 document_id → 공식 평가 document_id.  {'inkjet_ko': 'MAN-INKJET-CVT830', ...}"""

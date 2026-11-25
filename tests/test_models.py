@@ -6,7 +6,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from brag.models import (catalog, companion_documents, detect_models, document_for, documents_for,  # noqa: E402
-                         official_document_ids)
+                         official_document_ids, primary_document)
 
 
 class DetectModels(unittest.TestCase):
@@ -103,6 +103,12 @@ class CompanionDocuments(unittest.TestCase):
         self.assertEqual(documents_for(["DCP-T830DW"], companions=True), ["inkjet_ko", "inkjet_qsg_ko"])
         self.assertEqual(documents_for(["HL-L2464DW", "DCP-T530DW"], companions=True),
                          ["laser_ko", "laser_qsg_ko", "inkjet_ko", "inkjet_qsg_ko"])
+
+    def test_primary_document_maps_a_guide_to_its_manual(self):
+        self.assertEqual(primary_document("inkjet_qsg_ko"), "inkjet_ko")
+        self.assertEqual(primary_document("laser_qsg_ko"), "laser_ko")
+        self.assertEqual(primary_document("laser_ko"), "laser_ko")
+        self.assertIsNone(primary_document(None))
 
     def test_official_document_ids_cover_four_documents(self):
         self.assertEqual(official_document_ids(), {
