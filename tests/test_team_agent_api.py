@@ -9,7 +9,26 @@ os.environ["BRAG_SKIP_OFFICIAL_WARMUP"] = "1"
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from fastapi.testclient import TestClient  # noqa: E402
+import app.team_agent_api as _api  # noqa: E402
 from app.team_agent_api import app  # noqa: E402
+
+# 테스트가 운영 사용량 로그(logs/usage_calls.jsonl)에 가짜 기록을 남기지 않게 모듈 전체에서 임시 경로로 바꾼다.
+# (2026-11-25 장충만 리뷰: 테스트 뒤 실제 로그에 citation-test 등 22행이 생김)
+_TMP_LOG_DIR = None
+_LOG_PATCH = None
+
+
+def setUpModule():
+    global _TMP_LOG_DIR, _LOG_PATCH
+    import tempfile
+    _TMP_LOG_DIR = tempfile.TemporaryDirectory()
+    _LOG_PATCH = patch.object(_api, "USAGE_LOG", Path(_TMP_LOG_DIR.name) / "usage_calls.jsonl")
+    _LOG_PATCH.start()
+
+
+def tearDownModule():
+    _LOG_PATCH.stop()
+    _TMP_LOG_DIR.cleanup()
 
 
 def fake_answer(question, trace):
@@ -386,6 +405,31 @@ class UsageCallLog(unittest.TestCase):
         self.assertEqual(sum(r["total_tokens"] for r in used), 1505)                 # 실패 호출은 합계에 넣지 않음
         self.assertNotIn("전력", text)                                   # 질문·답변 원문은 남기지 않는다
         self.assertNotIn("920", text)
+
+
+class UsageLogConcurrency(unittest.TestCase):
+    """동시 요청의 기록이 섞이거나 빠지지 않는다 (2026-11-25 양성용 리뷰)."""
+
+    def test_parallel_appends_are_complete_and_parseable(self):
+        import json
+        import tempfile
+        from concurrent.futures import ThreadPoolExecutor
+        from brag.tracing import Trace
+
+        def write(i):
+            trace = Trace()
+            trace.add_call("gpt-6-luna", 100 + i, 10, request_id=f"req_{i}_a")
+            trace.add_call("gpt-6-luna", 50, 5, request_id=f"req_{i}_b")
+            _api._log_usage(f"r-{i}", trace)
+
+        with tempfile.TemporaryDirectory() as d:
+            log = Path(d) / "usage_calls.jsonl"
+            with patch.object(_api, "USAGE_LOG", log):
+                with ThreadPoolExecutor(max_workers=16) as pool:
+                    list(pool.map(write, range(200)))
+            rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(len(rows), 400)
+        self.assertEqual({r["provider_request_id"] for r in rows}, {f"req_{i}_{s}" for i in range(200) for s in "ab"})
 
 
 if __name__ == "__main__":

@@ -10,6 +10,7 @@ import asyncio
 import json
 import os
 import sys
+import threading
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -187,31 +188,38 @@ def _build_response(result: dict, trace: Trace) -> InvokeResponse:
 
 
 USAGE_LOG = ROOT / "logs" / "usage_calls.jsonl"
+_USAGE_LOG_LOCK = threading.Lock()
 
 
 def _log_usage(request_id: str, trace: Trace) -> None:
     """RAG League 공지(11/25): 호출별 공급자 요청 ID·호출 시각·사용량을 팀이 보관한다.
     질문·답변·근거 원문과 키는 남기지 않는다. 기록 실패가 응답을 막지는 않는다."""
+    snapshot = trace.snapshot()
+    lines = []
+    for index, call in enumerate(snapshot["calls"], 1):
+        lines.append(json.dumps({
+            "request_id": request_id, "call_index": index, "usage_received": True,
+            "provider_request_id": call.get("request_id"), "provider_response_id": call.get("response_id"),
+            "internal_call_id": f"{request_id}#{index}" if not call.get("request_id") else None,
+            "called_at": call.get("called_at"), "model": call["model"], "purpose": call.get("purpose"),
+            "input_tokens": call["input_tokens"], "output_tokens": call["output_tokens"],
+            "total_tokens": call["input_tokens"] + call["output_tokens"],
+        }, ensure_ascii=False))
+    for index, call in enumerate(snapshot.get("failed_calls", []), 1):
+        lines.append(json.dumps({
+            "request_id": request_id, "failed_index": index, "usage_received": False,
+            "provider_request_id": call.get("request_id"),
+            "internal_call_id": f"{request_id}#failed{index}",
+            "called_at": call.get("called_at"), "model": call["model"], "reason": call.get("reason"),
+        }, ensure_ascii=False))
+    if not lines:
+        return
     try:
-        USAGE_LOG.parent.mkdir(parents=True, exist_ok=True)
-        snapshot = trace.snapshot()
-        with USAGE_LOG.open("a", encoding="utf-8") as f:
-            for index, call in enumerate(snapshot["calls"], 1):
-                f.write(json.dumps({
-                    "request_id": request_id, "call_index": index, "usage_received": True,
-                    "provider_request_id": call.get("request_id"), "provider_response_id": call.get("response_id"),
-                    "internal_call_id": f"{request_id}#{index}" if not call.get("request_id") else None,
-                    "called_at": call.get("called_at"), "model": call["model"], "purpose": call.get("purpose"),
-                    "input_tokens": call["input_tokens"], "output_tokens": call["output_tokens"],
-                    "total_tokens": call["input_tokens"] + call["output_tokens"],
-                }, ensure_ascii=False) + "\n")
-            for index, call in enumerate(snapshot.get("failed_calls", []), 1):
-                f.write(json.dumps({
-                    "request_id": request_id, "failed_index": index, "usage_received": False,
-                    "provider_request_id": call.get("request_id"),
-                    "internal_call_id": f"{request_id}#failed{index}",
-                    "called_at": call.get("called_at"), "model": call["model"], "reason": call.get("reason"),
-                }, ensure_ascii=False) + "\n")
+        # 동시 요청(async + 스레드)의 기록이 한 줄 안에서 섞이지 않게 잠금 안에서 요청 단위로 한 번에 쓴다.
+        with _USAGE_LOG_LOCK:
+            USAGE_LOG.parent.mkdir(parents=True, exist_ok=True)
+            with USAGE_LOG.open("a", encoding="utf-8") as f:
+                f.write("\n".join(lines) + "\n")
     except OSError:
         pass
 
