@@ -20,7 +20,7 @@ generation:
     short_headers: false       # [근거 n] 머리의 절 경로 마지막 단계가 바로 다음 줄(조각 제목)과 같은 낱말로 시작하면 뺀다
     minimal_no_context: false  # 근거 없이 부르는 거부 호출(범위 밖 모델·실제 IP·공유기 암호·검색 결과 없음)에 한 줄 지시만. 출력은 answer() 가 버린다
     # 답 빠짐 줄이기(2026-11-26 실험, 토큰 절약 아님): 값의 조건·각주, 미지원일 때 대체 방법, 모든 요청 항목을 쓰라는 한 줄을 더한다
-    complete_answers: false
+    complete_answers: true
 embedding:
   model: text-embedding-3-small
   batch_size: 128
@@ -67,7 +67,7 @@ retrieval:
   # 위 더하기에서 질문이 대괄호·따옴표로 묶어 옮긴 이름('[팩스만]')은 조사를 떼지 않고 통째로 찾아 낱말처럼 드문 정도로 센다.
   # 켜도 지금 더하는 청크는 그대로 두고, 그 이름 덕분에만 맞는 청크를 남은 글자 수 안에서 더하기만 한다.
   # false = 끔(지금과 같음). true = 켬. (2026-11-26 실험, F25-14: '팩스만'이 '팩스'로 줄어 그 표 행이 빠졌다)
-  context_match_literals: false
+  context_match_literals: true
   # 범위 표시 줄이기(토큰 절약 A안, 2026-11-25 설계, budget 프로필에서만). 근거를 고르고 줄인 뒤 보낼 글에만 적용한다.
   # "off" = 조각마다 쓴다(지금과 같음). "neutral" = 모델을 제한하지 않는 표시(문서 기본값·미확인·설정표 대상 모델)는
   # 같은 제목 아래 바로 앞 조각과 같으면 다시 쓰지 않는다. 원문 명시 [적용 모델]은 조각마다, 제목이 바뀌면 다시 쓴다.
@@ -80,18 +80,18 @@ retrieval:
   # "cells" = 칸(cells)으로 다시 쓴다: 칸 위치를 지키고(가운데 빈 칸은 빈 자리, 같은 값도 칸마다) 맨 끝 빈 칸만 뺀다.
   # "labeled" = cells + 머리글 행을 알아낸 표(칸 넷·열 이름 셋 이상. 설정 메뉴 표·합친 칸이 있는 행 제외)의 짧은 값 칸에
   #             '열 이름: 값'을 쓴다.
-  context_table_cells: "text"
+  context_table_cells: "labeled"
   # true = 쪽이 바뀌며 끊긴 표 행 앞에 "(PDF n쪽 '행 이름' 행에서 이어짐)", 앞쪽 행 뒤에 "(PDF n쪽으로 이어짐)"을 쓰고,
   # 앞쪽 행 끝의 값 없는 모델 묶음('• (A/B)')을 이어지는 값 앞에 다시 쓴다. false = 지금과 같음.
-  context_row_continuation: false
+  context_row_continuation: true
   # 표 칸의 각주 번호(2026-11-26 실험). 값·이름 뒤에 한 칸 띄운 한 자리 숫자('3mm 2', '예 2', '팩스 1')를, 그 번호의
   # 각주 줄('주2) …')이 보내는 근거의 같은 표(절·소제목)에 있을 때만 '3mm (주2)'로 쓴다. 각주 줄이 없으면 숫자 그대로.
   # 위 표 행 줄 방식(text·cells·labeled) 모두에 쓴다. false = 지금과 같음.
-  context_footnote_marks: false
+  context_footnote_marks: true
   # 0 보다 크면 보내는 표 행의 각주 번호 가운데 근거에 각주 줄이 없는 것(글자 수 한도로 빠진 각주 조각)을 같은 쪽·같은
   # 절·소제목의 그 각주 줄로 행 뒤에 더한다(근거 쪽의 행에만, 근거 묶음마다 이 글자 수까지. 청크·인용 목록은 그대로).
   # 0 = 끔(지금과 같음).
-  context_footnote_chars: 0
+  context_footnote_chars: 200
   route_by_document: true
   # 빠른 설정 가이드 2종(QSG-INKJET-CVT830, QSG-LASER-CVL2480 — 공지 #714)을 같은 제품군 설명서와 함께 검색한다.
   # true = 가이드도 검색. data/processed/companion_chunks.jsonl 이 있어야 한다. 없으면 서버가 시작할 때 오류로 멈춘다
