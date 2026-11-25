@@ -167,7 +167,8 @@ class BudgetGenerationRendersAfterSelection(unittest.TestCase):
         # 표시 스위치는 configs/official.yaml 값과 상관없이 여기서 정한다(기본 = 끔, 인자로 켬).
         retrieval = {**op.CONFIG["retrieval"], "context_prune_from_rank": 0, "context_match_chars": 0,
                      "context_tag_runs": "off", "context_scope_source_names": True,
-                     "context_table_cells": "text", "context_row_continuation": False, **retrieval}
+                     "context_table_cells": "text", "context_row_continuation": False,
+                     "context_footnote_marks": False, "context_footnote_chars": 0, **retrieval}
         with patch.dict(op.CONFIG, {"retrieval": retrieval}), \
                 patch.dict(op.CONFIG["generation"], context_profile="budget"), \
                 patch.object(op, "_generator", return_value=generator), \

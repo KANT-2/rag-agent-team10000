@@ -208,7 +208,8 @@ class PipelineUsesTheSwitch(unittest.TestCase):
     def retrieval(self, **switches):
         return {**op.CONFIG["retrieval"], "context_prune_from_rank": 0, "context_match_chars": 0,
                 "context_tag_runs": "off", "context_scope_source_names": True,
-                "context_table_cells": "text", "context_row_continuation": False, **switches}
+                "context_table_cells": "text", "context_row_continuation": False,
+                "context_footnote_marks": False, "context_footnote_chars": 0, **switches}
 
     def grounded(self, contexts, **switches):
         generator = Mock()

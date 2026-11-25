@@ -13,12 +13,13 @@
   citation_chunk_ids 에 보존한다. 공식 evidence 는 이 목록을 펼쳐 원본 쪽을 추적한다.
 - render_page_context(): 고르기·줄이기가 끝난 근거 묶음의 범위 표시만 RenderOptions 방식으로 다시 쓴다
   (토큰 절약 A안, 2026-11-25). 청크·순서·인용 목록은 그대로다. 표 행 줄을 칸(cells)으로 다시 쓰는 방식
-  (table_cells, row_continuation, 2026-11-26)도 같은 자리에서 적용한다.
+  (table_cells, row_continuation, 2026-11-26)과 표 칸의 각주 번호를 각주 줄과 잇는 방식(footnote_marks,
+  footnote_chars, 2026-11-26)도 같은 자리에서 적용한다.
 
 청크 파일(chunks.jsonl)은 바꾸지 않는다. 질의 시점에 같은 쪽 청크를 다시 모으는 방식이다.
 설정: configs/official.yaml 의 max_chunks_per_page, context_mode, context_page_chars,
 context_hits_per_page, context_hit_depth, context_tag_runs, context_scope_source_names,
-context_table_cells, context_row_continuation.
+context_table_cells, context_row_continuation, context_footnote_marks, context_footnote_chars.
 """
 from __future__ import annotations
 
@@ -63,11 +64,17 @@ class RenderOptions:
                  "labeled" = cells + 머리글 행을 알아낸 표(table_row_labels)의 짧은 값 칸에 '열 이름: 값'을 쓴다.
     row_continuation: True 면 쪽이 바뀌며 끊긴 표 행(continued_row)에 '(PDF n쪽 '행 이름' 행에서 이어짐)'을 앞에,
                       앞쪽 행에는 '(PDF n쪽으로 이어짐)'을 뒤에 쓰고, 앞쪽 행 끝의 값 없는 모델 묶음을 이어지는 값 앞에 다시 쓴다.
+    footnote_marks: True 면 표 행 칸의 각주 번호('3mm 2')를, 그 번호의 각주 줄이 근거(같은 표 절·소제목)에 있을 때
+                    '3mm (주2)'로 쓴다(mark_footnotes). 숫자가 값일 수 있으므로 각주 줄이 없으면 그대로 둔다.
+    footnote_chars: 0 보다 크면 보내는 표 행의 각주 번호 가운데 근거에 각주 줄이 없는 것을 같은 쪽·같은 절·소제목의
+                    각주 줄로 행 뒤에 더한다(근거 묶음마다 이 글자 수까지, context_footnotes).
     """
     tag_runs: str = "off"
     source_names: bool = True
     table_cells: str = "text"
     row_continuation: bool = False
+    footnote_marks: bool = False
+    footnote_chars: int = 0
 
 
 DEFAULT_RENDER = RenderOptions()
@@ -338,11 +345,90 @@ def table_row_labels(c: dict, index: "PageIndex") -> list[str] | None:
     return None
 
 
-def _labeled(value: str, name: str, column: int) -> str:
-    """값 칸에 열 이름을 붙인다. 첫 칸(행 이름), 빈 칸, 이름 없는 열, 긴 값, 메뉴 이름('[…]')은 그대로 둔다."""
+def _labeled(value: str, name: str, column: int, mark=str) -> str:
+    """값 칸에 열 이름을 붙인다. 첫 칸(행 이름), 빈 칸, 이름 없는 열, 긴 값, 메뉴 이름('[…]')은 그대로 둔다.
+    mark(각주 번호 쓰기)는 붙일지 정한 뒤 이름과 값에 쓴다(붙이는 칸은 원래 값의 길이로 정한다)."""
     if column == 0 or not value or not name or len(value) > CELL_LABEL_CHARS or value.startswith("["):
-        return value
-    return f"{name}: {value}"
+        return mark(value)
+    return f"{mark(name)}: {mark(value)}"
+
+
+# ---------------------------------------------------------------- 표 행의 각주 번호 (2026-11-26)
+# 표 칸의 각주 번호는 값·이름 뒤에 한 칸 띄운 한 자리 숫자다('3mm 2', '예 2', '팩스 1', '광택지 2, Photo 2',
+# '다용도 용지함 3 (…)', '길이 1:', 'Windows 10 Pro 4 5'). 생성 모델이 이 숫자를 값의 일부로 읽거나 건너뛰어
+# 각주에만 있는 조건·모델 제한을 놓쳤다(F25-06·F25-04 등). 그 번호의 각주 줄('주2) …')이 보내는 근거에 있을 때만
+# 번호를 '(주2)'로 써서 각주와 잇는다. 각주 줄이 없으면 숫자를 그대로 둔다(값인 숫자일 수 있다).
+FOOTNOTE_MARKS = re.compile(r"(?<=\S) ((?:[1-9] )*[1-9])(?=$|, |:| (?!in\b))")   # '2 in 1'(모아 찍기)의 2는 값
+# 앞말이 수량 낱말이거나 한 자리 숫자·쉼표 붙은 숫자면 그 숫자는 값이다('최대 6', '약 1', 그림 속 번호 '0 1 2 3 4',
+# 'N in 1, 2 in 1').
+VALUE_BEFORE_MARK = re.compile(r"최대|최소|약|x|×|in|\d|\d+,")
+NOTE_LINE = re.compile(r"\s*주\s*([1-9])\)")
+
+
+def footnote_lines(c: dict) -> dict[str, str]:
+    """청크 글의 각주 줄('주N) …'): 번호 → 줄(같은 번호는 처음 줄)."""
+    out: dict[str, str] = {}
+    for line in (c.get("text") or "").split("\n"):
+        m = NOTE_LINE.match(line)
+        if m:
+            out.setdefault(m[1], line)
+    return out
+
+
+def _mark_runs(text: str) -> list[tuple[re.Match, list[str]]]:
+    """칸 글에서 각주 번호로 볼 수 있는 숫자 묶음과 번호들. 여러 번호는 커지는 순서일 때만('4 5'; '1 2 1 2' 같은
+    그림 속 순서는 아님), 앞말이 수량 낱말·한 자리 숫자·쉼표 붙은 숫자(VALUE_BEFORE_MARK)면 뺀다."""
+    runs = []
+    for m in FOOTNOTE_MARKS.finditer(text):
+        digits = m[1].split(" ")
+        if (not VALUE_BEFORE_MARK.fullmatch(text[:m.start()].rsplit(" ", 1)[-1])
+                and all(int(a) < int(b) for a, b in zip(digits, digits[1:]))):
+            runs.append((m, digits))
+    return runs
+
+
+def mark_footnotes(text: str, numbers) -> str:
+    """칸 글의 각주 번호 묶음을 '(주N)'으로 쓴다. 묶음의 번호마다 각주 줄이 근거에 있을 때만(numbers) 바꾼다."""
+    out, end = [], 0
+    for m, digits in _mark_runs(text):
+        if all(d in numbers for d in digits):
+            out += [text[end:m.start()], " ", " ".join(f"(주{d})" for d in digits)]
+            end = m.end()
+    return "".join(out) + text[end:] if out else text
+
+
+def context_footnotes(chunks: list[dict], index: "PageIndex", render: RenderOptions,
+                      page: tuple | None = None) -> dict[str, tuple[set, list]]:
+    """근거 묶음(chunks: 보내는 청크 전부)의 표 행마다 (각주 줄이 근거에 있는 번호, 더할 각주 줄).
+    번호는 그 행과 같은 문서·절·소제목인 묶음 안 청크(행 자신 포함)의 각주 줄 번호다. 다른 표의 같은 번호는 쓰지 않는다.
+    render.footnote_chars > 0 이면 행의 각주 번호 가운데 묶음에 각주 줄이 없는 것은 같은 쪽·같은 절·소제목 청크의
+    그 각주 줄을 행 뒤에 더한다(행 순서대로, 묶음마다 그 글자 수까지, 같은 줄은 한 번). page 를 주면 그 쪽의 행에만
+    더한다(다음 쪽 이어짐 조각은 한 줄로 이어 쓰므로 줄을 끼우면 뒤 조각이 각주 줄에 붙는다)."""
+    have: dict[tuple, dict[str, str]] = defaultdict(dict)
+    for c in chunks:
+        for n, line in footnote_lines(c).items():
+            have[(c.get("document_id"), _group(c))].setdefault(n, line)
+    rows = [c for c in chunks if c.get("chunk_type") == "table_row"]
+    extra: dict[str, list[str]] = defaultdict(list)
+    used = 0
+    if render.footnote_chars > 0:
+        for c in rows:
+            if page is not None and page_of(c) != page:
+                continue
+            known = have[(c.get("document_id"), _group(c))]
+            marks = dict.fromkeys(n for cell in (c.get("cells") or {}).values()
+                                  for _, digits in _mark_runs(cell or "") for n in digits)
+            missing = [n for n in marks if n not in known]
+            if not missing:
+                continue
+            here = [footnote_lines(x) for x in index.pages.get(page_of(c), []) if _group(x) == _group(c)]
+            for n in missing:
+                line = next((notes[n] for notes in here if n in notes), None)
+                if line and used + len(line) + 1 <= render.footnote_chars:
+                    known[n] = line
+                    extra[c["chunk_id"]].append(line)
+                    used += len(line) + 1
+    return {c["chunk_id"]: (set(have[(c.get("document_id"), _group(c))]), extra.get(c["chunk_id"], [])) for c in rows}
 
 
 def continued_row(c: dict, index: "PageIndex") -> dict | None:
@@ -372,13 +458,18 @@ def _continues_next_page(c: dict, index: "PageIndex") -> bool:
     return following is not None and (continued_row(following, index) or {}).get("chunk_id") == c["chunk_id"]
 
 
-def table_row_line(c: dict, index: "PageIndex", render: RenderOptions) -> str:
-    """표 행 청크의 행 줄(본문 첫 줄)을 render 방식으로 만든다. text 방식이고 이어짐 표시가 없으면 원래 줄 그대로다."""
+def table_row_line(c: dict, index: "PageIndex", render: RenderOptions, numbers=None) -> str:
+    """표 행 청크의 행 줄(본문 첫 줄)을 render 방식으로 만든다. text 방식이고 이어짐 표시·각주 번호 쓰기가 없으면
+    원래 줄 그대로다. render.footnote_marks 면 각주 줄이 근거에 있는 번호(numbers, 없으면 이 청크의 각주 줄 번호)를
+    칸마다 '(주N)'으로 쓴다(mark_footnotes)."""
     line = _body(c).split("\n", 1)[0]
     cells = c.get("cells") or {}
     if c.get("chunk_type") != "table_row" or not cells:
         return line
     names, values = list(cells), list(cells.values())
+    if numbers is None:
+        numbers = set(footnote_lines(c))
+    mark = (lambda text: mark_footnotes(text, numbers)) if render.footnote_marks else str
     note = suffix = ""
     if render.row_continuation:
         previous = continued_row(c, index)
@@ -389,7 +480,7 @@ def table_row_line(c: dict, index: "PageIndex", render: RenderOptions) -> str:
                 gaps = [theirs[i] for i in range(last) if not values[i] and theirs[i]]
             else:
                 gaps = [v for v in theirs[:1] if v]
-            name = next((v for v in gaps[:1] if len(v) <= CELL_LABEL_CHARS and re.search(r"[가-힣A-Za-z]", v)), "")
+            name = mark(next((v for v in gaps[:1] if len(v) <= CELL_LABEL_CHARS and re.search(r"[가-힣A-Za-z]", v)), ""))
             note = f"(PDF {previous['page_pdf']}쪽 '{name}' 행에서 이어짐) " if name else f"(PDF {previous['page_pdf']}쪽 행에서 이어짐) "
             group = DANGLING_GROUP.search(next((v for v in reversed(theirs) if v), ""))
             if group:   # 앞쪽 행 끝의 모델 묶음에 이 값이 이어진다
@@ -398,35 +489,41 @@ def table_row_line(c: dict, index: "PageIndex", render: RenderOptions) -> str:
             suffix = f" (PDF {c['page_pdf'] + 1}쪽으로 이어짐)"
     if _positional(c) and render.table_cells in ("cells", "labeled"):
         labels = table_row_labels(c, index) if render.table_cells == "labeled" else None
-        parts = [_labeled(v, labels[i], i) if labels else v for i, v in enumerate(values)]
+        parts = [_labeled(v, labels[i], i, mark) if labels else mark(v) for i, v in enumerate(values)]
         while parts and not parts[-1]:
             parts.pop()   # 맨 끝 빈 칸은 뒤 칸의 위치를 바꾸지 않으므로 뺀다
         line = re.sub(r"\|  (?=\|)", "| ", " | ".join(parts)).strip()   # 가운데 빈 칸은 빈 자리('| |')로 남긴다
-    elif note or suffix or values != list(cells.values()):
-        line = (" | ".join(v for v in dict.fromkeys(values) if v) if _positional(c)
-                else " | ".join(f"{h}: {v}" for h, v in zip(names, values) if v))   # ingest 의 행 줄 만들기와 같다
+    else:
+        values = [mark(v) for v in values]
+        if note or suffix or values != list(cells.values()):
+            line = (" | ".join(v for v in dict.fromkeys(values) if v) if _positional(c)
+                    else " | ".join(f"{h}: {v}" for h, v in zip(names, values) if v))   # ingest 의 행 줄 만들기와 같다
     return note + line + suffix
 
 
 def rewrites_rows(render: RenderOptions) -> bool:
-    return render.table_cells != "text" or render.row_continuation
+    return (render.table_cells != "text" or render.row_continuation or render.footnote_marks
+            or render.footnote_chars > 0)
 
 
-def _table_body(c: dict, index: "PageIndex | None", render: RenderOptions) -> str:
-    """조각 본문. 표 행이고 render 가 표 행을 다시 쓰면 첫 줄(행 줄)만 바꾸고 각주 줄은 그대로 둔다."""
+def _table_body(c: dict, index: "PageIndex | None", render: RenderOptions, footnotes: dict | None = None) -> str:
+    """조각 본문. 표 행이고 render 가 표 행을 다시 쓰면 첫 줄(행 줄)만 바꾸고 각주 줄은 그대로 둔다.
+    footnotes(context_footnotes 결과)가 있으면 그 행의 근거 각주 번호로 번호를 쓰고, 더할 각주 줄을 행 뒤에 붙인다."""
     body = _body(c)
     if index is None or c.get("chunk_type") != "table_row" or not rewrites_rows(render):
         return body
+    numbers, extra = (footnotes or {}).get(c["chunk_id"], (None, []))
     _, newline, notes = body.partition("\n")
-    return table_row_line(c, index, render) + newline + notes
+    return table_row_line(c, index, render, numbers) + newline + notes + "".join(f"\n{line}" for line in extra)
 
 
 def table_row_text(c: dict, index: "PageIndex", render: RenderOptions) -> str:
-    """청크 글 전체(제목 줄 + 본문)에서 표 행 줄만 render 방식으로 바꾼 글. 표 직답·표 사실 확인 호출용."""
+    """청크 글 전체(제목 줄 + 본문)에서 표 행 줄만 render 방식으로 바꾼 글. 표 직답·표 사실 확인 호출용.
+    각주 번호는 이 청크의 각주 줄로만 잇고, 더할 각주 줄은 같은 쪽·같은 절에서 찾는다(context_footnotes)."""
     text = c.get("text") or ""
     if "\n" not in text:
         return text
-    return f"{_heading(c)}\n{_table_body(c, index, render)}"
+    return f"{_heading(c)}\n{_table_body(c, index, render, context_footnotes([c], index, render))}"
 
 
 def select_members(hit_ids: list[str], page_chunks: list[dict], page_chars: int, notes_chars: int = 300) -> list[dict]:
@@ -474,9 +571,10 @@ def carried_scope_notes(hit_ids: list[str], key: tuple[str, int], index: "PageIn
 
 
 def render_members(members: list[dict], render: RenderOptions = DEFAULT_RENDER,
-                   index: "PageIndex | None" = None) -> tuple[str, tuple[str, ...], str | None]:
+                   index: "PageIndex | None" = None, footnotes: dict | None = None) -> tuple[str, tuple[str, ...], str | None]:
     """읽는 순서의 본문, 머리 적용 모델(글자 수 기준 다수), 그 models_source. render: 표시 방식.
-    index(쪽 색인)가 있으면 표 행 줄을 render.table_cells·row_continuation 방식으로 쓴다(머리글·앞뒤 쪽 행을 찾는 데 쓴다)."""
+    index(쪽 색인)가 있으면 표 행 줄을 render.table_cells·row_continuation 방식으로 쓴다(머리글·앞뒤 쪽 행을 찾는 데 쓴다).
+    footnotes(context_footnotes 결과)는 표 행의 각주 번호 쓰기·각주 줄 더하기에 쓴다."""
     weight: Counter = Counter()
     source: dict[tuple, str | None] = {}
     for c in members:
@@ -492,7 +590,7 @@ def render_members(members: list[dict], render: RenderOptions = DEFAULT_RENDER,
         body = _body(c) if "\n" in (c.get("text") or "") else ""
         if not body:
             continue
-        body = _table_body(c, index, render)
+        body = _table_body(c, index, render, footnotes)
         restricting = False
         if _settings_section_scope(c):
             models = ", ".join(_models(c)) or NO_TARGET
@@ -563,11 +661,12 @@ def continuation_chunks(anchor: dict, key: tuple[str, int], index: "PageIndex", 
     return out
 
 
-def _continued(c: dict, anchor: dict, render: RenderOptions = DEFAULT_RENDER, index: "PageIndex | None" = None) -> str:
+def _continued(c: dict, anchor: dict, render: RenderOptions = DEFAULT_RENDER, index: "PageIndex | None" = None,
+               footnotes: dict | None = None) -> str:
     """다음 쪽에서 이어 붙이는 조각의 본문. 빠른 설정 가이드는 한 단계 안에서 모델 그룹이 바뀌므로, 근거 조각과
     적용 모델이 다르면 표시를 붙인다. 설명서 조각은 기존 그대로다(바꾸려면 따로 측정한다).
     index 가 있으면 표 행 줄은 render 방식으로 쓴다(render_members 와 같다)."""
-    body = _table_body(c, index, render)
+    body = _table_body(c, index, render, footnotes)
     document = c.get("document_id")
     if primary_document(document) != document and _models(c) != _models(anchor):   # 보조 문서(가이드) 조각만
         return f"{_tag(_models(c))} {body}"
@@ -811,6 +910,8 @@ def render_page_context(context: dict, by_id: dict, render: RenderOptions, index
     prune_page_context 와 같은 짜임(앞쪽 표의 범위 안내 + 같은 쪽 조각 + 다음 쪽 이어짐)으로 다시 만든다.
     DEFAULT_RENDER 로 부르면 원래 글과 같다. 쪽 묶음이 아닌 근거(청크 그대로·표 사실)는 그대로 돌려준다.
     다만 index 가 있고 render 가 표 행을 다시 쓰면, 청크 글 그대로인 표 행 근거(표 사실 확인)는 행 줄만 바꾼다.
+    표 행의 각주 번호는 이 묶음에 든 청크 전부(앞쪽 안내·다음 쪽 이어짐 포함)의 각주 줄로 잇고, 빠진 각주 줄은 이 쪽
+    행에만 더한다(context_footnotes).
     """
     ids = context.get("context_chunk_ids") or []
     if not ids:
@@ -821,7 +922,8 @@ def render_page_context(context: dict, by_id: dict, render: RenderOptions, index
         return context
     key = page_of(context)
     chunks = [by_id[i] for i in ids if i in by_id]
-    text = render_members([c for c in chunks if page_of(c) == key], render, index)[0]
+    footnotes = context_footnotes(chunks, index, render, key) if index is not None else None
+    text = render_members([c for c in chunks if page_of(c) == key], render, index, footnotes)[0]
     lead = [f"(PDF {c['page_pdf']}쪽에서 이어지는 표의 안내) {_body(c)}"
             for c in chunks if page_of(c) != key and c["page_pdf"] < key[1]]
     if lead:
@@ -829,6 +931,6 @@ def render_page_context(context: dict, by_id: dict, render: RenderOptions, index
     following = [c for c in chunks if page_of(c) != key and c["page_pdf"] > key[1]]
     if following:
         anchor = by_id.get(context["chunk_id"]) or context
-        text += f"\n(같은 절이 PDF {key[1] + 1}쪽으로 이어짐) " + " ".join(_continued(c, anchor, render, index)
+        text += f"\n(같은 절이 PDF {key[1] + 1}쪽으로 이어짐) " + " ".join(_continued(c, anchor, render, index, footnotes)
                                                                     for c in following)
     return {**context, "text": text}

@@ -84,6 +84,14 @@ retrieval:
   # true = 쪽이 바뀌며 끊긴 표 행 앞에 "(PDF n쪽 '행 이름' 행에서 이어짐)", 앞쪽 행 뒤에 "(PDF n쪽으로 이어짐)"을 쓰고,
   # 앞쪽 행 끝의 값 없는 모델 묶음('• (A/B)')을 이어지는 값 앞에 다시 쓴다. false = 지금과 같음.
   context_row_continuation: false
+  # 표 칸의 각주 번호(2026-11-26 실험). 값·이름 뒤에 한 칸 띄운 한 자리 숫자('3mm 2', '예 2', '팩스 1')를, 그 번호의
+  # 각주 줄('주2) …')이 보내는 근거의 같은 표(절·소제목)에 있을 때만 '3mm (주2)'로 쓴다. 각주 줄이 없으면 숫자 그대로.
+  # 위 표 행 줄 방식(text·cells·labeled) 모두에 쓴다. false = 지금과 같음.
+  context_footnote_marks: false
+  # 0 보다 크면 보내는 표 행의 각주 번호 가운데 근거에 각주 줄이 없는 것(글자 수 한도로 빠진 각주 조각)을 같은 쪽·같은
+  # 절·소제목의 그 각주 줄로 행 뒤에 더한다(근거 쪽의 행에만, 근거 묶음마다 이 글자 수까지. 청크·인용 목록은 그대로).
+  # 0 = 끔(지금과 같음).
+  context_footnote_chars: 0
   route_by_document: true
   # 빠른 설정 가이드 2종(QSG-INKJET-CVT830, QSG-LASER-CVL2480 — 공지 #714)을 같은 제품군 설명서와 함께 검색한다.
   # true = 가이드도 검색. data/processed/companion_chunks.jsonl 이 있어야 한다. 없으면 서버가 시작할 때 오류로 멈춘다

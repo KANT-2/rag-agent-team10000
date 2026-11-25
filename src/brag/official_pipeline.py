@@ -89,6 +89,11 @@ def _validate_retrieval_config(cfg: dict) -> None:
     if not isinstance(cfg.get("context_row_continuation", False), bool):
         raise ValueError(
             f"retrieval.context_row_continuation 는 boolean 이어야 합니다: {cfg['context_row_continuation']!r}")
+    if not isinstance(cfg.get("context_footnote_marks", False), bool):
+        raise ValueError(f"retrieval.context_footnote_marks 는 boolean 이어야 합니다: {cfg['context_footnote_marks']!r}")
+    value = cfg.get("context_footnote_chars", 0)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"retrieval.context_footnote_chars 는 0 이상의 정수여야 합니다: {value!r}")
     for key in {
         "bm25_k1", "spec_label_weight", "spec_label_default_weight", "spec_label_procedure_weight",
         "spec_label_row_match_weight", "procedure_step_boost", "compound_part_weight", "query_expansion_weight",
@@ -1348,12 +1353,15 @@ def _budget_context_indices(question: str, contexts: list[dict], models: list[st
 
 def _render_options() -> RenderOptions:
     """보낼 근거 글의 표시 방식(retrieval.context_tag_runs·context_scope_source_names·context_table_cells·
-    context_row_continuation). 모두 기본값이면 DEFAULT_RENDER(지금과 같은 글자)."""
+    context_row_continuation·context_footnote_marks·context_footnote_chars). 모두 기본값이면 DEFAULT_RENDER
+    (지금과 같은 글자)."""
     cfg = CONFIG["retrieval"]
     return RenderOptions(tag_runs=cfg.get("context_tag_runs", "off"),
                          source_names=cfg.get("context_scope_source_names", True),
                          table_cells=cfg.get("context_table_cells", "text"),
-                         row_continuation=cfg.get("context_row_continuation", False))
+                         row_continuation=cfg.get("context_row_continuation", False),
+                         footnote_marks=cfg.get("context_footnote_marks", False),
+                         footnote_chars=cfg.get("context_footnote_chars", 0))
 
 
 def _generate_grounded(question: str, contexts: list[dict], models: list[str], trace: Trace) -> dict:
