@@ -21,7 +21,8 @@ from .context_builder import (PageIndex, alternative_table_rows, build_page_cont
                               matching_page_chunks, named_table_rows, page_hits, page_of, scoped_table_rows,
                               prune_page_context)
 from .manual_facts import find_manual_comparison, find_manual_fact
-from .models import catalog, companion_documents, detect_models, documents_for, official_document_ids, strip_models
+from .models import (catalog, companion_documents, detect_models, documents_for, official_document_ids,
+                     primary_document, strip_models)
 from .openai_models import OpenAIEmbedder, OpenAIResponseGenerator
 from .retrieval import BM25Retriever, VectorRetriever, load_chunks, rrf_fuse
 from .support_scope import apply_family_scope_notes, supported_scope_exclusion
@@ -630,6 +631,23 @@ def _same_page_procedure(anchor: dict, chunks: list[dict], model: str) -> dict |
     return None
 
 
+def _same_page_model_variant(anchor: dict, chunks: list[dict], model: str) -> dict | None:
+    """같은 절의 모델별 본문에서 질문 모델에 해당하는 청크를 찾는다(설명서만).
+
+    빠른 설정 가이드의 모델별 단계는 context_builder.asked_model_variants 가 다른 쪽까지 보고 고른다(PR #33).
+    여기서 같은 쪽 조각으로 먼저 바꾸면 그 선택이 막혀 앞쪽 단계가 빠지므로 가이드 청크는 건드리지 않는다.
+    """
+    if (anchor.get("chunk_type") != "text" or anchor.get("models_source") != "model_group"
+            or model in (anchor.get("applicable_models") or ()) or not anchor.get("section_path")
+            or primary_document(anchor.get("document_id")) != anchor.get("document_id")):
+        return None
+    return next((chunk for chunk in chunks if chunk.get("chunk_type") == "text"
+                 and chunk.get("models_source") == "model_group"
+                 and chunk.get("section_path") == anchor["section_path"]
+                 and chunk.get("subsection") == anchor.get("subsection")
+                 and model in (chunk.get("applicable_models") or ())), None)
+
+
 def _exact_value_chunk(chunks: list[dict], values: set[str], targets: list[str]) -> str | None:
     """질문에 나온 오류 코드나 버전·네트워크 값이 적힌 같은 쪽 문단을 남긴다."""
     models = set(targets)
@@ -703,7 +721,7 @@ def _complete_alternative_citation(contexts: list[dict], used: list[int], answer
 
 def _direct_specification(question: str, model: str, contexts: list[dict]) -> tuple[int, str, str] | None:
     """단일 제원의 원문 표 값이 하나로 정해질 때 근거와 값을 반환한다."""
-    if not _is_spec_question(question) or _compound_parts(question):
+    if not _is_spec_question(question) or _compound_parts(question) or ROW_NEGATIVE_QUESTION.search(question):
         return None
     asked = _asked_words(question, model)
     modes = _mode_names(question)
@@ -724,7 +742,7 @@ def _direct_specification(question: str, model: str, contexts: list[dict]) -> tu
             if _outside_limited_subtable(context, model, limited):
                 continue
         label = " ".join(cells[0].split())
-        value = " ".join(cells[1].split())
+        value = _row_value_for(cells[1], model)
         # 질문이 행 제목·소절 이름에 없는 조건을 더 말하면(예: 스캐너 사양의 '스캔 너비'에 '팩스') 그 행의 값이 아니다.
         named = [*sum(_row_label_words((label,)), []), *_subtable_words(context)]
         if not all(_row_covers(word, named, value, modes) for word in asked):
@@ -741,7 +759,8 @@ def _direct_specification(question: str, model: str, contexts: list[dict]) -> tu
 
 ROW_FOOTNOTE_MARKS = re.compile(r"(?:\s+\d)+\s*$")           # 행 제목 끝의 각주 번호: '인쇄 2', '전원 Off 2 3 4'
 ROW_PARENTHESES = re.compile(r"\(([^)]*)\)")
-ROW_WORD = re.compile(r"[가-힣]+|[A-Za-z][A-Za-z0-9.\-/]*[A-Za-z0-9]|[A-Za-z]")
+ROW_WORD = re.compile(r"[가-힣]+|[A-Za-z0-9][A-Za-z0-9.\-/]*[A-Za-z0-9]|[A-Za-z0-9]")
+ROW_NEGATIVE_QUESTION = re.compile(r"\b(?:없\w*|않\w*|아닌|아니면|안)\b")
 ROW_MODEL_GROUP = re.compile(r"\(([A-Z0-9/ \-]+)\)\s*(.*)")    # '(A/B) 값' — 값 칸의 모델별 묶음 하나
 ROW_MODEL_NAME = re.compile(r"\b[A-Z]{2,4}-[A-Z]?\d{3,4}")
 # 소절 머리말이 기능을 한 계열로 제한하는 문장. 예: '이 기능은 MFC 모델에서 사용할 수 있습니다.'
@@ -770,9 +789,9 @@ def _subtable_words(chunk: dict) -> list[str]:
 
 
 def _question_words(question: str, model: str) -> list[str]:
-    """질문의 내용어(모델명·숫자 제외)."""
+    """모델명만 빼고 행을 구분하는 번호와 수치 조건은 보존한다."""
     text = strip_models(question).replace(model, " ")
-    return [word for word in query_words(text) if not word.isdigit()]
+    return query_words(text)
 
 
 def _asked_words(question: str, model: str) -> list[str]:
@@ -810,11 +829,15 @@ def _outside_limited_subtable(chunk: dict, model: str, limited: dict[tuple[str, 
 
 def _said(label: str, words: list[str]) -> bool:
     """행 제목 단어가 질문에 있는가. 붙여 쓴 질문 단어('소비전력')는 제목 단어를 품고 있으면 된다."""
+    if re.search(r"\d", label):
+        return label in words
     return any(label == word or (len(label) >= 2 and label in word) for word in words)
 
 
 def _covered(word: str, labels: list[str]) -> bool:
     """질문 단어가 행 제목 단어들 안에 있는가."""
+    if re.search(r"\d", word):
+        return word in labels
     return any(word == label or (len(label) >= 2 and label in word) or (len(word) >= 2 and word in label)
                for label in labels)
 
@@ -824,7 +847,7 @@ def _mode_names(question: str) -> list[str]:
     return [name.casefold() for name in MODE_NAME.findall(question)]
 
 
-def _row_covers(word: str, labels: list[str], value: str, modes: list[str]) -> bool:
+def _row_covers(word: str, labels: list[str], value: str | None, modes: list[str]) -> bool:
     """질문 단어가 이 행의 제목·괄호·소절 이름 단어(labels)에 있는가.
 
     조건어는 값 칸이 같은 말을 쓸 때도 맞는다(질문 '최대 몇 매' ↔ 값 '최대 150매').
@@ -870,10 +893,10 @@ def _row_value_for(value: str, model: str, *, listed_only: bool = False) -> str 
     return picked[0]
 
 
-def _refused_spec_row(question: str, model: str, contexts: list[dict]) -> tuple[int, str, str, list[str]] | None:
-    """생성 모델이 거부한 단일 사양 질문 구제(아래 _spec_row_match 의 결과에서 청크를 뺀 값)."""
+def _refused_spec_row(question: str, model: str, contexts: list[dict]) -> tuple[int, str, str, list[str], str] | None:
+    """생성 모델이 거부한 단일 사양 질문 구제: 아래 _spec_row_match 의 결과에서 원본 행 청크 대신 그 ID를 돌려준다."""
     match = _spec_row_match(question, model, contexts)
-    return None if match is None else match[:4]
+    return None if match is None else (*match[:4], match[4]["chunk_id"])
 
 
 def _spec_row_match(question: str, model: str, contexts: list[dict]) -> tuple[int, str, str, list[str], dict] | None:
@@ -881,9 +904,9 @@ def _spec_row_match(question: str, model: str, contexts: list[dict]) -> tuple[in
 
     - 행 제목의 필수 단어가 모두 질문에 있고(예: '소비 전력 (평균) | 피크' → 소비·전력·피크),
     - 질문의 내용어가 모두 그 행 제목(괄호 안 포함)·소절 이름이나 일반 수식어에 속하며,
-      조건어('최대'·'평균'·'모드' 등)는 행 제목·괄호·소절 이름이나 그 행의 값 칸에 같은 말이 있어야 하고
+      조건어('최대'·'평균'·'모드' 등)는 행 제목·괄호·소절 이름이나 대상 모델의 값에 같은 말이 있어야 하고
       (예: '최대 인쇄 소비 전력'은 '소비 전력 (평균) | 인쇄' 행이 아니다),
-    - 그 행이 질문 모델에 적용되고 값이 하나로 정해질 때만 (근거 번호, 행 제목, 값, 각주)를 돌려준다.
+    - 그 행이 질문 모델에 적용되고 값이 하나로 정해질 때만 (쪽 근거 번호, 행 제목, 값, 각주, 원본 행 청크)를 돌려준다.
 
     행 제목은 검색된 문서의 사양표 전체에서 겨룬다(검색에 안 잡힌 쪽에 같은 제목의 다른 값이 있으면 구제하지 않는다).
     가장 잘 맞는 행의 값을 정할 수 없으면 덜 맞는 행으로 내려가지 않는다. 쓰지 않는 행:
@@ -891,6 +914,8 @@ def _spec_row_match(question: str, model: str, contexts: list[dict]) -> tuple[in
     다른 행들의 머리 칸만 가진 행(쪽이 넘어가며 잘린 행 포함). 절차 질문·복합 질문은 다루지 않는다.
     """
     if not _is_spec_question(question) or _is_procedure_question(question) or _compound_parts(question):
+        return None
+    if ROW_NEGATIVE_QUESTION.search(question):
         return None
     words = _question_words(question, model)
     needed = _asked_words(question, model)
@@ -923,16 +948,16 @@ def _spec_row_match(question: str, model: str, contexts: list[dict]) -> tuple[in
         core, optional = _row_label_words(labels)
         if len(core) < 2 or not all(_said(label, words) for label in core):
             continue
-        if not all(_row_covers(word, [*core, *optional, *_subtable_words(chunk)], value, modes) for word in needed):
+        model_value = _row_value_for(value, model, listed_only=chunk.get("models_source") == "unresolved")
+        if not all(_row_covers(word, [*core, *optional, *_subtable_words(chunk)], model_value, modes) for word in needed):
             continue
         matched = sum(_said(label, words) for label in optional)
         score = len(core) + matched - (len(optional) - matched)
         if best is None or score > best:
             best, top = score, []
         if score == best:
-            top.append((chunk, labels, value))
-    values = {_row_value_for(value, model, listed_only=chunk.get("models_source") == "unresolved")
-              for chunk, _, value in top}
+            top.append((chunk, labels, model_value))
+    values = {value for _, _, value in top}
     if len(values) != 1 or None in values:
         return None
     for chunk, labels, _ in top:
@@ -1072,7 +1097,8 @@ def retrieve(question: str, found: dict, trace: Trace, *, manual_chunk: dict | N
     ranked = balance_documents(ranked, by_id, documents, cfg["final_k"])
     ranked = balance_models(ranked, by_id, found["targets"], cfg["final_k"], int(cfg.get("model_balance_min", 0) or 0))
     final = [dict(item) for item in ranked[:cfg["final_k"]]]
-    procedure_model = found["targets"][0] if len(found["targets"]) == 1 and _is_procedure_question(question) else None
+    single_model = found["targets"][0] if len(found["targets"]) == 1 else None
+    procedure_model = single_model if _is_procedure_question(question) else None
     exact_values = set(EXACT_MANUAL_VALUE.findall(rewritten or question))
     asks_for_alternative = parts and re.search(r"안\s*(?:되|돼)면|불가하면|못하면|없으면", parts[-1])
     for rank, item in enumerate(final, 1):
@@ -1084,6 +1110,11 @@ def retrieve(question: str, found: dict, trace: Trace, *, manual_chunk: dict | N
         # 같은 쪽에서 함께 걸린 청크(원래 RRF 순위 순). 생성 근거를 쪽 단위로 넓힐 때 중심으로 쓴다.
         page = page_of(chunk)
         item["page_hits"] = hits.get(page, [item["chunk_id"]])
+        if single_model and chunk.get("models_source") == "model_group" and chunk.get("chunk_type") == "text":
+            variant = _same_page_model_variant(chunk, _page_index().pages[page], single_model)
+            if variant is not None:
+                item["context_anchor_id"] = variant["chunk_id"]
+                item["page_hits"] = [cid for cid in item["page_hits"] if cid != item["chunk_id"]]
         if part_rankings and chunk.get("chunk_type") == "table_row":
             page_chunks = _page_index().pages[page]
             scoped = scoped_table_rows(page_chunks, item["page_hits"], found["targets"], question)
@@ -1168,6 +1199,52 @@ def _generation_context_count(question: str, contexts: list[dict], models: list[
     return min(6 if _is_spec_question(question) else 8, count)
 
 
+def _comparison_row_key(context: dict) -> tuple[str, tuple[str, ...]] | None:
+    """두 매뉴얼에서 같은 사양 소절과 행 이름을 찾을 때 쓰는 키."""
+    if context.get("chunk_type") != "table_row" or not _in_spec_section(context):
+        return None
+    subsection = " ".join((context.get("subsection") or "").split()).removesuffix("참고").strip()
+    cells = list((context.get("cells") or {}).values())
+    labels = tuple(ROW_FOOTNOTE_MARKS.sub("", cell).strip() for cell in cells[:-1] if cell)
+    return (subsection, labels) if subsection and labels else None
+
+
+def _exclude_competing_spec_rows(question: str, model: str, contexts: list[dict], by_id: dict) -> list[dict]:
+    """한 기능 아래 나열된 두 표 항목에 근거가 있으면 다른 소절의 동명 행을 제외한다."""
+    question = " ".join(question.casefold().split())
+    keyed = [(context, key) for context in contexts if (key := _comparison_row_key(context))]
+    omitted = set()
+    limited = None
+    for source, (section, labels) in keyed:
+        scope = section.removesuffix("사양").strip()
+        if len(scope) < 2 or scope.casefold() not in question or len(labels) != 1:
+            continue
+        members = [by_id[cid] for cid in source.get("context_chunk_ids", ()) if cid in by_id]
+        supported = {key for row in members if model in (row.get("applicable_models") or ())
+                     and row.get("models_source") != "unresolved" and (key := _comparison_row_key(row))}
+        if (section, labels) not in supported or len(supported) < 2:
+            continue
+        for other, (other_section, other_labels) in keyed:
+            other_scope = other_section.removesuffix("사양").strip()
+            if (section == other_section or len(other_labels) != 1 or other_labels == labels
+                    or not other_scope or other_scope.casefold() in question
+                    or (section, other_labels) not in supported):
+                continue
+            scope_text, left, right = map(re.escape, (scope.casefold(), labels[0].casefold(), other_labels[0].casefold()))
+            connector = r"\s*(?:와|과|및|·|,|랑)\s*"
+            pair = rf"\b{scope_text}\s+(?:{left}{connector}{right}|{right}{connector}{left})(?:은|는|을|를|이|가)?(?=\W|$)"
+            if not re.search(pair, question):
+                continue
+            other_rows = [by_id[cid] for cid in other.get("context_chunk_ids", ()) if cid in by_id]
+            if any(other_key != (other_section, other_labels) and " ".join(other_key[1]).casefold() in question
+                   for row in other_rows if (other_key := _comparison_row_key(row))):
+                continue
+            limited = _family_limited_subtables() if limited is None else limited
+            if not _outside_limited_subtable(source, model, limited):
+                omitted.add(other["chunk_id"])
+    return [context for context in contexts if context["chunk_id"] not in omitted]
+
+
 def _budget_context_indices(question: str, contexts: list[dict], models: list[str]) -> list[int]:
     """Keep the strongest retrieval results and fill remaining slots with question-matched pages."""
     if len(models) != 1 or _compound_parts(question) or COMPOUND_CONTEXT_HINT.search(question):
@@ -1203,6 +1280,17 @@ def _budget_context_indices(question: str, contexts: list[dict], models: list[st
             pool.remove(scoped[0])
         if len(selected) == limit:
             return sorted(selected)
+    if len(documents_for(models)) > 1:
+        keys = [_comparison_row_key(context) for context in contexts]
+        preferred = {key for key in keys[:3] if key is not None}
+        covered_tables = {(contexts[i].get("document_id"), keys[i]) for i in selected}
+        peer = next((i for i, context in enumerate(contexts) if i in pool and keys[i] in preferred
+                     and (context.get("document_id"), keys[i]) not in covered_tables
+                     and set(models).intersection(context.get("anchor_applicable_models",
+                                                              context.get("applicable_models")) or ())), None)
+        if peer is not None:
+            selected.append(peer)
+            pool.remove(peer)
     while len(selected) < limit:
         covered = set().union(*(body_matches[i] for i in selected))
         index = max(pool, key=lambda i: (
@@ -1348,6 +1436,8 @@ def answer(question: dict, trace: Trace) -> dict:
 
     _, by_id = _chunks()
     contexts = [{**fact.chunk, "prepared_answer": fact.answer}] if fact else _contexts(final, by_id, found["targets"])
+    if not lookup and len(found["targets"]) == 1 and CONFIG["generation"].get("context_profile") == "budget":
+        contexts = _exclude_competing_spec_rows(text, found["targets"][0], contexts, by_id)
     partial_index = None
     if partial_fact:
         source_id = partial_fact.chunk["chunk_id"]
@@ -1386,6 +1476,7 @@ def answer(question: dict, trace: Trace) -> dict:
         generated = _generate_grounded(
             remaining_question if partial_index else text, contexts, found["targets"], trace,
         )
+    restored_spec_chunk = None
     if fact:
         if generated["status"] != "answered" or generated["answer"] != fact.answer or generated["used_evidence"] != [1]:
             generated.update(
@@ -1422,7 +1513,10 @@ def answer(question: dict, trace: Trace) -> dict:
                     issues=[*generated.get("issues", []), "direct_specification_restored"],
                 )
             elif (row := _refused_spec_row(text, model, contexts)) is not None:
-                number, label, value, notes = row
+                number, label, value, notes, row_id = row
+                restored_spec_chunk = by_id[row_id]
+                if trace.retrieval is not None:
+                    trace.retrieval["restored_spec_chunk_id"] = row_id
                 generated.update(
                     status="answered",
                     answer=" ".join([f"{model}의 {label} 항목은 {value}입니다.", *notes]),
@@ -1441,7 +1535,7 @@ def answer(question: dict, trace: Trace) -> dict:
         )
         anchors, supplementary = [], []
         for index in used:
-            context = cited_from[index - 1]
+            context = restored_spec_chunk if restored_spec_chunk is not None else cited_from[index - 1]
             for citation in _citations_for_context(context, by_id):
                 if citation["chunk_id"] == context["chunk_id"]:
                     anchors.append(citation)

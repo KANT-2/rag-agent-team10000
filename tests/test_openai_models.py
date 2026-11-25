@@ -142,6 +142,21 @@ class OpenAIModels(unittest.TestCase):
         self.assertIn("WPS 메뉴도 알려주세요", prompt)
         self.assertIn("Wi-Fi > WPS", prompt)
 
+    def test_identical_short_answers_keep_each_topic(self):
+        from brag.openai_models import _parse_answer_items
+
+        items = [
+            {"topic": "MFC-L2805DW 유선 LAN", "status": "answered", "answer": "지원합니다.", "used_evidence": [1]},
+            {"topic": "MFC-L2885DW 유선 LAN", "status": "answered", "answer": "지원합니다.", "used_evidence": [2]},
+        ]
+        result = _parse_answer_items(json.dumps({"items": items}), 2)
+        self.assertEqual(result["status"], "answered")
+        self.assertEqual(result["used_evidence"], [1, 2])
+        self.assertEqual(result["answer"].splitlines(), [
+            "MFC-L2805DW 유선 LAN — 지원합니다.",
+            "MFC-L2885DW 유선 LAN — 지원합니다.",
+        ])
+
     def test_part_status_and_evidence_are_independent_of_order(self):
         unknown = {"topic": "현재 토너 잔량", "status": "no_evidence",
                    "answer": "20%라고 추정됩니다.", "used_evidence": [2]}

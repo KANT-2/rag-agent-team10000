@@ -342,6 +342,26 @@ class ScopedTableRows(unittest.TestCase):
         found = named_table_rows(rows, rows[0], "급지 슬롯에 광택지를 몇 장까지 넣나요?")
         self.assertEqual(found, ["photo"])
 
+    def test_parallel_table_items_keep_each_requested_row_in_scope(self):
+        from brag.context_builder import named_table_rows
+
+        def row(cid, heading, field, models=("MFC-T930DW",), subsection="저장 사양"):
+            return {"chunk_id": cid, "chunk_type": "table_row", "section_path": ["부록", "사양"],
+                    "subsection": subsection, "applicable_models": models,
+                    "cells": {"col1": heading, "col2": field, "col3": "시험용 값"}}
+
+        anchor = row("transmit-format", "팩스 전송", "지원 형식")
+        rows = [
+            anchor,
+            row("receive-color", "팩스 수신", "색상"),
+            row("receive-format", "팩스 수신", "지원 형식"),
+            row("other-model", "팩스 수신", "지원 형식", models=("MFC-L2805DW",)),
+            row("other-subsection", "팩스 수신", "지원 형식", subsection="인쇄 사양"),
+        ]
+        self.assertEqual(named_table_rows(rows, anchor, "팩스 전송·수신 지원 형식은?"),
+                         ["transmit-format", "receive-format"])
+        self.assertEqual(named_table_rows(rows, anchor, "팩스 전송 지원 형식은?"), ["transmit-format"])
+
 
 if __name__ == "__main__":
     unittest.main()

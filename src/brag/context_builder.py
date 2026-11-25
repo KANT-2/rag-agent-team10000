@@ -73,7 +73,25 @@ def named_table_rows(page_chunks: list[dict], anchor: dict, question: str) -> li
         rows.append((chunk["chunk_id"], names))
     counts = Counter(name for _, names in rows for name in names)
     folded_question = question.casefold()
-    return [cid for cid, names in rows if any(counts[name] == 1 and name in folded_question for name in names)]
+    named = [cid for cid, names in rows if any(counts[name] == 1 and name in folded_question for name in names)]
+    if len(anchor_cells) < 3:
+        return named
+    field = list(anchor_cells.values())[-2]
+    subject = set(re.findall(r"[가-힣A-Za-z]{2,}", group.casefold()))
+    asked = set(re.findall(r"[가-힣A-Za-z]{2,}", folded_question))
+    if not field or len(field.split()) < 2 or field.casefold() not in folded_question or not (asked & subject):
+        return named
+    models = set(_models(anchor))
+    for chunk in page_chunks:
+        cells = list((chunk.get("cells") or {}).values())
+        if (chunk.get("chunk_type") != "table_row" or len(cells) != len(anchor_cells)
+                or not cells[0] or cells[0] == group or cells[-2] != field or _group(chunk) != _group(anchor)
+                or models.isdisjoint(_models(chunk))):
+            continue
+        sibling = set(re.findall(r"[가-힣A-Za-z]{2,}", cells[0].casefold()))
+        if asked & (sibling - subject):
+            named.append(chunk["chunk_id"])
+    return named
 
 
 def alternative_table_rows(page_chunks: list[dict], anchor: dict, question: str, targets: list[str]) -> list[str]:
