@@ -24,6 +24,7 @@ from brag.models import detect_models  # noqa: E402
 
 API_URL = os.environ.get("BRAG_SCREEN_API", "http://127.0.0.1:8002").rstrip("/")
 REQUEST_TIMEOUT_S = 60
+MAX_QUESTION_CHARS = 400  # 한 번에 질문 하나. 여러 문항을 붙여 넣으면 모델 출력 한도를 넘어 서버 오류가 난다.
 
 DOC_NAME = {
     "MAN-INKJET-CVT830": "잉크젯 사용자 설명서",
@@ -101,8 +102,12 @@ with left:
     st.session_state.question = st.text_area("모델명을 포함해 질문하세요", value=st.session_state.question, height=110,
                                              label_visibility="collapsed",
                                              placeholder="예: MFC-L2805DW에 NFC가 있나요?")
+    typed = st.session_state.question.strip()
+    too_long = "\n" in typed or len(typed) > MAX_QUESTION_CHARS
+    if too_long:
+        st.warning(f"질문은 한 번에 하나씩 입력해 주세요. 줄바꿈이 있거나 {MAX_QUESTION_CHARS}자를 넘으면 보내지 않습니다.")
     if st.button("질문하기", type="primary", use_container_width=True,
-                 disabled=not (connected and st.session_state.question.strip())):
+                 disabled=not (connected and typed) or too_long):
         with st.spinner("매뉴얼을 검색하고 답변을 만드는 중…"):
             st.session_state.result = {"question": st.session_state.question.strip(),
                                        **ask(st.session_state.question.strip())}
