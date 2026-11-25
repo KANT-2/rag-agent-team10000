@@ -11,6 +11,8 @@ generation:
   reasoning_effort: none
   temperature: 0
   max_output_tokens: 1200
+  # 단일 사양 질문이 사양표 한 행과 정확히 맞으면 그 행만 짧게 확인 호출(2026-11-25 실험). false = 끔.
+  spec_row_first: true
   timeout_s: 45
 embedding:
   model: text-embedding-3-small

@@ -1790,3 +1790,4 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
 - 변경: budget 압축 프롬프트의 범위 표시 축약·절 경로 2단계(`openai_models.py`), 순위별 청크 가지치기 `prune_page_context`(`context_builder.py`, `official_pipeline.py`), 설정 `context_prune_from_rank: 1`, 테스트 3개. 보고서 `reports/1125_context_pruning.md`
 - 실측(개발용 112, 시험용 미사용, 블라인드 AI 채점): 토큰 2,854 → 2,514(−11.9%), 답변 97.8% → 96.4%(차이 문항은 재실행에서 편차로 확인), P95 3.72 → 3.40초. 전체 테스트 290개 통과
 - 판단(제안): 리그 환산 ±1~1.5점으로 효과가 작다. 오늘 제출에는 넣지 않는다.
+- 추가(같은 브랜치): 표 직답 우선 `spec_row_first: true`. 개발용 112문항 중 2문항만 해당, 실측 DEV-03 1,377→255토큰, DEV-05 1,605→303토큰(모두 정답). 전체 절감 약 1%로 작다.
