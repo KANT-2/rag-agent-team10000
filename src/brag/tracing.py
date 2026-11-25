@@ -74,17 +74,20 @@ class Trace:
         return min(limit, remaining)
 
     def add_call(self, model: str, input_tokens: int, output_tokens: int,
-                 cost_usd: float | None = None, measured: bool = True, purpose: str = "generation") -> None:
+                 cost_usd: float | None = None, measured: bool = True, purpose: str = "generation",
+                 request_id: str | None = None) -> None:
         """과금되는 모델 호출 1회를 기록한다.
 
         measured=False 는 API가 토큰 수를 주지 않아 추정한 값이라는 뜻이다.
         cost_usd 를 생략하면 configs/eval.yaml 의 단가로 계산한다.
+        request_id 는 공급자 응답 ID(없으면 None)다. RAG League 공지(11/25)에 따라 호출 시각과 함께 보관한다.
         """
         with self._lock:
             self.calls.append({
                 "model": model, "purpose": purpose,
                 "input_tokens": int(input_tokens), "output_tokens": int(output_tokens),
                 "cost_usd": cost_usd, "measured": bool(measured),
+                "request_id": request_id, "called_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
             })
 
     def snapshot(self) -> dict:

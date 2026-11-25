@@ -186,6 +186,28 @@ def _build_response(result: dict, trace: Trace) -> InvokeResponse:
     return response
 
 
+USAGE_LOG = ROOT / "logs" / "usage_calls.jsonl"
+
+
+def _log_usage(request_id: str, trace: Trace) -> None:
+    """RAG League 공지(11/25): 호출별 공급자 요청 ID·호출 시각·사용량을 팀이 보관한다.
+    질문·답변·근거 원문과 키는 남기지 않는다. 기록 실패가 응답을 막지는 않는다."""
+    try:
+        USAGE_LOG.parent.mkdir(parents=True, exist_ok=True)
+        with USAGE_LOG.open("a", encoding="utf-8") as f:
+            for index, call in enumerate(trace.snapshot()["calls"], 1):
+                f.write(json.dumps({
+                    "request_id": request_id, "call_index": index,
+                    "provider_request_id": call.get("request_id"),
+                    "internal_call_id": f"{request_id}#{index}" if not call.get("request_id") else None,
+                    "called_at": call.get("called_at"), "model": call["model"], "purpose": call.get("purpose"),
+                    "input_tokens": call["input_tokens"], "output_tokens": call["output_tokens"],
+                    "total_tokens": call["input_tokens"] + call["output_tokens"],
+                }, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
 @app.post("/agent/invoke", response_model=InvokeResponse)
 async def invoke(request: InvokeRequest) -> InvokeResponse:
     trace = Trace(deadline=time.monotonic() + REQUEST_TIMEOUT_S)
@@ -221,3 +243,7 @@ async def invoke(request: InvokeRequest) -> InvokeResponse:
             status_code=500,
             detail="agent request failed",
         ) from exc
+
+    finally:
+        # 실패·시간 초과 요청도 이미 쓴 호출은 기록한다.
+        _log_usage(request.request_id, trace)

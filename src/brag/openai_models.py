@@ -315,7 +315,9 @@ class OpenAIResponseGenerator:
         if type(input_tokens) is not int or input_tokens <= 0 or type(output_tokens) is not int or output_tokens < 0:
             raise GenerationError("OpenAI 응답에 유효한 입력·출력 사용량이 없습니다.")
         served_model = getattr(response, "model", self.model)
-        trace.add_call(served_model, input_tokens, output_tokens, purpose="generation", measured=True)
+        provider_id = getattr(response, "id", None)
+        trace.add_call(served_model, input_tokens, output_tokens, purpose="generation", measured=True,
+                       request_id=provider_id if isinstance(provider_id, str) else None)
 
         if getattr(response, "status", "completed") != "completed":
             raise GenerationError(f"OpenAI 응답이 완료되지 않았습니다: {getattr(response, 'status', None)}")

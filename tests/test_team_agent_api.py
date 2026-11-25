@@ -352,5 +352,37 @@ class CitationPriorityRegression(unittest.TestCase):
         self.assertEqual(captured["result"]["citations"], [])
 
 
+class UsageCallLog(unittest.TestCase):
+    """RAG League 공지(11/25): 호출별 공급자 요청 ID·시각·사용량을 원문 없이 보관한다."""
+
+    def test_log_has_provider_id_time_and_tokens_but_no_text(self):
+        import json
+        import tempfile
+        import app.team_agent_api as api
+
+        def answer_with_id(question, trace):
+            out = fake_answer(question, trace)
+            trace.calls.clear()
+            trace.add_call("gpt-6-luna", 1234, 256, request_id="resp_abc")
+            trace.add_call("gpt-6-luna", 10, 5)                       # 공급자 ID가 없는 호출
+            return out
+
+        with tempfile.TemporaryDirectory() as d:
+            log = Path(d) / "usage_calls.jsonl"
+            with patch.object(api, "USAGE_LOG", log), patch("app.team_agent_api.answer", side_effect=answer_with_id):
+                with TestClient(app) as client:
+                    response = client.post("/agent/invoke", json={"question": "MFC-L2805DW 전력?", "request_id": "r-9"})
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()["usage"]["total_tokens"], 1234 + 256 + 10 + 5)   # 모든 호출 합산
+            rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+            text = log.read_text(encoding="utf-8")
+        self.assertEqual([r["provider_request_id"] for r in rows], ["resp_abc", None])
+        self.assertEqual(rows[1]["internal_call_id"], "r-9#2")
+        self.assertTrue(all(r["called_at"] and r["request_id"] == "r-9" for r in rows))
+        self.assertEqual(sum(r["total_tokens"] for r in rows), 1505)
+        self.assertNotIn("전력", text)                                   # 질문·답변 원문은 남기지 않는다
+        self.assertNotIn("920", text)
+
+
 if __name__ == "__main__":
     unittest.main()

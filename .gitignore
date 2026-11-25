@@ -34,3 +34,6 @@ models/
 Thumbs.db
 .vscode/
 .idea/
+
+# Team Agent API 호출 사용량 기록 (공급자 요청 ID·시각·토큰, 원문 없음)
+logs/
