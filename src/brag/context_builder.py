@@ -119,8 +119,12 @@ class PageIndex:
     def __init__(self, chunks: list[dict]):
         self.pos = {c["chunk_id"]: i for i, c in enumerate(chunks)}
         self.pages: dict[tuple[str, int], list[dict]] = defaultdict(list)
+        # (문서, 단계 번호) → 그 단계에서 모델 묶음별로 나뉜 조각(읽는 순서). 빠른 설정 가이드 조각에만 step 이 있다.
+        self.variants: dict[tuple[str, int], list[dict]] = defaultdict(list)
         for c in chunks:
             self.pages[page_of(c)].append(c)
+            if c.get("step") is not None and c.get("models_source") == "model_group":
+                self.variants[(c.get("document_id"), c["step"])].append(c)
 
 
 def _heading(c: dict) -> str:
@@ -260,9 +264,23 @@ def page_hits(fused: list[dict], by_id: dict, depth: int = 50) -> dict[tuple[str
     return hits
 
 
-def continuation_chunks(anchor: dict, key: tuple[str, int], index: "PageIndex", limit_chars: int) -> list[dict]:
+def asked_model_variants(c: dict, targets, index: "PageIndex") -> list[dict]:
+    """빠른 설정 가이드는 한 단계 안에서 모델 묶음마다 조작이 다르다(예: 13단계의 DCP 묶음과 MFC 묶음).
+    c 가 질문 모델이 하나도 없는 묶음의 조각이고 같은 단계에 질문 모델용 묶음이 따로 있으면 그 조각들을 읽는 순서로 돌려준다.
+    설명서 조각, 질문 모델이 들어 있는 묶음, 질문 모델용 묶음이 없는 단계(그 단계가 일부 모델 전용)는 빈 목록이다."""
+    if not targets or c.get("step") is None or c.get("models_source") != "model_group":
+        return []
+    document = c.get("document_id")
+    if primary_document(document) == document or set(targets) & set(_models(c)):
+        return []
+    return [v for v in index.variants.get((document, c["step"]), ()) if set(targets) & set(_models(v))]
+
+
+def continuation_chunks(anchor: dict, key: tuple[str, int], index: "PageIndex", limit_chars: int,
+                        targets=()) -> list[dict]:
     """근거 쪽의 절이 다음 쪽 첫 부분으로 이어지면(같은 절 경로) 그 이어지는 청크를 limit_chars 까지 돌려준다.
-    여러 쪽에 걸친 절차·표에서 뒤쪽 단계가 빠지는 일을 막는다."""
+    여러 쪽에 걸친 절차·표에서 뒤쪽 단계가 빠지는 일을 막는다. targets(질문 모델)가 있으면 가이드의 다른 모델
+    묶음 조각은 건너뛰어, 다음 쪽에 있는 질문 모델용 묶음이 글자 수 한도에 밀려 빠지지 않게 한다."""
     if limit_chars <= 0:
         return []
     doc, page = key
@@ -271,6 +289,8 @@ def continuation_chunks(anchor: dict, key: tuple[str, int], index: "PageIndex", 
     for c in index.pages.get((doc, page + 1), []):
         if tuple(c.get("section_path") or []) != section:
             break  # 다음 쪽이 다른 절로 시작하거나 같은 절이 끝나면 멈춘다
+        if asked_model_variants(c, targets, index):
+            continue
         if out and used + _cost(c) > limit_chars:
             break
         out.append(c)
@@ -290,19 +310,33 @@ def _continued(c: dict, anchor: dict) -> str:
 def build_page_contexts(final: list[dict], by_id: dict, index: PageIndex, page_chars: int = 800,
                         max_hits_per_page: int = 3, notes_chars: int = 300,
                         carry_scope_notes: bool = True, keep_hit_groups: bool = False,
-                        continuation_chars: int = 0, top_pages: int = 0, top_page_chars: int = 0) -> list[dict]:
+                        continuation_chars: int = 0, top_pages: int = 0, top_page_chars: int = 0,
+                        variant_models=()) -> list[dict]:
     """final 의 순서대로 쪽마다 근거 하나. item["page_hits"](같은 쪽의 다른 검색 hit)가 있으면 함께
     중심으로 삼는다. 같은 쪽이 final 에 여러 번 있으면 처음 것 하나로 합친다.
-    continuation_chars > 0 이면 같은 절이 다음 쪽으로 이어질 때 그 앞부분을 덧붙인다(다음 쪽이 따로 근거로 오지 않을 때만)."""
+    continuation_chars > 0 이면 같은 절이 다음 쪽으로 이어질 때 그 앞부분을 덧붙인다(다음 쪽이 따로 근거로 오지 않을 때만).
+    variant_models(질문 모델)가 있으면 빠른 설정 가이드의 다른 모델 묶음 조각을 같은 단계의 질문 모델용 묶음 조각으로
+    바꾼다(asked_model_variants). 질문 모델용 묶음이 다른 쪽에 있으면 그 쪽이 근거가 된다."""
     contexts, done = [], set()
-    final_pages = {page_of(by_id[item["chunk_id"]]) for item in final}
+    anchors = []
     for item in final:
         anchor = by_id[item["chunk_id"]]
+        own = asked_model_variants(anchor, variant_models, index)
+        anchors.append(own[0] if own else anchor)
+    final_pages = {page_of(anchor) for anchor in anchors}
+    for item, anchor in zip(final, anchors):
         key = page_of(anchor)
         if key in done:
             continue
         done.add(key)
         hits = [anchor["chunk_id"]] + [h for h in item.get("page_hits") or [] if h != anchor["chunk_id"]]
+        # 다른 모델 묶음에 걸린 hit 는 같은 쪽의 질문 모델용 묶음 조각으로 바꾼다(같은 쪽에 없으면 뺀다).
+        if variant_models:
+            swapped = []
+            for h in hits:
+                own = asked_model_variants(by_id[h], variant_models, index) if h in by_id else []
+                swapped.extend([v["chunk_id"] for v in own if page_of(v) == key] if own else [h])
+            hits = list(dict.fromkeys(swapped))
         hit_limit = max(max_hits_per_page, item.get("required_context_hits", 0))
         selected_hits = hits[:hit_limit]
         # 상위 top_pages 개 쪽은 top_page_chars 까지 깊게(절차 뒷단계·각주가 잘리지 않게), 나머지는 page_chars 로 얕게.
@@ -312,6 +346,13 @@ def build_page_contexts(final: list[dict], by_id: dict, index: PageIndex, page_c
             hit_groups = {_group(c) for c in members if c["chunk_id"] in selected_hits}
             if hit_groups:
                 members = [c for c in members if _group(c) in hit_groups]
+        if variant_models:   # 글자 수를 채우려고 딸려 온 다른 모델 묶음 조각도 같은 쪽의 질문 모델용 조각으로 바꾼다
+            kept = {}
+            for c in members:
+                own = asked_model_variants(c, variant_models, index)
+                for v in ([v for v in own if page_of(v) == key] if own else [c]):
+                    kept[v["chunk_id"]] = v
+            members = sorted(kept.values(), key=lambda c: index.pos[c["chunk_id"]])
         text, header, source = render_members(members)
         carried = carried_scope_notes(selected_hits, key, index, by_id) if carry_scope_notes else []
         if carried:
@@ -319,7 +360,7 @@ def build_page_contexts(final: list[dict], by_id: dict, index: PageIndex, page_c
             text = "\n".join(dict.fromkeys(lead)) + "\n" + text
         following = []
         if (key[0], key[1] + 1) not in final_pages:
-            following = continuation_chunks(anchor, key, index, continuation_chars)
+            following = continuation_chunks(anchor, key, index, continuation_chars, variant_models)
         if following:
             text += f"\n(같은 절이 PDF {key[1] + 1}쪽으로 이어짐) " + " ".join(_continued(c, anchor) for c in following)
             carried = carried + following

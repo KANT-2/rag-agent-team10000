@@ -1913,3 +1913,21 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
 - 한 일: `origin/main`(`9594a9a`)을 `feat/1125-qsg-documents` 에 병합했다. 충돌은 `eval/README.md` 표의 한 줄뿐이었고 두 줄(`variation_questions_1125.jsonl`, `fresh30_1125_questions.jsonl`)을 모두 남겼다. 코드 충돌은 없다
 - 검증(실측): `python -m unittest discover -s tests` → 339개 통과, `scripts/verify_questions.py`(새 30문항) → 통과 30 / 실패 0
 - 미실행: 실제 API 호출
+
+### 2026-11-25 — Claude (안중섭 요청) · 가이드 근거에 질문한 모델용 조작 순서만 남기기 (브랜치 `feat/1125-qsg-documents`)
+
+목적: 코드 점검(다른 검증 에이전트)에서 나온 문제다. 잉크젯 가이드는 한 단계 안에서 DCP 묶음과 MFC 묶음의 조작이 다른데(6·8·10·11·12·13단계), 가이드를 켰을 때 질문 모델이 아닌 묶음의 조각이 근거로 가는 경우가 있었다. 예: 'MFC-T930DW 수동 무선 연결' 질문에 6쪽 묶음이 DCP 전용 1단계와 7쪽의 DCP 전용 2~4단계만 보내고, 7쪽에 있는 MFC-T930DW용 조각은 어느 근거에도 없었다. 프롬프트의 '적용 모델에 질문 모델이 없으면 미지원' 규칙과 만나면 잘못 답할 수 있다.
+
+**작업 내용과 변경 파일**
+- `src/brag/context_builder.py`: `PageIndex.variants`(문서·단계별 모델 묶음 조각), `asked_model_variants()`, `build_page_contexts(..., variant_models=)`, `continuation_chunks(..., targets=)`. 질문 모델이 없는 묶음의 조각을 같은 단계의 질문 모델용 묶음 조각으로 바꾼다(같은 쪽이면 그 자리에, 다른 쪽이면 그 쪽이 근거가 됨). 다음 쪽 이어 붙이기는 다른 모델 묶음을 건너뛴다
+- `src/brag/official_pipeline.py`: `_contexts(final, by_id, targets)`. 가이드 스위치가 켜져 있을 때만 질문 모델을 넘긴다(꺼져 있으면 기존과 완전히 같다)
+- `tests/test_context_builder.py`(`GuideModelVariants` 7개), `tests/test_official_pipeline.py`(스위치 켬/끔 1개), `docs/data_contract.md` 2.1
+- 바꾸지 않는 경우: 설명서 조각, 질문에 모델이 없을 때, 두 묶음의 모델을 모두 물을 때, 질문 모델용 묶음이 없는 단계(예: MFC 전용 9단계 — '해당 없음'의 근거로 남긴다)
+
+**검증 (실측, 생성 API 호출 없음)**
+- `python -m unittest discover -s tests` → 347개 통과(339 + 새 8)
+- 오프라인 차분(실제 조각·BM25, 임베딩은 대체, 생성기는 가짜): 평가 질문 파일 7개(dev·extended·additional·고난도·새 30·변형 118·heldout — heldout 은 결과가 바뀌는지만 보고 설정을 고르는 데 쓰지 않음) 392문항 + 가이드 단계 제목으로 만든 160문항 = 552문항. 스위치 끔: 근거·프롬프트가 바뀐 문항 0/552. 스위치 켬: 72문항이 바뀌었고 모두 '다른 모델 묶음 조각이 빠짐'이다(평가 질문 8개는 프롬프트가 150~360자 짧아짐, 추가된 조각 없음). 다른 모델 묶음 조각이 근거에 든 문항 72 → 0
+- 위 예시 질문: 수정 전 1번 근거에 DCP 조작만 → 수정 후 공통 안내 + 7쪽의 MFC-T930DW 조작 1~4단계
+
+**미실행**
+- 실제 API 호출(가이드 켠 쪽의 답변 정확도). 임베딩이 대체라 실제 검색 순위는 다를 수 있다
