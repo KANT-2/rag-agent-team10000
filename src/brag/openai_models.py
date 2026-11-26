@@ -13,6 +13,7 @@ from typing import Iterable
 from .generate import (
     ANSWER_SCHEMA, DEFAULT_NO_EVIDENCE_ANSWER, EXPLICIT_MODEL_SOURCES, build_prompt, parse_output,
 )
+from .prompt_compress import alias_prompt, expand_aliases
 from .request_budget import request_timeout_kwargs
 from .models import document_for, primary_document
 from .support_scope import LABEL_MARKS_RE, explicit_feature_scope
@@ -132,6 +133,8 @@ def _compact_prompt(question: str, contexts: list[dict], detected_models: list[s
     lines = [f"질문: {question}", f"질문 모델: {models}"]
     if any(context.get("context_chunk_ids") for context in contexts):
         lines.append("페이지 묶음은 개별 행·문단의 적용 모델과 범위 근거만 사용합니다.")
+    if any(SCOPE_BLOCK.search(context.get("text") or "") for context in contexts):
+        lines.append(SCOPE_BLOCK_NOTE)
     document_labels = {"laser_ko": "레이저", "inkjet_ko": "잉크젯",
                        "laser_qsg_ko": "레이저 빠른 설정 가이드", "inkjet_qsg_ko": "잉크젯 빠른 설정 가이드"}
     for number, context in enumerate(contexts, 1):
@@ -222,7 +225,13 @@ BUDGET_COMPLETE_RULE = (
     "\n값에 붙은 조건·각주·측정 기준·권장 사항, 절차의 시작 전 확인과 실패 시 조치도 쓰고, 미지원이면 근거의 "
     "지원 모델·대체 방법도 쓰세요. 여러 요청은 모두 답하세요.")
 # generation.budget_prompt 의 키(모두 false 면 지금과 같은 글자를 보낸다).
-BUDGET_PROMPT_OPTIONS = ("short_headers", "minimal_no_context", "complete_answers", "scope_crossref")
+# model_alias·model_alias_body(2026-11-26 실험 A): 근거 메타데이터(·본문)의 모델명을 약어로 보내고 답은 정식 이름으로 되돌린다.
+BUDGET_PROMPT_OPTIONS = ("short_headers", "minimal_no_context", "complete_answers", "scope_crossref",
+                         "model_alias", "model_alias_body")
+# 근거 글에 '[범위 Sn 시작: …] … [Sn 종료]' 묶음이 있을 때만 프롬프트에 붙이는 설명(retrieval.context_scope_blocks, 실험 B).
+SCOPE_BLOCK_NOTE = ("[범위 Sn 시작: …]부터 [Sn 종료]까지의 모든 행·글에는 그 머리의 [범위 근거]와 [적용 모델]이 각각 적용됩니다"
+                    "(같은 표시를 행마다 쓰지 않고 한 번만 적은 것. 묶음 번호는 근거마다 새로 셉니다).")
+SCOPE_BLOCK = re.compile(r"\[범위 S\d+ 시작: ")
 
 
 class OpenAIEmbedder:
@@ -336,6 +345,12 @@ class OpenAIResponseGenerator:
             instructions = system + (items if item_output else "")
             if not contexts and self.prompt_options.get("minimal_no_context"):
                 instructions = NO_CONTEXT_SYSTEM_PROMPT   # 출력은 answer() 가 버리고 정해진 거부 문장을 쓴다
+        aliases: dict[str, str] = {}
+        if self.prompt_options.get("model_alias") and contexts and not prepared:
+            models_line = ", ".join(detected_models) if detected_models else "없음"
+            head = "질문: " + question + "\n질문 모델: " + models_line
+            prompt, aliases = alias_prompt(prompt, head,
+                                           body=bool(self.prompt_options.get("model_alias_body")))
         timeout = trace.call_timeout(self.timeout_s)
         timeout = request_timeout_kwargs(timeout).get("timeout", timeout)
         try:
@@ -388,6 +403,8 @@ class OpenAIResponseGenerator:
             raise GenerationError("OpenAI 응답에 출력 텍스트가 없습니다(거절 또는 불완전 응답 가능)")
         parsed = (_parse_answer_items(output_text, len(contexts)) if item_output
                   else parse_output(output_text, len(contexts)))
+        if aliases:   # 약어가 답에 남았으면 정식 모델명으로 되돌린다(사용자에게는 정식 이름만)
+            parsed["answer"] = expand_aliases(parsed["answer"], aliases)
         answer = TRAILING_REFERENCE.sub("", parsed["answer"]).strip()
         if (parsed["status"] == "answered" and IMMEDIATE_REQUEST.search(question)
                 and WAIT_BEFORE_ACTION.search(answer) and not re.search(r"[?？]\s*\S", question)):

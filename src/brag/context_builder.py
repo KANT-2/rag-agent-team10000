@@ -84,6 +84,9 @@ class RenderOptions:
     prereq_step: True 면 번호 단계가 없는 글 조각(절 첫머리 안내)의 먼저 할 일 문장(prerequisite_sentence)을, 같은 절의
                  다음 조각이 번호 절차일 때 그 1단계 앞에 '0. (절차 전) <문장>'으로 한 번 더 쓴다. 절차 질문에만 켠다
                  (official_pipeline 이 질문을 보고 정한다).
+    scope_blocks: True 면(실험 B, 2026-11-26) 같은 제목 아래 연달아 오는 원문 명시 범위 조각이 모두 같은 범위 근거·적용 모델이면
+                  조각마다 쓰던 '[범위 근거: …]'와 '[적용 모델: …]'를 한 번만 '[범위 Sn 시작: 원문 명시 / 적용 모델: …]' ~
+                  '[Sn 종료]' 사이에 선언하고 묶음 안 조각에는 쓰지 않는다. 묶음이 글자 수로 짧아지지 않거나 조각이 하나뿐이면 그대로 쓴다.
     """
     tag_runs: str = "off"
     source_names: bool = True
@@ -92,6 +95,7 @@ class RenderOptions:
     footnote_marks: bool = False
     footnote_chars: int = 0
     prereq_step: bool = False
+    scope_blocks: bool = False
 
 
 DEFAULT_RENDER = RenderOptions()
@@ -278,6 +282,49 @@ def _scope_tag(c: dict, source_names: bool = True) -> str:
     source = c.get("models_source")
     label = "원문 명시" if source in EXPLICIT_MODEL_SOURCES else "문서 기본값" if source == "document_default" else "미확인"
     return f"[범위 근거: {label} ({source or 'unknown'})]" if source_names else f"[범위 근거: {label}]"
+
+
+def _body_present(c: dict) -> bool:
+    return "\n" in (c.get("text") or "")
+
+
+def _scope_run_ids(members: list[dict], render: RenderOptions) -> dict[int, tuple[int, int, int]]:
+    """render.scope_blocks: members 안에서 같은 제목·범위 근거·적용 모델의 원문 명시 조각이 둘 이상 연달아 오는 구간을 찾는다.
+    돌려주는 값은 members 위치 → (구간 번호, 구간 안 순서, 구간 길이). 글자 수가 줄지 않는 구간은 넣지 않는다."""
+    if not render.scope_blocks:
+        return {}
+    sigs = []
+    for c in members:
+        explicit = c.get("models_source") in EXPLICIT_MODEL_SOURCES
+        if not explicit or _settings_section_scope(c) or not _body_present(c):
+            sigs.append(None)
+        else:
+            sigs.append((_heading(c), _scope_tag(c, render.source_names), _models(c)))
+    runs: dict[int, tuple[int, int, int]] = {}
+    start, number = 0, 0
+    while start < len(members):
+        end = start + 1
+        while sigs[start] is not None and end < len(members) and sigs[end] == sigs[start]:
+            end += 1
+        length = end - start
+        if length >= 2:
+            _, scope, models = sigs[start]
+            saved = (len(scope) + len(_tag(models)) + 2) * length   # 조각마다 쓰던 두 표시(+ 줄바꿈·띄어쓰기)
+            if len(_block_head(scope, models, number + 1)) + len(_block_end(number + 1)) + 2 < saved:
+                number += 1
+                for k in range(length):
+                    runs[start + k] = (number, k, length)
+        start = end
+    return runs
+
+
+def _block_head(scope: str, models: tuple[str, ...], number: int) -> str:
+    label = scope[len("[범위 근거: "):-1]
+    return f"[범위 S{number} 시작: {label} / 적용 모델: {', '.join(models) if models else NO_TARGET}]"
+
+
+def _block_end(number: int) -> str:
+    return f"[S{number} 종료]"
 
 
 def _cost(c: dict) -> int:
@@ -672,7 +719,8 @@ def render_members(members: list[dict], render: RenderOptions = DEFAULT_RENDER,
     header = weight.most_common(1)[0][0] if weight else ()
     lines, last_heading, last_tags, seen_notes = [], None, None, set()
     prereq = None   # (절 경로, 먼저 할 일 문장): 같은 절의 다음 조각이 번호 절차이면 1단계 앞에 쓴다(render.prereq_step)
-    for c in members:
+    runs = _scope_run_ids(members, render)
+    for position, c in enumerate(members):
         h = _heading(c)
         if h != last_heading:
             lines.append(h)
@@ -693,7 +741,14 @@ def render_members(members: list[dict], render: RenderOptions = DEFAULT_RENDER,
             if sentence:
                 prereq = (path, sentence)
         restricting = False
-        if _settings_section_scope(c):
+        run = runs.get(position)
+        if run:   # 실험 B: 같은 범위의 연속 조각은 묶음 머리에 한 번만 선언한다
+            number, order, length = run
+            if order == 0:
+                lines.append(_block_head(_scope_tag(c, render.source_names), _models(c), number))
+            tags = [_scope_tag(c, render.source_names)]
+            last_tags = tags
+        elif _settings_section_scope(c):
             models = ", ".join(_models(c)) or NO_TARGET
             tags = [f"[설정표 대상 모델: {models}; 개별 기능 지원 목록 아님]"]
         else:
@@ -705,7 +760,7 @@ def render_members(members: list[dict], render: RenderOptions = DEFAULT_RENDER,
                 else:
                     tags.append(_tag(_models(c)))
         # neutral: 모델을 제한하지 않는 표시는 같은 제목 아래 바로 앞 조각의 표시와 같으면 다시 쓰지 않는다.
-        if not (render.tag_runs == "neutral" and not restricting and tags == last_tags):
+        if not run and not (render.tag_runs == "neutral" and not restricting and tags == last_tags):
             lines.extend(tags)
         last_tags = tags
         out = []
@@ -720,6 +775,8 @@ def render_members(members: list[dict], render: RenderOptions = DEFAULT_RENDER,
                 note_sources.append(added[i - first_added])   # 실제로 쓴 더한 각주 줄의 출처
             out.append(line)
         lines.extend(out)
+        if run and run[1] == run[2] - 1:
+            lines.append(_block_end(run[0]))
     return "\n".join(x for x in lines if x), header, source.get(header)
 
 

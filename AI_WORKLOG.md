@@ -2478,3 +2478,12 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
 - 공식 평가 스크립트 재확인(실측, 실제 API): DEV 10문항, 끔 2회·켬 2회. 네 실행 모두 답변·근거 정확도와 Hit@5가 100%(Claude AI 초안 채점), 전달 근거·인용 페이지 10/10 일치. 임베딩 호출은 켬 재시작에서 10 → 0, 생성 호출 10 유지, 오류 0. 상세 표는 `reports/1126_query_embedding_cache_validation.md`.
 - 첫 시도 4회(`1126_cache_*`)는 `run_eval.py`가 임베딩 호출을 저장하지 않아 캐시 효과가 보이지 않았다. 지우지 않고 작업 폴더 `runs/`에 남겼다. 실행용 래퍼로 임베딩 호출을 덧붙여 다시 돌린 4회(`1126_qcache_*`)를 메인 폴더 `runs/`에 복사해 대시보드에 띄웠다. 캐시 DB 이전 파일은 `runs/_cache_db_backup/`로 옮겼다.
 - 미해결/다음: `run_eval.py`가 `embedding_calls`를 `answers.jsonl`에 남기도록 고치면 대시보드에서 바로 볼 수 있다(제안, 별도 PR). `score_run.py`가 만든 `reports/1126_cache_*.md`, `reports/1126_qcache_*.md`는 답변 원문이 들어 있을 수 있어 커밋하지 않았다.
+
+### 2026-11-26 — Claude (장충만 요청) · 토큰 추가 최적화 실험 A(모델명 약어)·B(범위 묶음)
+
+- 브랜치 `exp/token-model-alias-meta`(기준 a3a23e3, 커밋·푸시·PR 안 함). 스위치 모두 기본 꺼짐.
+- 변경 파일: `src/brag/prompt_compress.py`(신규), `src/brag/openai_models.py`, `src/brag/context_builder.py`, `src/brag/official_pipeline.py`, `configs/official.yaml`, `tests/test_exp_ab.py`(신규), `reports/1126_token_alias_scope_blocks_AB.md`.
+- 검증(실측): 단위 테스트 552 passed. 끔 상태 요청 해시 main과 426/426 일치(eval 12개 파일 고유 426문항, 저장 벡터, 가짜 생성기). 실제 API 135문항 6회: 입력 토큰 기준 454,482 → A 451,685(-0.62%), B 446,462(-1.76%), A+B 446,594, A본문 444,904(-2.11%). 출력은 기준 23.7~24.0k, 변형 23.9~25.6k.
+- 미해결: 답변 정확도 채점 안 함. 기준 2회 사이에도 답변 문자열 68/135 달랐음(노이즈). A에서 답변→거부 2문항(R26B-25, B26-16).
+- 다음: A는 켜지 않는 것을 제안. B는 `context_tag_runs: neutral`과 함께 Day-5 이후 재측정 여부를 팀이 결정.
+- (같은 날 추가) 실험 C 1단계 오프라인 측정(API 없음): 같은 범위·모델에서 글자까지 같은 줄의 중복은 전체 요청 글자의 2.38%(소제목까지 같으면 0.38%), 182/403문항. 구현은 하지 않았다. 자세한 내용은 `reports/1126_token_alias_scope_blocks_AB.md`.

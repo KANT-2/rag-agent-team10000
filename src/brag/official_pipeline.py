@@ -103,7 +103,7 @@ def _validate_retrieval_config(cfg: dict) -> None:
         raise ValueError(f"retrieval.context_footnote_chars 는 0 이상의 정수여야 합니다: {value!r}")
     # 2026-11-26 정확도 스위치 7개(기본값 = 지금과 같은 글자)
     for key in ("context_follow_refs", "context_model_sections", "context_parallel_rows",
-                "context_feature_note_scope", "context_prereq_step", "query_embedding_cache"):
+                "context_feature_note_scope", "context_prereq_step", "context_scope_blocks", "query_embedding_cache"):
         if not isinstance(cfg.get(key, False), bool):
             raise ValueError(f"retrieval.{key} 는 boolean 이어야 합니다: {cfg[key]!r}")
     value = cfg.get("context_group_tail_chars", 0)
@@ -1540,7 +1540,8 @@ def _render_options(procedure: bool = False) -> RenderOptions:
                          row_continuation=cfg.get("context_row_continuation", False),
                          footnote_marks=cfg.get("context_footnote_marks", False),
                          footnote_chars=cfg.get("context_footnote_chars", 0),
-                         prereq_step=bool(cfg.get("context_prereq_step", False)) and procedure)
+                         prereq_step=bool(cfg.get("context_prereq_step", False)) and procedure,
+                         scope_blocks=bool(cfg.get("context_scope_blocks", False)))
 
 
 def _sent_context_ids(number: int, context: dict) -> dict:
