@@ -126,7 +126,7 @@ python scripts/build_chunks.py --companions-only                    # data/proce
 
 ```powershell
 python scripts/build_brochure_chunks.py --download   # ① PDF 받기(해시 확인) + data/processed/brochure_chunks.jsonl 만들기 (PDF가 data/raw에 있으면 --download 없이)
-(Get-FileHash data\processed\brochure_chunks.jsonl -Algorithm SHA256).Hash   # ② 6544DE73003836F2FE404151AD1868DAD411C155A02810D16314F4EE84AC667 이어야 한다
+(Get-FileHash data\processed\brochure_chunks.jsonl -Algorithm SHA256).Hash   # ② 6544DE73003836F2FE404151ADD1868DAD411C155A02810D16314F4EE84AC667 이어야 한다
 python scripts/build_official_index.py               # ③ 브로슈어 158조각만 새로 임베딩(설명서·가이드 저장본은 그대로 씀). '브로슈어 포함: …개' 줄이 나온다
 ```
 
