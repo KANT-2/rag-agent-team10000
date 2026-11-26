@@ -17,7 +17,8 @@ from pathlib import Path
 
 import yaml
 
-from .brochures import BROCHURE_TYPE, brochure_official_ids, is_brochure, search_settings
+from .brochures import (BROCHURE_TYPE, brochure_family, brochure_official_ids, brochures_for, is_brochure,
+                        search_settings)
 from .context_builder import (DEFAULT_RENDER, MATCH_TIEBREAKS, TABLE_CELLS, TAG_RUNS, PageIndex, RenderOptions,
                               alternative_table_rows, build_page_contexts, diversify_pages, group_tail_chunks,
                               matching_page_chunks, named_table_rows, page_hits, page_of, parallel_table_rows,
@@ -433,6 +434,8 @@ def balance_documents(ranked: list[dict], by_id: dict, documents: list[str], k: 
     need = min(2, k // len(documents))
     top, rest = list(ranked[:k]), list(ranked[k:])
     primary = {c: p for p, extra in companion_documents().items() for c in extra}  # 가이드 → 같은 제품군 설명서
+    if _use_brochures():
+        primary.update(brochure_family())   # 브로슈어 → 같은 제품군 설명서(2026-11-26)
     doc_of = lambda item: primary.get(by_id[item["chunk_id"]]["document_id"],  # noqa: E731
                                       by_id[item["chunk_id"]]["document_id"])
     pinned = lambda item: item.get("manual_table_match") or item.get("related_procedure")  # noqa: E731
@@ -1195,6 +1198,22 @@ def retrieve(question: str, found: dict, trace: Trace, *, manual_chunk: dict | N
 
     documents = documents_for(found["targets"]) if cfg["route_by_document"] else []
     search_documents = search_document_filter(documents, _use_companions())
+    # 제품 브로슈어(2026-11-26): 질문 모델이 모두 브로슈어 모델이거나 질문이 브로슈어를 말할 때만(configs/brochures.yaml 의
+    # search) 그 브로슈어도 찾는다. 그때만 브로슈어가 든 색인(_bm25_all·_vector_all·_spec_bm25_all)을 쓰고, 질문 모델이 하나도
+    # 없는 브로슈어 청크(drop)는 채널마다 k + len(drop) 개를 찾은 뒤 뺀다(_drop_hits, 처음부터 뺀 것과 같은 후보).
+    # 브로슈어로 보내지 않는 질문은 끈 때와 같은 색인·k·문서 목록이다.
+    brochure_docs = brochures_for(found["targets"], question) if _use_brochures() else []
+    drop = frozenset()
+    if brochure_docs:
+        if search_documents:   # 빈 목록은 이미 '전체 문서'(브로슈어 포함)다
+            search_documents = list(dict.fromkeys([*search_documents, *brochure_docs]))
+        try:
+            bm25, vector = _bm25_all(), _vector_all()
+        except FileNotFoundError as exc:
+            raise RetrievalError(str(exc)) from exc
+        drop = _brochure_drop_ids(tuple(found["targets"]))
+    per_k = cfg["per_retriever_k"]
+    fetch_k = per_k + len(drop)
     rewritten = strip_models(question) if cfg["strip_models"] and found["targets"] else None
     if rewritten == question or not rewritten:
         rewritten = None
@@ -1224,20 +1243,21 @@ def retrieve(question: str, found: dict, trace: Trace, *, manual_chunk: dict | N
         vector_options["encode_queries"] = partial(vector.encode, **encode_kwargs)
     vector_error = None
     try:
-        vector_hits = vector.search_many(list(queries.values()), k=cfg["per_retriever_k"], doc_ids=search_documents,
+        vector_hits = vector.search_many(list(queries.values()), k=fetch_k, doc_ids=search_documents,
                                          **vector_options)
     except RetryableError as exc:
         vector_error = exc
         vector_hits = [[] for _ in queries]
     for (suffix, query), hits in zip(queries.items(), vector_hits):
-        rankings[f"bm25_{suffix}"] = bm25.search(query, k=cfg["per_retriever_k"], doc_ids=search_documents)
-        rankings[f"vector_{suffix}"] = hits
+        rankings[f"bm25_{suffix}"] = _drop_hits(bm25.search(query, k=fetch_k, doc_ids=search_documents), drop, per_k)
+        rankings[f"vector_{suffix}"] = _drop_hits(hits, drop, per_k)
     spec_intent = _is_spec_question(question)
     spec_weight = _spec_label_weight(question)
     if spec_weight > 0:
-        rankings["bm25_spec_labels"] = _spec_bm25().search(
-            rewritten or question, k=cfg["per_retriever_k"], doc_ids=search_documents
-        )
+        spec_index = _spec_bm25_all() if brochure_docs else _spec_bm25()
+        rankings["bm25_spec_labels"] = _drop_hits(spec_index.search(
+            rewritten or question, k=fetch_k, doc_ids=search_documents
+        ), drop, per_k)
     weights = {"bm25_spec_labels": spec_weight} if spec_weight > 0 else {}
     question_weight = float(cfg.get("question_index_weight", 0) or 0)
     if question_weight > 0 and _question_bm25() is not None:
@@ -1258,7 +1278,7 @@ def retrieve(question: str, found: dict, trace: Trace, *, manual_chunk: dict | N
         parts = _compound_parts(rewritten or question)
         for index, part in enumerate(parts):
             key = f"bm25_part_{index + 1}"
-            rankings[key] = bm25.search(part, k=cfg["per_retriever_k"], doc_ids=search_documents)
+            rankings[key] = _drop_hits(bm25.search(part, k=fetch_k, doc_ids=search_documents), drop, per_k)
             part_rankings.append(rankings[key])
             weights[key] = part_weight
     fused = rrf_fuse(rankings, k=cfg["rrf_k"], weights=weights)
@@ -1368,12 +1388,20 @@ def retrieve(question: str, found: dict, trace: Trace, *, manual_chunk: dict | N
                 item["page_hits"] = list(dict.fromkeys(preferred + item["page_hits"]))
                 anchor = item.get("context_anchor_id", item["chunk_id"])
                 item["required_context_hits"] = max(item.get("required_context_hits", 0), len(set(preferred) | {anchor}))
+        if drop:
+            # 같은 쪽에서 더한 후보(표 행 이름 맞추기 등)에도 질문 모델이 없는 브로슈어 청크는 넣지 않는다(2026-11-26).
+            item["page_hits"] = [cid for cid in item["page_hits"] if cid not in drop]
+            if item.get("context_anchor_id") in drop:
+                del item["context_anchor_id"]
 
     trace.retrieval = {
         "retriever": "official_hybrid_openai+route" if documents else "official_hybrid_openai",
         "detected_models": found,
         "documents": documents,
-        **({"search_documents": search_documents} if _use_companions() else {}),  # 가이드 포함 검색일 때만 기록
+        # 가이드·브로슈어 포함 검색일 때만 기록
+        **({"search_documents": search_documents} if _use_companions() or brochure_docs else {}),
+        # 브로슈어로 보낸 질문만: 함께 찾은 브로슈어(내부 ID)와 질문 모델이 없어 뺀 브로슈어 청크 수(2026-11-26)
+        **({"brochure_documents": brochure_docs, "brochure_dropped": len(drop)} if brochure_docs else {}),
         "query_rewrite": {"original": question, "rewritten": rewritten} if rewritten else None,
         "spec_intent": spec_intent,
         "spec_label_weight": spec_weight,
