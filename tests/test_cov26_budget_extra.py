@@ -105,6 +105,59 @@ class ExtraSelection(unittest.TestCase):
         self.assertTrue(self.run_budget(SHORT, contexts, context_budget_extra=3, context_budget_extra_min_words=1)[1])
 
 
+class ExplicitScopeGuard(unittest.TestCase):
+    """원문 명시 범위(EXPLICIT_MODEL_SOURCES)가 질문 모델을 하나도 담지 않는 후보(다른 모델 전용 절차·표)는 더하지 않고
+    다음 후보로 한도까지 채운다(2026-11-26 검토 반영). 같은 모델이 든 범위·문서 기본값 범위는 그대로 더한다."""
+
+    def extras(self, contexts, models=("MFC-L2805DW",)):
+        with patch.dict(op.CONFIG, {"retrieval": retrieval(context_budget_extra=2)}):
+            base = op._budget_context_indices(LONG, contexts, list(models))
+            return base, op._budget_extra_indices(LONG, contexts, base, list(models))
+
+    @staticmethod
+    def scoped(context, source, models):
+        return {**context, "anchor_models_source": source, "anchor_applicable_models": list(models)}
+
+    def test_other_model_explicit_scope_is_skipped_and_the_cap_is_still_filled(self):
+        contexts = pool()
+        base, first = self.extras(contexts)
+        self.assertEqual(len(first), 2)
+        for source in ("section_related_models", "model_group", "table_cell_models", "subsection_scope"):
+            with self.subTest(source=source):
+                guarded = list(contexts)
+                guarded[first[0]] = self.scoped(contexts[first[0]], source, ["HL-L2464DW", "DCP-L2605DW"])
+                base2, extra = self.extras(guarded)
+                self.assertEqual(base2, base)              # 고른 근거는 그대로
+                self.assertNotIn(first[0], extra)
+                self.assertIn(first[1], extra)
+                self.assertEqual(len(extra), 2)            # 다음 후보로 한도까지 채운다
+                self.assertFalse(set(extra) & set(base))
+
+    def test_same_model_explicit_or_document_default_scope_is_taken(self):
+        contexts = pool()
+        _, first = self.extras(contexts)
+        contexts[first[0]] = self.scoped(contexts[first[0]], "model_group", ["MFC-L2805DW", "MFC-L2885DW"])
+        contexts[first[1]] = self.scoped(contexts[first[1]], "document_default", ["HL-L2464DW"])
+        self.assertEqual(self.extras(contexts)[1], first)
+
+    def test_any_asked_model_in_scope_keeps_the_candidate_and_no_model_skips_nothing(self):
+        contexts = pool()
+        both = ("MFC-L2805DW", "HL-L2464DW")
+        _, first = self.extras(contexts, both)
+        _, none_first = self.extras(contexts, ())
+        for i in set(first) | set(none_first):
+            contexts[i] = self.scoped(contexts[i], "section_related_models", ["HL-L2464DW"])
+        self.assertEqual(self.extras(contexts, both)[1], first)     # 질문 모델 하나가 범위에 있다
+        self.assertEqual(self.extras(contexts, ())[1], none_first)  # 질문 모델이 없으면 거르지 않는다
+
+    def test_scope_falls_back_to_the_context_models(self):
+        plain = chunk(70, 1, "토너", models=["HL-L2464DW"], source="table_cell_models")   # anchor_* 키 없음
+        self.assertTrue(op._excludes_asked_models(plain, {"MFC-L2805DW"}))
+        self.assertFalse(op._excludes_asked_models(plain, {"HL-L2464DW", "MFC-L2805DW"}))
+        self.assertFalse(op._excludes_asked_models(plain, set()))
+        self.assertFalse(op._excludes_asked_models({**plain, "models_source": "unresolved"}, {"MFC-L2805DW"}))
+
+
 class TrimPageContext(unittest.TestCase):
     def setUp(self):
         self.page = [chunk(50, 1, "토너 표시 안내"), chunk(50, 2, "이 기능은 MFC 모델에서 사용할 수 있습니다."),
@@ -132,9 +185,12 @@ class TrimPageContext(unittest.TestCase):
 
 
 class PipelineAppendsExtras(unittest.TestCase):
-    def grounded(self, **switches):
+    def grounded(self, other_model=(), **switches):
+        """other_model: 다른 모델(HL-L2464DW) 전용으로 원문에 명시된 범위로 바꿀 청크 번호(0~11)."""
         chunks = [chunk(100 + i, 1, "토너 드럼" if i < 6 else "토너 드럼 용지 걸림 경고 표시 화면 메뉴 리포트 " + "덧말 " * 40,
-                        section=("장", f"절 {i}")) for i in range(12)]
+                        section=("장", f"절 {i}"),
+                        **({"models": ["HL-L2464DW"], "source": "section_related_models"} if i in other_model else {}))
+                  for i in range(12)]
         by_id = {c["chunk_id"]: c for c in chunks}
         index = PageIndex(chunks)
         contexts = build_page_contexts([{"chunk_id": c["chunk_id"]} for c in chunks], by_id, index, page_chars=350)
@@ -159,6 +215,15 @@ class PipelineAppendsExtras(unittest.TestCase):
         numbers = [c["context_number"] for c in trace.retrieval["generation_context_chunk_ids"][0]]
         self.assertEqual(numbers[:len(off)], sorted(numbers[:len(off)]))
         self.assertEqual(on_result["used_evidence"][1], numbers[6])   # 7번째로 보낸 근거(더한 것)의 원래 번호
+
+    def test_extras_skip_other_model_explicit_scope(self):
+        _, on, _, _ = self.grounded(context_budget_extra=2)
+        first = on[-2]["chunk_id"]                                  # 거르기 전 첫 번째로 더한 근거
+        number = int(first.split(":p")[1].split(":")[0]) - 100
+        _, guarded, _, _ = self.grounded(other_model=(number,), context_budget_extra=2)
+        self.assertEqual([c["chunk_id"] for c in guarded[:-2]], [c["chunk_id"] for c in on[:-2]])
+        self.assertEqual(len(guarded), len(on))                    # 다음 후보로 2개를 채운다
+        self.assertNotIn(first, [c["chunk_id"] for c in guarded])
 
     def test_extra_chars_trims_only_the_added_contexts(self):
         _, full, _, _ = self.grounded(context_budget_extra=2)

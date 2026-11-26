@@ -22,6 +22,7 @@ from .context_builder import (DEFAULT_RENDER, MATCH_TIEBREAKS, TABLE_CELLS, TAG_
                               matching_page_chunks, named_table_rows, page_hits, page_of, parallel_table_rows,
                               prune_page_context, render_page_context, rewrites_rows, scoped_table_rows, table_row_text,
                               trim_page_context, under_settings_table)
+from .generate import EXPLICIT_MODEL_SOURCES
 from .manual_facts import find_manual_comparison, find_manual_fact
 from .models import (catalog, companion_documents, detect_models, documents_for, official_document_ids,
                      primary_document, strip_models)
@@ -1403,16 +1404,28 @@ def _budget_fill_signals(question: str, contexts: list[dict]) -> tuple[list[set]
     return title_matches, body_matches, section_leads
 
 
-def _budget_extra_indices(question: str, contexts: list[dict], selected: list[int]) -> list[int]:
+def _excludes_asked_models(context: dict, models: set[str]) -> bool:
+    """근거 중심 청크의 적용 모델이 원문에 명시된 범위(EXPLICIT_MODEL_SOURCES)인데 질문 모델(models)을 하나도 담지 않는가
+    (다른 모델 전용 절차·표). 문서 기본값·미확인 범위나 질문 모델이 없을 때는 거짓이다."""
+    source, scope = _anchor_scope(context)
+    return bool(models) and source in EXPLICIT_MODEL_SOURCES and not models.intersection(scope)
+
+
+def _budget_extra_indices(question: str, contexts: list[dict], selected: list[int],
+                          models: list[str] | tuple = ()) -> list[int]:
     """근거 수 늘리기(2026-11-26, retrieval.context_budget_extra). 묻는 내용어(모델명 뺀 query_words, 두 글자 이상,
     같은 말은 한 번)가 context_budget_extra_min_words 개 이상인 긴 질문에서, 고른 근거(selected)가 한도 때문에 남긴 후보를
     낱말 채움과 같은 점수(아직 안 덮인 질문 토큰·맞는 토큰·제목 토큰·다음 쪽으로 이어지는 절·순위)로 이어서 골라
-    context_budget_extra 개까지 돌려준다(고른 순서). 고른 근거는 빼거나 바꾸지 않는다. 0 이면 끔(빈 목록)."""
+    context_budget_extra 개까지 돌려준다(고른 순서). 고른 근거는 빼거나 바꾸지 않는다. 0 이면 끔(빈 목록).
+    중심 청크의 원문 명시 범위가 질문 모델(models)을 하나도 담지 않는 후보는 더하지 않고 다음 후보로 채운다
+    (2026-11-26 검토 반영: 다른 모델 전용 절차·표가 엉뚱한 절차와 '모델 목록에 없음' 줄을 더하던 것)."""
     cfg = CONFIG["retrieval"]
     cap = int(cfg.get("context_budget_extra", 0) or 0)
-    chosen = set(selected)
-    pool = [i for i in range(len(contexts)) if i not in chosen]
-    if cap <= 0 or not pool:
+    if cap <= 0:
+        return []
+    chosen, asked = set(selected), set(models)
+    pool = [i for i in range(len(contexts)) if i not in chosen and not _excludes_asked_models(contexts[i], asked)]
+    if not pool:
         return []
     words = {word.casefold() for word in query_words(strip_models(question)) if len(word) >= 2}
     if len(words) < int(cfg.get("context_budget_extra_min_words", 12) or 0):
@@ -1510,9 +1523,10 @@ def _generate_grounded(question: str, contexts: list[dict], models: list[str], t
     if profile == "budget":
         indices = _budget_context_indices(question, contexts, models)
         # 근거 수 늘리기(2026-11-26, context_budget_extra): 긴 질문이면 한도 때문에 남긴 후보를 낱말 채움 순서로 몇 개 더
-        # 보낸다. 고른 근거는 번호·순서 그대로 두고 그 뒤에 붙인다. 끄면(0) 빈 목록이다.
+        # 보낸다(질문 모델을 빼는 원문 명시 범위의 후보는 건너뜀). 고른 근거는 번호·순서 그대로 두고 그 뒤에 붙인다.
+        # 끄면(0) 빈 목록이다.
         base_count = len(indices)
-        indices = indices + _budget_extra_indices(question, contexts, indices)
+        indices = indices + _budget_extra_indices(question, contexts, indices, models)
         selected = [contexts[i] for i in indices]
         keep_full = int(CONFIG["retrieval"].get("context_prune_from_rank", 0) or 0)
         match_chars = int(CONFIG["retrieval"].get("context_match_chars", 0) or 0)
