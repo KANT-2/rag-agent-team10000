@@ -23,6 +23,7 @@ from .context_builder import (DEFAULT_RENDER, MATCH_TIEBREAKS, TABLE_CELLS, TAG_
                               prune_page_context, render_page_context, rewrites_rows, scoped_table_rows,
                               table_row_text_with_sources, trim_page_context, under_settings_table)
 from .generate import EXPLICIT_MODEL_SOURCES
+from .grounding import check_answer as check_grounding
 from .manual_facts import find_manual_comparison, find_manual_fact
 from .models import (catalog, companion_documents, detect_models, document_for, documents_for, official_document_ids,
                      primary_document, strip_models)
@@ -1649,7 +1650,6 @@ def _evidence_first(final: list[dict], citations: list[dict], by_id: dict) -> li
     head_ids = {item["chunk_id"] for item in head}
     reordered = head + [item for item in final if item["chunk_id"] not in head_ids]
     for rank, item in enumerate(reordered, 1):
-        item = item  # noqa: PLW0127 (순위 번호만 다시 매긴다)
         item.setdefault("rank_before", item.get("rank"))
         item["rank"] = rank
     return reordered
@@ -1832,6 +1832,11 @@ def answer(question: dict, trace: Trace) -> dict:
             citation["chunk_id"]: citation
             for citation in [*anchors, *supplementary]
         }.values())
+        if CONFIG.get("grounding", {}).get("check"):   # 1단계: 답과 인용은 그대로 두고 표시만 남긴다(grounding.py)
+            cited_texts = [by_id[c["chunk_id"]].get("text") or "" for c in citations if c["chunk_id"] in by_id]
+            read_texts = [(restored_spec_chunk or context).get("text") or "" for context in cited_from]
+            generated["issues"] = [*generated.get("issues", []),
+                                   *check_grounding(generated["answer"], text, cited_texts, read_texts)]
         if CONFIG["retrieval"].get("evidence_first_ranking") and trace.retrieval:
             trace.retrieval["final_ranking"] = _evidence_first(
                 trace.retrieval.get("final_ranking") or [], citations, by_id

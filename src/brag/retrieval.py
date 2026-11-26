@@ -2,7 +2,6 @@
 
 이미 구현된 것
 - rrf_fuse(): 여러 검색기 순위를 RRF로 합치기 (Cormack et al. 2009, k=60)
-- filter_by_models(): 질문 모델에 맞지 않는 조각 빼기 (엄격 필터 — 아래 주의 참고)
 - BM25Retriever (2026-11-20 Claude 기본형): Robertson BM25(k1, b), 토큰화는 brag.textproc
   (한글 2글자 bigram + 모델명 통째, 추가 설치 없음). 문서 제한(doc_ids) 지원.
 - boost_by_models(): 질문 모델이 applicable_models 에 있으면 가산점 (거르지 않음)
@@ -24,8 +23,6 @@ from pathlib import Path
 from typing import Callable
 
 from .textproc import tokenize
-
-UNSCOPED_SOURCES = {"document_default", "unresolved"}
 
 
 def load_chunks(path: Path) -> list[dict]:
@@ -118,31 +115,6 @@ def rrf_fuse(rankings: dict[str, list[dict]], k: int = 60, top_n: int | None = N
         r["rank"] = i
         r["score"] = round(r["score"], 6)
     return out[:top_n] if top_n else out
-
-
-def filter_by_models(chunks: list[dict], models: list[str], keep_unscoped: bool = True) -> list[dict]:
-    """질문 모델에 해당하는 조각만 남긴다.
-
-    - models 가 비어 있으면(질문에 모델명이 없으면) 거르지 않는다.
-    - applicable_models 가 질문 모델과 하나라도 겹치면 남긴다.
-    - models_source 가 document_default/unresolved 인 조각은 keep_unscoped=True 일 때 남긴다
-      (적용 모델을 확인하지 못했다고 버리면 근거를 놓칠 수 있음. 실험으로 비교할 것).
-
-    ⚠ 주의 (2026-11-20 조각 v0.1 검증 결과): "X 모델에서 ○○ 되나요?" 같은 유사 제품 구분 질문은
-    **X가 빠진 조각**(예: ADF 절의 관련 모델에 DCP-T530DW 없음)이 바로 "안 된다"의 근거다.
-    이 함수로 엄격히 거르면 그 근거가 사라진다. 검색에서는 모델 일치를 가산점(재정렬·순위 보정)으로 쓰고,
-    생성 단계에 각 조각의 applicable_models 를 함께 보여 주는 방식을 먼저 시험할 것.
-    """
-    if not models:
-        return list(chunks)
-    want = set(models)
-    out = []
-    for c in chunks:
-        if want & set(c.get("applicable_models") or []):
-            out.append(c)
-        elif keep_unscoped and c.get("models_source") in UNSCOPED_SOURCES:
-            out.append(c)
-    return out
 
 
 # ---------------------------------------------------------------- A. Vector / C. 재정렬

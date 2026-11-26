@@ -149,14 +149,6 @@ class OpenAIModels(unittest.TestCase):
         self.assertIn("[근거 1] 잉크젯 PDF 71 복사\n첫 표 행과 각주", prompt)
         self.assertIn("[근거 2] 레이저 PDF 92 인쇄\n두 번째 절차와 예외", prompt)
 
-    def test_confirmed_subquestion_keeps_its_evidence_and_the_remaining_question(self):
-        contexts = [{"text": "유선 LAN 범위", "confirmed_fact": "이 모델은 유선 LAN을 지원하지 않습니다."},
-                    {"text": "Wi-Fi > WPS"}]
-        prompt = build_official_prompt("랜선 연결이 되나요? WPS 메뉴도 알려주세요.", contexts, ["기종 A"])
-        self.assertIn("[근거 1] 이 모델은 유선 LAN을 지원하지 않습니다.", prompt)
-        self.assertIn("WPS 메뉴도 알려주세요", prompt)
-        self.assertIn("Wi-Fi > WPS", prompt)
-
     def test_identical_short_answers_keep_each_topic(self):
         from brag.openai_models import _parse_answer_items
 

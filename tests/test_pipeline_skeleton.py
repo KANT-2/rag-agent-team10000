@@ -12,7 +12,7 @@ os.environ.setdefault("BRAG_RETRIEVER", "bm25")
 os.environ.setdefault("BRAG_GENERATOR", "none")  # 테스트는 생성 API(과금·네트워크)를 부르지 않는다
 
 from brag.answer import MISSING_MODELS_HELP, answer  # noqa: E402
-from brag.retrieval import BM25Retriever, Reranker, VectorRetriever, boost_by_models, filter_by_models, rrf_fuse  # noqa: E402
+from brag.retrieval import BM25Retriever, Reranker, VectorRetriever, boost_by_models, rrf_fuse  # noqa: E402
 from brag.runner import run_one  # noqa: E402
 from brag.textproc import tokenize  # noqa: E402
 from brag.tracing import Trace  # noqa: E402
@@ -74,24 +74,6 @@ class RRF(unittest.TestCase):
     def test_source_weight(self):
         out = rrf_fuse({"broad": ranked("a"), "specific": ranked("b")}, weights={"specific": 2.0})
         self.assertEqual([row["chunk_id"] for row in out], ["b", "a"])
-
-
-class ModelFilter(unittest.TestCase):
-    chunks = [
-        {"chunk_id": "1", "applicable_models": ["DCP-T830DW", "MFC-T930DW"], "models_source": "section_related_models"},
-        {"chunk_id": "2", "applicable_models": ["DCP-T530DW"], "models_source": "section_related_models"},
-        {"chunk_id": "3", "applicable_models": ["DCP-T530DW", "DCP-T830DW"], "models_source": "unresolved"},
-        {"chunk_id": "4", "applicable_models": [], "models_source": "section_related_models"},  # 범위 밖 모델 전용 절
-    ]
-
-    def ids(self, **kw):
-        return [c["chunk_id"] for c in filter_by_models(self.chunks, **kw)]
-
-    def test_filter(self):
-        self.assertEqual(self.ids(models=["DCP-T830DW"]), ["1", "3"])
-        self.assertEqual(self.ids(models=["MFC-T930DW"]), ["1", "3"])  # unresolved 는 기본으로 남김
-        self.assertEqual(self.ids(models=["MFC-T930DW"], keep_unscoped=False), ["1"])
-        self.assertEqual(self.ids(models=[]), ["1", "2", "3", "4"])  # 모델명 없는 질문은 거르지 않음
 
 
 def fake_encode(texts):
