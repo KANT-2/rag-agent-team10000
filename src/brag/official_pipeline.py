@@ -17,6 +17,7 @@ from pathlib import Path
 
 import yaml
 
+from .brochures import BROCHURE_TYPE, brochure_official_ids, is_brochure, search_settings
 from .context_builder import (DEFAULT_RENDER, MATCH_TIEBREAKS, TABLE_CELLS, TAG_RUNS, PageIndex, RenderOptions,
                               alternative_table_rows, build_page_contexts, diversify_pages, group_tail_chunks,
                               matching_page_chunks, named_table_rows, page_hits, page_of, parallel_table_rows,
@@ -82,6 +83,9 @@ def _validate_retrieval_config(cfg: dict) -> None:
     if not isinstance(cfg.get("include_companion_documents", False), bool):
         raise ValueError(
             f"retrieval.include_companion_documents 는 boolean 이어야 합니다: {cfg['include_companion_documents']!r}")
+    if not isinstance(cfg.get("include_brochure_documents", False), bool):
+        raise ValueError(
+            f"retrieval.include_brochure_documents 는 boolean 이어야 합니다: {cfg['include_brochure_documents']!r}")
     if not isinstance(cfg.get("context_scope_source_names", True), bool):
         raise ValueError(
             f"retrieval.context_scope_source_names 는 boolean 이어야 합니다: {cfg['context_scope_source_names']!r}")
@@ -152,8 +156,11 @@ if CONFIG["generation"].get("context_profile", "standard") not in {"standard", "
 CHUNKS_PATH = ROOT / "data" / "processed" / "chunks.jsonl"
 # 빠른 설정 가이드 청크(scripts/build_chunks.py 가 설명서와 따로 저장). include_companion_documents 가 켜졌을 때만 읽는다.
 COMPANION_CHUNKS_PATH = ROOT / "data" / "processed" / "companion_chunks.jsonl"
+# 제품 브로슈어 청크(scripts/build_brochure_chunks.py 가 따로 저장). include_brochure_documents 가 켜졌을 때만 읽는다.
+BROCHURE_CHUNKS_PATH = ROOT / "data" / "processed" / "brochure_chunks.jsonl"
 # 내부 document_id → 공식 평가 document_id. configs/sources.yaml 의 official_document_id 에서 읽는다
-# (사용자 설명서 2종 + 빠른 설정 가이드 2종, RAG League 공지 #714·#720).
+# (사용자 설명서 2종 + 빠른 설정 가이드 2종, RAG League 공지 #714·#720). 브로슈어 2종(공지 #735)은
+# include_brochure_documents 를 켰을 때 _brochure_chunks() 가 configs/brochures.yaml 에서 더한다(끄면 그 파일을 열지 않는다).
 OFFICIAL_DOCUMENT_IDS = dict(official_document_ids())
 MENU_LABEL = re.compile(r"\[([^\[\]\r\n]+)\]")
 NUMBERED_STEP = re.compile(r"^[ \t]*\d{1,2}\.[ \t]+(.+)$", re.MULTILINE)
@@ -182,6 +189,10 @@ IP_MANUAL_REQUEST = re.compile(
 
 def _use_companions() -> bool:
     return bool(CONFIG["retrieval"].get("include_companion_documents", False))
+
+
+def _use_brochures() -> bool:
+    return bool(CONFIG["retrieval"].get("include_brochure_documents", False))
 
 
 @lru_cache(maxsize=1)
@@ -227,9 +238,77 @@ def _companion_chunks() -> list[dict]:
 
 
 @lru_cache(maxsize=1)
+def _brochure_chunks() -> list[dict]:
+    """제품 브로슈어 청크(2026-11-26, 공지 #735). retrieval.include_brochure_documents 가 꺼져 있으면 파일을 읽지 않는다.
+
+    가이드와 같은 이유로 파일을 따로 둔다(끔 = 브로슈어 추가 전과 같은 요청, 켜도 설명서·가이드는 다시 임베딩하지 않음).
+    파일이 옛것이거나 다른 문서와 겹치면 시작할 때 멈춘다(ValueError). 읽은 뒤 메모리에서만 두 필드를 바꾼다(파일 그대로):
+    - footnote_chunk_ids → note_chunk_ids: 근거 묶음의 footnote_chunk_ids('글에 더한 각주 줄의 출처', render_page_context)와
+      이름이 같아 그 기록에 섞이지 않게 한다. 각주 글은 attach_brochure_notes 가 마지막 표시 뒤에 붙인다.
+    - models_source → "brochure_listed"(파일 값은 brochure_models_source): 브로슈어 표의 모델 열은 '그 표에 실린 모델'일
+      뿐이므로 원문 명시 범위(EXPLICIT_MODEL_SOURCES·FEATURE_SCOPE_SOURCES)·모델 묶음·미확인 처리에 넣지 않는다.
+    다 읽으면 OFFICIAL_DOCUMENT_IDS 에 브로슈어 공식 ID 를 더한다(인용·API evidence).
+    """
+    if not _use_brochures():
+        return []
+    try:
+        chunks = load_chunks(BROCHURE_CHUNKS_PATH)
+    except FileNotFoundError as exc:
+        # 켠 상태에서 파일이 없으면 조용히 브로슈어를 빼지 않는다(공식 서버가 브로슈어 없이 도는 것을 막는다).
+        raise FileNotFoundError(
+            f"{BROCHURE_CHUNKS_PATH} 가 없습니다. 제품 브로슈어 조각을 먼저 만드세요: "
+            "python scripts/build_brochure_chunks.py --download (PDF 가 data/raw 에 있으면 --download 없이). "
+            "브로슈어 없이 실행하려면 configs/official.yaml 의 retrieval.include_brochure_documents 를 false 로 둡니다.") from exc
+    name = BROCHURE_CHUNKS_PATH.name
+    if not chunks:
+        raise ValueError(f"{name} 가 비어 있습니다. python scripts/build_brochure_chunks.py 로 다시 만드세요.")
+    official = brochure_official_ids()
+    wrong = sorted({c.get("document_id") for c in chunks} - set(official), key=str)
+    if wrong:
+        raise ValueError(f"{name} 에 configs/brochures.yaml 의 브로슈어가 아닌 document_id 가 있습니다: {wrong}")
+    stale = sorted({c.get("official_document_id") for c in chunks
+                    if c.get("official_document_id") != official[c["document_id"]]}, key=str)
+    if stale:
+        raise ValueError(f"{name} 의 official_document_id 가 configs/brochures.yaml 과 다릅니다(옛 파일이면 "
+                         f"python scripts/build_brochure_chunks.py 로 다시 만드세요): {stale}")
+    types = sorted({c.get("document_type") for c in chunks} - {BROCHURE_TYPE}, key=str)
+    if types:
+        raise ValueError(f"{name} 의 document_type 은 {BROCHURE_TYPE} 이어야 합니다: {types}")
+    ids = [c["chunk_id"] for c in chunks]
+    base_ids = {c["chunk_id"] for c in _main_chunks() + _companion_chunks()}
+    if len(ids) != len(set(ids)) or base_ids.intersection(ids):
+        raise ValueError(f"{name} 의 chunk_id 가 중복되거나 설명서·가이드 청크와 겹칩니다.")
+    known = set(ids)
+    dangling = sorted({n for c in chunks for n in c.get("footnote_chunk_ids") or () if n not in known})
+    if dangling:
+        raise ValueError(f"{name} 의 footnote_chunk_ids 가 없는 청크를 가리킵니다: {dangling}")
+    view = []
+    for chunk in chunks:
+        item = dict(chunk)
+        notes = item.pop("footnote_chunk_ids", None)
+        if notes:
+            item["note_chunk_ids"] = list(notes)
+        item["brochure_models_source"] = item.get("models_source")
+        item["models_source"] = "brochure_listed"
+        view.append(item)
+    OFFICIAL_DOCUMENT_IDS.update(official)
+    return view
+
+
+@lru_cache(maxsize=1)
 def _chunks():
-    chunks = _main_chunks() + _companion_chunks()
+    # 브로슈어는 맨 뒤에 둔다(설명서·가이드 청크의 읽는 순서 위치 PageIndex.pos 가 그대로다). 끄면 빈 목록이다.
+    chunks = _main_chunks() + _companion_chunks() + _brochure_chunks()
     return chunks, {chunk["chunk_id"]: chunk for chunk in chunks}
+
+
+def _base_chunks() -> list[dict]:
+    """설명서·가이드 청크(브로슈어를 뺀 목록). 브로슈어를 끄면 _chunks()[0] 그대로다.
+    BM25·사양 행 제목·절 제목·절차 색인, 질의 어휘, 행 제목 패턴, 표 사실 찾기는 늘 이 목록으로 만든다. 그래서 브로슈어를
+    켜도 브로슈어로 보내지 않는 질문은 끈 때와 같은 요청이 나간다(브로슈어로 보내는 질문만 _bm25_all·_spec_bm25_all·
+    _vector_all 을 쓴다). 캐시하지 않는다(_chunks 를 바꿔 끼우는 테스트가 있다)."""
+    chunks = _chunks()[0]
+    return [c for c in chunks if not is_brochure(c)] if _use_brochures() else chunks
 
 
 @lru_cache(maxsize=1)
@@ -238,18 +317,27 @@ def _page_index() -> PageIndex:
     return PageIndex(_chunks()[0])
 
 
-def _bm25_kwargs() -> dict:
-    """bm25_query_normalize 가 켜져 있으면 질문 쪽만 질문 틀·조사·어미 bigram을 뺀 토큰으로 찾는다(색인은 그대로)."""
+def _bm25_kwargs(chunks: list[dict] | None = None) -> dict:
+    """bm25_query_normalize 가 켜져 있으면 질문 쪽만 질문 틀·조사·어미 bigram을 뺀 토큰으로 찾는다(색인은 그대로).
+    어휘는 chunks(기본 = 설명서·가이드, _base_chunks)에서 모은다."""
     if not CONFIG["retrieval"].get("bm25_query_normalize", False):
         return {}
-    vocab = hangul_words(c["text"] for c in _chunks()[0])
+    vocab = hangul_words(c["text"] for c in (_base_chunks() if chunks is None else chunks))
     return {"query_tokenizer": partial(query_tokens, vocab=vocab)}
 
 
 @lru_cache(maxsize=1)
 def _bm25():
     cfg = CONFIG["retrieval"]
-    return BM25Retriever(_chunks()[0], cfg["bm25_k1"], cfg["bm25_b"], **_bm25_kwargs())
+    return BM25Retriever(_base_chunks(), cfg["bm25_k1"], cfg["bm25_b"], **_bm25_kwargs())
+
+
+@lru_cache(maxsize=1)
+def _bm25_all():
+    """설명서·가이드 + 브로슈어 BM25(2026-11-26). 브로슈어로 보내는 질문에만 쓴다. 어휘도 같은 목록에서 모은다."""
+    cfg = CONFIG["retrieval"]
+    chunks = _chunks()[0]
+    return BM25Retriever(chunks, cfg["bm25_k1"], cfg["bm25_b"], **_bm25_kwargs(chunks))
 
 
 def _spec_label_text(chunk: dict) -> str:
@@ -283,7 +371,7 @@ def _spec_row_label_patterns() -> tuple[re.Pattern, ...]:
     청크 파일이 없으면(테스트 환경 등) 가리지 않는다.
     """
     try:
-        chunks = _chunks()[0]
+        chunks = _base_chunks()
     except FileNotFoundError:
         return ()
     markers = CONFIG["retrieval"]["spec_section_markers"]
@@ -445,23 +533,34 @@ def _section_bm25():
     """절 경로(Home > 장 > 절 > 소절)와 절 제목만 색인한 BM25. 절차·문제 해결 질문이 절 이름과 맞을 때 쓴다."""
     cfg = CONFIG["retrieval"]
     chunks = [{**c, "text": " ".join(dict.fromkeys([*(c.get("section_path") or []), c.get("section_title") or ""]))}
-              for c in _chunks()[0]]
+              for c in _base_chunks()]
     return BM25Retriever(chunks, cfg["bm25_k1"], cfg["bm25_b"], **_bm25_kwargs())
 
 
-@lru_cache(maxsize=1)
-def _spec_bm25():
+def _spec_label_index(source: list[dict]) -> BM25Retriever:
+    """사양 절(spec_section_markers) 청크의 절·행 제목만 색인한 BM25. 어휘는 source 에서 모은다."""
     cfg = CONFIG["retrieval"]
     markers = cfg["spec_section_markers"]
     rows_only = bool(cfg.get("spec_rows_only", False))
     chunks = []
-    for chunk in _chunks()[0]:
+    for chunk in source:
         section = " ".join(chunk.get("section_path") or [])
         if rows_only and chunk.get("chunk_type") != "table_row":
             continue  # 주석·안내 문장은 행 제목이 없어 첫 줄 전체가 '제목'이 되므로 제외
         if any(marker in section for marker in markers):
             chunks.append({**chunk, "text": _spec_label_text(chunk)})
-    return BM25Retriever(chunks, cfg["bm25_k1"], cfg["bm25_b"], **_bm25_kwargs())
+    return BM25Retriever(chunks, cfg["bm25_k1"], cfg["bm25_b"], **_bm25_kwargs(source))
+
+
+@lru_cache(maxsize=1)
+def _spec_bm25():
+    return _spec_label_index(_base_chunks())
+
+
+@lru_cache(maxsize=1)
+def _spec_bm25_all():
+    """설명서·가이드 + 브로슈어의 사양 행 제목 BM25(브로슈어 절 '브로슈어 사양표'도 '사양' 표식에 걸린다)."""
+    return _spec_label_index(_chunks()[0])
 
 
 @lru_cache(maxsize=1)
@@ -486,6 +585,36 @@ def _vector():
         return main
     extra = VectorRetriever(companions, _embedder(), _vector_cache_path(COMPANION_CHUNKS_PATH))
     return VectorRetriever.merged([main, extra])
+
+
+@lru_cache(maxsize=1)
+def _vector_all():
+    """_vector() + 브로슈어 벡터 색인(브로슈어 조각 파일 해시의 저장본, 처음 한 번만 158조각을 임베딩한다). 브로슈어로
+    보내는 질문에만 쓴다. 설명서·가이드는 다시 임베딩하지 않는다."""
+    brochures = _brochure_chunks()
+    if not brochures:
+        return _vector()
+    extra = VectorRetriever(brochures, _embedder(), _vector_cache_path(BROCHURE_CHUNKS_PATH))
+    return VectorRetriever.merged([_vector(), extra])
+
+
+@lru_cache(maxsize=64)
+def _brochure_drop_ids(targets: tuple[str, ...]) -> frozenset[str]:
+    """질문 모델(targets)이 applicable_models 에 하나도 없는 브로슈어 청크 ID(2026-11-26). 검색 후보와 근거 묶음에서 뺀다
+    (예: DCP-T830DW 질문에 6쪽 DCP-T730DW 열의 행). 모델이 없는 질문이거나 브로슈어를 끄면 빈 집합이다."""
+    if not targets or not _use_brochures():
+        return frozenset()
+    asked = set(targets)
+    return frozenset(c["chunk_id"] for c in _brochure_chunks() if asked.isdisjoint(c.get("applicable_models") or ()))
+
+
+def _drop_hits(hits: list[dict], drop: frozenset, k: int) -> list[dict]:
+    """k + len(drop) 개를 찾은 순위에서 drop 을 빼고 앞의 k 개를 남겨 순위를 다시 매긴다. drop 이 처음부터 없는 후보
+    목록에서 k 개를 찾은 것과 같은 결과다. drop 이 비면 hits 를 그대로 돌려준다."""
+    if not drop:
+        return hits
+    kept = [hit for hit in hits if hit["chunk_id"] not in drop][:k]
+    return [{**hit, "rank": rank} for rank, hit in enumerate(kept, 1)]
 
 
 @lru_cache(maxsize=1)
@@ -529,6 +658,16 @@ def warmup() -> dict:
     times["vector_ms"] = round((time.perf_counter() - start) * 1000)
     times["vector_from_cache"] = vector.from_cache
     times["vector_count"] = int(vector.matrix.shape[0])
+    if _use_brochures():
+        # 제품 브로슈어(2026-11-26): 켜면 조각 파일과 검색 설정(configs/brochures.yaml 의 search)을 여기서 확인한다.
+        # 파일이 없거나 옛것이면 서버가 요청을 받기 전에 멈춘다. 끄면 이 키들이 없다(지금과 같은 기록).
+        times["brochure_chunks"] = len(_brochure_chunks())
+        times["brochure_routing"] = search_settings()["routing"]
+        start = time.perf_counter()
+        _bm25_all()
+        _spec_bm25_all()
+        times["brochure_bm25_ms"] = round((time.perf_counter() - start) * 1000)
+        times["brochure_vector_from_cache"] = _vector_all().from_cache
     _generator()
     return times
 
@@ -605,7 +744,7 @@ def _action_words(text: str) -> tuple[str, ...]:
 def _procedure_index() -> list[tuple[tuple[str, ...], dict]]:
     """정확한 조치명으로 연결할 수 있는 번호 매긴 절차만 모은다."""
     entries = []
-    for chunk in _chunks()[0]:
+    for chunk in _base_chunks():
         if chunk.get("chunk_type") != "text" or len(NUMBERED_STEP.findall(chunk["text"])) < 2:
             continue
         title = _action_words(chunk.get("section_title") or "")
@@ -1687,7 +1826,7 @@ def answer(question: dict, trace: Trace) -> dict:
     if (CONFIG["retrieval"].get("structured_spec_context") and len(found["targets"]) in {1, 2}
             and not (found["unknown"] or found["out_of_scope"])):
         try:
-            chunks = _chunks()[0]
+            chunks = _base_chunks()
             if len(found["targets"]) == 2:
                 fact = find_manual_comparison(text, found["targets"], chunks)
             else:
