@@ -342,6 +342,208 @@ def batch_screen(connected: bool) -> None:
                    "볼 수 있는 것만 확인합니다. 답이 맞는지는 [정답 요점(참고)]과 비교해 직접 보세요.")
         st.dataframe(rows, hide_index=True, width="stretch", height=520)
         st.download_button("결과 CSV로 저장", to_csv(rows), file_name="screen_batch_result.csv", mime="text/csv")
+        st.divider()
+        files = load_metric_files()
+        previous = st.selectbox("성능 분석에서 비교할 이전 평가 (reports/)", ["선택 안 함", *files], key="batch_prev",
+                                help="고르면 이번 실행과 같은 지표의 증감이 카드에 붙습니다.")
+        render_dashboard(group_from_rows(rows), files[previous] if previous != "선택 안 함" else {}, "이번 실행의 성능 분석")
+        st.caption("이번 실행의 표에서 바로 셀 수 있는 값만 보여 줍니다. 정답·근거 정확도는 채점이 필요해 '채점 대기'로 두고, "
+                   "Hit@5는 정답 쪽이 있는 문항만 센 값이라 평가 도구의 값과 다를 수 있습니다.")
+
+
+# ---------------------------------------------------------------- 성능 분석
+
+REPORT_DIR = ROOT / "reports"
+# 화면 설계 예시: 실제 측정이 아니라 배치를 보여 주기 위한 가상 수치다. 화면에 그대로 "가상 평가 데이터"라고 표시한다.
+SAMPLE = {
+    "n_questions": 100, "answer_accuracy": 0.84, "evidence_accuracy": 0.94, "hit_at_5": 1.0,
+    "recall_at_5": 0.76, "precision_at_5": 0.64, "mrr": 0.88, "abstention_accuracy": 0.90,
+    "no_evidence_answer_rate": 0.10, "latency": {"p95_ms": 3800}, "unjust_refusals": 0,
+}
+SAMPLE_PREV = {"answer_accuracy": 0.76, "evidence_accuracy": 0.92, "hit_at_5": 1.0, "recall_at_5": 0.70,
+               "precision_at_5": 0.60, "mrr": 0.85}
+
+
+def load_metric_files() -> dict[str, dict]:
+    """reports/*.metrics.json 에서 [all] 묶음을 읽는다. 최근에 만든 파일이 먼저 온다."""
+    found: dict[str, dict] = {}
+    for path in sorted(REPORT_DIR.glob("*.metrics.json"), key=lambda p: p.stat().st_mtime, reverse=True):
+        try:
+            group = (json.loads(path.read_text(encoding="utf-8")).get("groups") or {}).get("all")
+        except (OSError, ValueError):
+            continue
+        if group:
+            found[path.name.removesuffix(".metrics.json")] = group
+    return found
+
+
+def _pct(value: float | None) -> str:
+    return "측정 안 됨" if value is None else f"{value * 100:.1f}%".replace(".0%", "%")
+
+
+def stat_card(label: str, value: float | None, *, prev: float | None = None, note: str | None = None,
+              color: str = "#4c78ff", text: str | None = None, lower_is_better: bool = False) -> None:
+    shown = text if text is not None else _pct(value)
+    bar = ""
+    if value is not None and text is None:
+        bar = (f"<div style='height:6px;background:rgba(128,128,128,.25);border-radius:3px;margin-top:8px'>"
+               f"<div style='width:{max(0, min(1, value)) * 100:.0f}%;height:100%;background:{color};border-radius:3px'></div></div>")
+    extra = note or ""
+    if value is not None and prev is not None and text is None:
+        diff = (value - prev) * 100
+        good = (diff < 0) if lower_is_better else (diff > 0)
+        arrow = "→" if diff == 0 else ("↑" if diff > 0 else "↓")
+        paint = "#7a8" if diff == 0 else ("#4caf50" if good else "#e57373")
+        extra = f"<span style='color:{paint}'>{arrow} {abs(diff):.1f}%p</span> 이전 평가 대비"
+    st.markdown(
+        f"<div style='border:1px solid rgba(128,128,128,.3);border-radius:10px;padding:14px 16px;margin-bottom:10px'>"
+        f"<div style='font-size:13px;opacity:.75'>{label}</div>"
+        f"<div style='font-size:30px;font-weight:600;line-height:1.3'>{shown}</div>{bar}"
+        f"<div style='font-size:12px;opacity:.75;margin-top:6px'>{extra}</div></div>",
+        unsafe_allow_html=True,
+    )
+
+
+def diagnose(group: dict) -> list[tuple[str, str, str]]:
+    """측정값에서 바로 읽히는 것만 진단한다. 측정하지 않은 값은 추측하지 않는다. (수준, 제목, 설명)"""
+    notes: list[tuple[str, str, str]] = []
+    hit = group.get("hit_at_5")
+    if hit is not None:
+        denominator = group.get("hit_at_5_denominator")
+        scope = f" (정답 쪽이 있는 {denominator}문항 기준)" if denominator else ""
+        if hit >= 0.95:
+            notes.append(("ok", "정답 근거 발견 성능이 우수합니다.", f"Hit@5가 {_pct(hit)}입니다{scope}."))
+        elif hit < 0.8:
+            notes.append(("warn", "정답 근거를 놓치는 문항이 많습니다.", f"Hit@5가 {_pct(hit)}입니다{scope}."))
+        else:
+            notes.append(("info", "정답 근거 발견 성능은 보통입니다.", f"Hit@5가 {_pct(hit)}입니다{scope}."))
+    if group.get("answer_accuracy") is None:
+        pending = group.get("answer_accuracy_pending")
+        notes.append(("info", "정답·근거 정확도는 아직 채점 전입니다.",
+                      f"채점 대기 {pending}문항." if pending is not None else "채점 결과가 없습니다."))
+    if group.get("unjust_refusals"):
+        notes.append(("warn", "답할 수 있는 문항을 거부했습니다.", f"{group['unjust_refusals']}문항. 거부하면 답변·근거 점수를 받지 못합니다."))
+    if group.get("no_evidence_answer_rate"):
+        notes.append(("warn", "근거가 없는 문항에 답한 경우가 있습니다.", f"근거 없는 문항 중 {_pct(group['no_evidence_answer_rate'])}에 답했습니다."))
+    if group.get("answered_without_citation_rate"):
+        notes.append(("warn", "인용 없이 답한 문항이 있습니다.", f"답변한 문항 중 {_pct(group['answered_without_citation_rate'])}."))
+    if group.get("errors") or group.get("timeouts"):
+        notes.append(("warn", "오류나 시간 초과가 있었습니다.", f"오류 {group.get('errors', 0)}건, 시간 초과 {group.get('timeouts', 0)}건."))
+    p95 = (group.get("latency") or {}).get("p95_ms")
+    if p95 is not None:
+        notes.append(("warn" if p95 > 5000 else "ok", "응답 시간이 느립니다." if p95 > 5000 else "응답 시간은 안정적입니다.",
+                      f"P95 {p95 / 1000:.1f}초."))
+    missing = [name for name, key in (("Recall@5", "recall_at_5"), ("Precision@5", "precision_at_5"), ("MRR", "mrr"))
+               if group.get(key) is None]
+    if missing:
+        notes.append(("info", f"{' · '.join(missing)}는 측정하지 않았습니다.", "지금 평가 도구가 계산하지 않는 지표라 비워 두었습니다."))
+    return notes
+
+
+def performance_screen() -> None:
+    files = load_metric_files()
+    sample_mode = st.toggle("화면 설계 예시 보기 (가상 수치)", value=not files,
+                            help="실제 측정이 아니라 화면 배치를 보여 주는 예시입니다.")
+    if sample_mode:
+        group, prev, title = SAMPLE, SAMPLE_PREV, "Brother RAG 성능 분석"
+        st.caption("화면 설계 예시 · 아래 수치는 가상 평가 데이터입니다.")
+    else:
+        if not files:
+            st.info("reports/ 폴더에 *.metrics.json 이 없습니다. python scripts/score_run.py runs/<run_id> 로 만들어 주세요.")
+            return
+        names = list(files)
+        left, right = st.columns(2)
+        picked = left.selectbox("평가 결과", names, help="reports/ 의 *.metrics.json (최근 파일 먼저)")
+        previous = right.selectbox("비교할 이전 평가", ["선택 안 함", *[n for n in names if n != picked]])
+        group, prev = files[picked], (files[previous] if previous != "선택 안 함" else {})
+        title = "Brother RAG 성능 분석"
+    render_dashboard(group, prev, title, sample_mode)
+
+
+def group_from_rows(rows: list[dict]) -> dict:
+    """[여러 문항 한꺼번에] 결과 표에서 성능 분석 카드가 읽는 모양(metrics.json 의 [all] 묶음과 같은 키)을 만든다.
+    표에서 바로 셀 수 있는 것만 채운다. 정답·근거 정확도는 채점이 필요해 비워 두고, Recall·Precision·MRR 도 계산하지 않는다."""
+    ok = [r for r in rows if not str(r["상태"]).startswith("오류")]
+    answered = [r for r in ok if r["상태"] == "답변"]
+    pages = [r["근거 쪽"] for r in ok if r["근거 쪽"] in ("일치", "불일치")]
+    normal = sum(1 for r in ok if r["자동 확인"] == "정상 거부")
+    leaked = sum(1 for r in ok if r["자동 확인"] == "근거 없음인데 답함")
+    times = sorted(r["응답(초)"] for r in ok if r["응답(초)"] is not None)
+    tokens = [(r["입력 토큰"] or 0) + (r["출력 토큰"] or 0) for r in ok]
+    group: dict = {
+        "n_questions": len(rows), "n_attempted": len(rows), "errors": len(rows) - len(ok), "timeouts": 0,
+        "answer_accuracy": None, "answer_accuracy_pending": len(answered), "evidence_accuracy": None,
+        "unjust_refusals": sum(1 for r in ok if r["자동 확인"] == "부당 거부"),
+        "answered_without_citation_rate": (sum(1 for r in answered if not r["인용"]) / len(answered)) if answered else None,
+    }
+    if pages:
+        group["hit_at_5"] = sum(1 for p in pages if p == "일치") / len(pages)
+        group["hit_at_5_denominator"] = len(pages)
+    if normal + leaked:
+        group["abstention_accuracy"] = normal / (normal + leaked)
+        group["no_evidence_answer_rate"] = leaked / (normal + leaked)
+    if times:
+        group["latency"] = {"p95_ms": times[min(len(times) - 1, int(len(times) * 0.95))] * 1000}
+    if tokens:
+        group["usage"] = {"avg_total_tokens": sum(tokens) / len(tokens)}
+    return group
+
+
+def render_dashboard(group: dict, prev: dict, title: str, sample_mode: bool = False) -> None:
+    st.subheader(title)
+    top = st.columns(3)
+    top[0].markdown(f"**평가 문항**  \n{group.get('n_questions', '-')}개")
+    attempted = group.get("n_attempted")
+    top[1].markdown(f"**실행한 문항**  \n{attempted if attempted is not None else '-'}개")
+    usage = group.get("usage") or {}
+    avg = usage.get("avg_total_tokens")
+    top[2].markdown(f"**문항당 토큰**  \n{f'{avg:,.0f}' if avg else '측정 안 됨'}")
+    st.divider()
+    st.markdown("#### 핵심 성능 지표")
+    accuracy = group.get("answer_accuracy")
+    graded_only = group.get("answer_accuracy_graded_only")
+    row1 = st.columns(3)
+    with row1[0]:
+        stat_card("정답 정확도", accuracy if accuracy is not None else None, prev=prev.get("answer_accuracy"),
+                  text=None if accuracy is not None else "채점 대기",
+                  note=None if accuracy is not None else (f"지금까지 채점한 문항만 {_pct(graded_only)}" if graded_only is not None else None))
+    with row1[1]:
+        evidence = group.get("evidence_accuracy")
+        stat_card("근거 정확도", evidence, prev=prev.get("evidence_accuracy"), color="#5fa85f",
+                  text=None if evidence is not None else "채점 대기")
+    with row1[2]:
+        hit = group.get("hit_at_5")
+        denominator = group.get("hit_at_5_denominator")
+        stat_card("Hit@5", hit, prev=prev.get("hit_at_5"), color="#5fa85f",
+                  note=f"정답 쪽이 있는 {denominator}문항 기준" if denominator else None)
+    row2 = st.columns(3)
+    with row2[0]:
+        stat_card("Recall@5", group.get("recall_at_5"), prev=prev.get("recall_at_5"), color="#c8842c",
+                  note=None if group.get("recall_at_5") is not None else "현재 평가 도구가 계산하지 않음")
+    with row2[1]:
+        stat_card("Precision@5", group.get("precision_at_5"), prev=prev.get("precision_at_5"), color="#c8842c",
+                  note=None if group.get("precision_at_5") is not None else "현재 평가 도구가 계산하지 않음")
+    with row2[2]:
+        stat_card("MRR", group.get("mrr"), prev=prev.get("mrr"),
+                  note=None if group.get("mrr") is not None else "현재 평가 도구가 계산하지 않음")
+    row3 = st.columns(3)
+    with row3[0]:
+        stat_card("답변 거부 평가", group.get("abstention_accuracy"), prev=prev.get("abstention_accuracy"),
+                  note=None if group.get("abstention_accuracy") is not None else "근거 없는 문항이 없음")
+    with row3[1]:
+        rate = group.get("no_evidence_answer_rate")
+        stat_card("근거 없는데 답한 비율", rate, prev=prev.get("no_evidence_answer_rate"), color="#e57373",
+                  lower_is_better=True, note=None if rate is not None else "측정 안 됨")
+    with row3[2]:
+        p95 = (group.get("latency") or {}).get("p95_ms")
+        stat_card("P95 응답 시간", None, text="측정 안 됨" if p95 is None else f"{p95 / 1000:.1f}초")
+    st.divider()
+    st.markdown("#### 종합 성능 진단")
+    icons = {"ok": "✅", "warn": "⚠️", "info": "ℹ️"}
+    for level, headline, detail in diagnose(group):
+        st.markdown(f"{icons[level]} **{headline}**  \n{detail}")
+    if not sample_mode:
+        st.caption("측정값은 reports/ 의 *.metrics.json 을 그대로 읽습니다. 값이 없는 지표는 비워 두고 추측하지 않습니다.")
 
 
 # ---------------------------------------------------------------- 본문
@@ -352,8 +554,10 @@ connected = health()
 st.caption(f"공식 API 응답을 그대로 표시합니다 · 서버 {API_URL} · "
            + ("연결됨" if connected else "연결 안 됨 — API 서버를 먼저 켜 주세요"))
 
-tab_single, tab_batch = st.tabs(["질문 하나", "여러 문항 한꺼번에"])
+tab_single, tab_batch, tab_perf = st.tabs(["질문 하나", "여러 문항 한꺼번에", "성능 분석"])
 with tab_single:
     single_screen(connected)
 with tab_batch:
     batch_screen(connected)
+with tab_perf:
+    performance_screen()
