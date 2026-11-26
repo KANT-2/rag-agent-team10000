@@ -189,9 +189,10 @@ PDF를 실제로 열어본 뒤 데이터 담당이 수정한다. 바꿀 때는 �
 | `context_chunk_ids` | `list[list[str]]` | 각 생성 근거를 구성하는 원본 청크 ID 목록 |
 | `citation_chunk_ids` | `list[list[str]]` | 각 생성 근거에서 인용 가능한 원본 청크 ID 목록. 앵커 우선, 중복 ID 제거 |
 | `restored_spec_chunk_id` | `str` | 생성 이후 사양표 행에서 답을 복원한 경우, 값을 가져온 원본 행의 청크 ID |
-| `generation_context_chunk_ids` | `list[list[{context_number, chunk_ids}]]` | (budget 경로, 2026-11-25) 생성 호출마다 실제로 보낸 근거. `context_number`는 위 세 필드의 1부터 센 근거 번호, `chunk_ids`는 근거 줄이기(`context_prune_from_rank`)·더하기(`context_match_chars`) 뒤 청크 ID. 생성 모델이 쓴 답의 인용은 이 청크에서만 만든다. 단, 코드가 원래 근거에서 찾아 만든 답(사양 행 구제·범위 제외·직접 사양·표 사실·부분 사실)과 미지원 답의 범위 쪽 보강(`_complete_alternative_citation`)은 원래 근거 묶음을 쓴다 |
+| `generation_context_chunk_ids` | `list[list[{context_number, chunk_ids, footnote_chunk_ids?}]]` | (budget 경로, 2026-11-25) 생성 호출마다 실제로 보낸 근거. `context_number`는 위 세 필드의 1부터 센 근거 번호, `chunk_ids`는 근거 줄이기(`context_prune_from_rank`)·더하기(`context_match_chars`) 뒤 청크 ID. 근거 글의 표 행 뒤에 같은 쪽 다른 청크의 각주 줄을 더했으면(`context_footnote_chars`, 2026-11-26) 그 줄을 준 청크 ID도 `chunk_ids` 뒤에 넣고 `footnote_chunk_ids`에 따로 적는다(더한 줄이 없는 근거에는 이 키가 없고 모양이 전과 같다). 생성 모델이 쓴 답의 인용은 이 청크에서만 만든다. 단, 코드가 원래 근거에서 찾아 만든 답(사양 행 구제·범위 제외·직접 사양·표 사실·부분 사실)과 미지원 답의 범위 쪽 보강(`_complete_alternative_citation`)은 원래 근거 묶음을 쓴다 |
 
 - 생성 근거의 세 목록은 모델에 전달한 순서에 대응한다.
+- 표 직답 경로(`answer_route: "spec_row_first"`)는 근거가 행 하나다. `context_chunk_ids`·`citation_chunk_ids`는 `[[행 ID]]`이고, 확인 호출에 보낸 행 글에 같은 쪽 다른 청크의 각주 줄을 더했으면 `[[행 ID, *각주 출처 ID]]`이다.
 - 청크 단위 근거는 별도 구성 정보가 없으면 대표 청크 ID 하나를 사용한다.
 - 페이지 단위 근거는 같은 페이지의 표 행, 안내문, 각주와 앞 페이지에서 가져온 모델 적용 범위 안내를 포함할 수 있다.
 - `citation_chunk_ids`는 생성 모델이 최종 선택한 인용 목록 자체가 아니라 각 근거에서 인용 가능한 원본 청크 목록이다.
@@ -209,6 +210,17 @@ PDF 101쪽의 표를 설명하기 위해 PDF 100쪽의 모델 적용 범위 안�
 생성 모델에는 하나의 묶음 근거로 전달하지만 인용은 원본 청크와 실제 PDF 페이지를 추적한다.
 
 공식 응답은 선택된 근거의 앵커를 우선 인용하고 남은 자리에 보조 페이지를 포함한다. 문서 ID와 PDF 페이지의 조합으로 중복을 제거하며 최대 5개 페이지를 반환한다. 제한을 초과한 보조 근거도 내부 청크 추적 정보에는 보존된다.
+
+**각주 줄 출처의 인용 규칙 (2026-11-26, 양성용 리뷰 P1)**
+
+`retrieval.context_footnote_chars`(공식 설정 200)는 근거 묶음에 각주 줄이 없는 표 행 각주 번호의 각주 줄(`주N) …`)을 같은 쪽·같은 절·소제목의 다른 청크에서 가져와 행 뒤에 더한다.
+
+- 더한 각주 줄은 생성 모델에 보낸 근거다. 그 줄을 준 청크(출처)는 (1) `generation_context_chunk_ids`(표 직답 경로는 `context_chunk_ids`)에 기록하고 (2) 생성 단계 근거 묶음의 `citation_chunk_ids` 맨 뒤에 붙어 보조 인용으로 쓸 수 있다. trace 의 `citation_chunk_ids` 는 budget 경로에서 원래 묶음 그대로이고, 표 직답 경로만 `[[행, *출처]]`이다.
+- 출처는 늘 그 근거의 표 행과 같은 문서·같은 PDF 쪽이다. 그 행이 같은 근거의 인용 목록에서 먼저 나오므로, 공식 응답 evidence(문서 ID·PDF 쪽으로 중복 제거, 앞 5개)와 `evidence_first_ranking`의 순위 다시 매기기는 바뀌지 않는다. 답변의 내부 `citations` 목록에만 그 청크가 하나 더 붙는다.
+- 행 자신이나 이미 `context_chunk_ids`에 든 청크는 새 출처가 아니다(그 글은 이미 보냈다). 같은 각주 줄을 한 번만 쓰는 정리로 실제로 쓰이지 않은 줄의 청크도 넣지 않는다.
+- 생성 모델에 보내는 근거의 `context_chunk_ids`와 글에는 넣지 않는다(프롬프트 글자가 바뀌지 않는다). 생성 단계의 근거 묶음에는 `footnote_chunk_ids`가 따로 붙는다.
+- 예시(가상 청크 ID): 근거 묶음이 표 행 `laser_ko:p0100:004` 하나이고, 그 행의 '3mm 2'의 각주 줄 `주2) …`이 같은 쪽 글 조각 `laser_ko:p0100:007`에만 있으면, 보낸 글에 그 줄이 붙고 기록은 `{"context_number": 1, "chunk_ids": ["laser_ko:p0100:004", "laser_ko:p0100:007"], "footnote_chunk_ids": ["laser_ko:p0100:007"]}`, 인용 가능 목록은 `["laser_ko:p0100:004", "laser_ko:p0100:007"]`이다.
+- 아직 기록하지 않는 것(2026-11-26 확인): 표 칸 열 이름(`context_table_cells: "labeled"`, 머리글 행 청크: 지금 자료에서는 같은 쪽이지만 코드는 앞 3쪽까지 찾는다)과 쪽 넘김 행 표시(`context_row_continuation`, 앞쪽 행의 행 이름·모델 묶음)도 다른 청크의 짧은 글을 행 줄에 쓴다. 이 둘의 출처 기록은 따로 정한다(앞쪽 행을 인용하면 공식 evidence 쪽이 바뀔 수 있다).
 
 ## 4. 답변 로그 (`runs/<run_id>/answers.jsonl`)
 

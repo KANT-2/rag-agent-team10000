@@ -20,8 +20,8 @@ import yaml
 from .context_builder import (DEFAULT_RENDER, MATCH_TIEBREAKS, TABLE_CELLS, TAG_RUNS, PageIndex, RenderOptions,
                               alternative_table_rows, build_page_contexts, diversify_pages, group_tail_chunks,
                               matching_page_chunks, named_table_rows, page_hits, page_of, parallel_table_rows,
-                              prune_page_context, render_page_context, rewrites_rows, scoped_table_rows, table_row_text,
-                              under_settings_table)
+                              prune_page_context, render_page_context, rewrites_rows, scoped_table_rows,
+                              table_row_text_with_sources, under_settings_table)
 from .manual_facts import find_manual_comparison, find_manual_fact
 from .models import (catalog, companion_documents, detect_models, documents_for, official_document_ids,
                      primary_document, strip_models)
@@ -1463,6 +1463,19 @@ def _render_options(procedure: bool = False) -> RenderOptions:
                          prereq_step=bool(cfg.get("context_prereq_step", False)) and procedure)
 
 
+def _sent_context_ids(number: int, context: dict) -> dict:
+    """generation_context_chunk_ids 의 한 칸: 생성 호출에 보낸 근거 하나(number = 1부터 센 원래 근거 번호)의 청크 ID.
+    근거 글의 표 행 뒤에 같은 쪽 다른 청크의 각주 줄을 더했으면(render_page_context 의 footnote_chunk_ids, 2026-11-26
+    양성용 리뷰 P1) 그 출처도 보낸 근거이므로 chunk_ids 뒤에 넣고 footnote_chunk_ids 로 따로 적는다.
+    더한 줄이 없으면 지금과 같은 기록이다."""
+    notes = context.get("footnote_chunk_ids") or []
+    if not notes:
+        return {"context_number": number, "chunk_ids": context.get("context_chunk_ids", [context["chunk_id"]])}
+    sent = context.get("context_chunk_ids") or [context["chunk_id"]]
+    return {"context_number": number, "chunk_ids": list(dict.fromkeys([*sent, *notes])),
+            "footnote_chunk_ids": list(notes)}
+
+
 def _generate_grounded(question: str, contexts: list[dict], models: list[str], trace: Trace) -> dict:
     generator = _generator()
     profile = CONFIG["generation"].get("context_profile")
@@ -1497,14 +1510,14 @@ def _generate_grounded(question: str, contexts: list[dict], models: list[str], t
         render = _render_options(procedure)
         if render != DEFAULT_RENDER:
             # 토큰 절약 A안·표 칸(2026-11-26): 고르기·줄이기가 끝난 근거의 표시와 표 행 줄만 다시 쓴다
-            # (보내는 청크·순서·인용은 그대로).
+            # (보내는 청크·순서는 그대로. 같은 쪽 다른 청크에서 더한 각주 줄의 출처만 footnote_chunk_ids·인용 뒤에 붙는다).
             by_id = _chunks()[1]
             selected = [render_page_context(c, by_id, render, _page_index()) for c in selected]
         if trace.retrieval is not None:
             # 생성 호출에 실제로 보낸 근거의 청크 ID(줄이기·더하기 뒤). 원래 묶음은 context_chunk_ids 에 남는다.
+            # 표 행 뒤에 같은 쪽 다른 청크의 각주 줄을 더한 근거는 그 출처 청크도 넣는다(_sent_context_ids).
             trace.retrieval.setdefault("generation_context_chunk_ids", []).append(
-                [{"context_number": i + 1, "chunk_ids": c.get("context_chunk_ids", [c["chunk_id"]])}
-                 for i, c in zip(indices, selected)])
+                [_sent_context_ids(i + 1, c) for i, c in zip(indices, selected)])
         result = generator.generate(question, selected, models, trace)
         result["used_evidence"] = [indices[i - 1] + 1 for i in result["used_evidence"]]
         result["sent_contexts"] = {index + 1: context for index, context in zip(indices, selected)}
@@ -1640,21 +1653,27 @@ def answer(question: dict, trace: Trace) -> dict:
         _, label, value, notes, row_chunk = row_first
         model = found["targets"][0]
         draft = " ".join([f"{model}의 {label} 항목은 {value}입니다.", *notes])
-        row_context = {**row_chunk, "prepared_answer": draft,
-                       "context_chunk_ids": [row_chunk["chunk_id"]], "citation_chunk_ids": [row_chunk["chunk_id"]]}
+        row_id = row_chunk["chunk_id"]
         render = _render_options()
-        # 표 칸 스위치(2026-11-26)가 켜져 있으면 확인 호출에 보내는 행 줄도 같은 방식으로 쓴다(근거·인용은 그대로).
-        prompt_row = ({**row_context, "text": table_row_text(row_chunk, _page_index(), render)}
-                      if rewrites_rows(render) else row_context)
+        # 표 칸 스위치(2026-11-26)가 켜져 있으면 확인 호출에 보내는 행 줄도 같은 방식으로 쓴다. 그 글에 같은 쪽 다른
+        # 청크의 각주 줄을 더했으면(context_footnote_chars) 그 출처 청크(footnote_ids)도 보낸 근거이므로 행 다음 보조
+        # 인용과 이 경로의 기록에 넣는다(2026-11-26 양성용 리뷰 P1). 생성 모델이 읽는 글·context_chunk_ids 는 그대로다.
+        row_text, footnote_ids = (table_row_text_with_sources(row_chunk, _page_index(), render)
+                                  if rewrites_rows(render) else (None, []))
+        row_context = {**row_chunk, "prepared_answer": draft,
+                       "context_chunk_ids": [row_id], "citation_chunk_ids": [row_id, *footnote_ids]}
+        if footnote_ids:
+            row_context["footnote_chunk_ids"] = footnote_ids
+        prompt_row = {**row_context, "text": row_text} if rewrites_rows(render) else row_context
         checked = _generator().generate(text, [prompt_row], found["targets"], trace)
         if checked["status"] == "answered" and checked["used_evidence"] == [1]:
             generated = {**checked, "issues": [*checked.get("issues", []), "spec_row_first"]}
             contexts = [row_context]
             if trace.retrieval is not None:
                 trace.retrieval["answer_route"] = "spec_row_first"
-                trace.retrieval["final_context_ids"] = [row_chunk["chunk_id"]]
-                trace.retrieval["context_chunk_ids"] = [[row_chunk["chunk_id"]]]
-                trace.retrieval["citation_chunk_ids"] = [[row_chunk["chunk_id"]]]
+                trace.retrieval["final_context_ids"] = [row_id]
+                trace.retrieval["context_chunk_ids"] = [[row_id, *footnote_ids]]
+                trace.retrieval["citation_chunk_ids"] = [[row_id, *footnote_ids]]
     if generated is None:
         generated = _generate_grounded(
             remaining_question if partial_index else text, contexts, found["targets"], trace,
