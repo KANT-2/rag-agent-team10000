@@ -28,6 +28,7 @@ from .manual_facts import find_manual_comparison, find_manual_fact
 from .models import (catalog, companion_documents, detect_models, document_for, documents_for, official_document_ids,
                      primary_document, strip_models)
 from .openai_models import BUDGET_PROMPT_OPTIONS, OpenAIEmbedder, OpenAIResponseGenerator
+from .query_embedding_cache import QueryEmbeddingCache
 from .retrieval import BM25Retriever, VectorRetriever, load_chunks, rrf_fuse
 from .support_scope import apply_family_scope_notes, apply_feature_note_scope, supported_scope_exclusion
 from .textproc import hangul_words, query_tokens, query_words, quoted_terms, tokenize
@@ -102,7 +103,7 @@ def _validate_retrieval_config(cfg: dict) -> None:
         raise ValueError(f"retrieval.context_footnote_chars 는 0 이상의 정수여야 합니다: {value!r}")
     # 2026-11-26 정확도 스위치 7개(기본값 = 지금과 같은 글자)
     for key in ("context_follow_refs", "context_model_sections", "context_parallel_rows",
-                "context_feature_note_scope", "context_prereq_step"):
+                "context_feature_note_scope", "context_prereq_step", "query_embedding_cache"):
         if not isinstance(cfg.get(key, False), bool):
             raise ValueError(f"retrieval.{key} 는 boolean 이어야 합니다: {cfg[key]!r}")
     value = cfg.get("context_group_tail_chars", 0)
@@ -1076,7 +1077,11 @@ def retrieve(question: str, found: dict, trace: Trace, *, manual_chunk: dict | N
     if isinstance(getattr(vector, "encode", None), OpenAIEmbedder):
         # 질의 임베딩도 과금 호출이라 요청 ID·사용량을 Trace 로그에 남긴다(공식 usage 합계에는 넣지 않음).
         encode_kwargs["trace"] = trace
-    if encode_kwargs:
+        if cfg.get("query_embedding_cache"):
+            path = ROOT / CONFIG["embedding"]["cache_dir"] / "query_embeddings.sqlite3"
+            cache = QueryEmbeddingCache(path, vector.encode.model, vector.matrix.shape[1], vector.encode.normalization)
+            vector_options["encode_queries"] = partial(cache.encode, provider=vector.encode, **encode_kwargs)
+    if encode_kwargs and "encode_queries" not in vector_options:
         vector_options["encode_queries"] = partial(vector.encode, **encode_kwargs)
     vector_error = None
     try:

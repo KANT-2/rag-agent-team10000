@@ -33,6 +33,8 @@ embedding:
   cache_dir: indexes
   query_timeout_s: 12
 retrieval:
+  # true이면 실제 질의 입력별 벡터를 indexes/query_embeddings.sqlite3에 보관한다. 생성 호출은 매번 수행한다.
+  query_embedding_cache: false
   # 별도 시험용에서 B Hybrid가 C 재정렬보다 1문항 높고 약 400ms 빨랐던 결과를 시작점으로 사용한다.
   bm25_k1: 1.2
   bm25_b: 0.75
