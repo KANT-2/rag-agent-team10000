@@ -23,6 +23,10 @@ generation:
     complete_answers: true
     # 한 근거의 '모델 목록에 없음' 모델이 다른 근거의 명시 목록에 있으면 그 근거 번호를 붙인다(2026-11-26 실험)
     scope_crossref: true
+# 근거 대조 검사(2026-11-26, 1단계 표시만): 답의 수치가 인용한 근거 글에 있는지 글자로 확인해 meta.answer_issues 에
+# grounding:... 표시를 남긴다. 답·인용·토큰은 바뀌지 않는다. false = 끔(지금과 같은 응답).
+grounding:
+  check: false
 embedding:
   model: text-embedding-3-small
   batch_size: 128
