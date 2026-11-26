@@ -17,16 +17,18 @@ from pathlib import Path
 
 import yaml
 
-from .context_builder import (PageIndex, alternative_table_rows, build_page_contexts, diversify_pages,
-                              matching_page_chunks, named_table_rows, page_hits, page_of, scoped_table_rows,
-                              prune_page_context)
+from .context_builder import (DEFAULT_RENDER, MATCH_TIEBREAKS, TABLE_CELLS, TAG_RUNS, PageIndex, RenderOptions,
+                              alternative_table_rows, build_page_contexts, diversify_pages, group_tail_chunks,
+                              matching_page_chunks, named_table_rows, page_hits, page_of, parallel_table_rows,
+                              prune_page_context, render_page_context, rewrites_rows, scoped_table_rows, table_row_text,
+                              under_settings_table)
 from .manual_facts import find_manual_comparison, find_manual_fact
 from .models import (catalog, companion_documents, detect_models, documents_for, official_document_ids,
                      primary_document, strip_models)
-from .openai_models import OpenAIEmbedder, OpenAIResponseGenerator
+from .openai_models import BUDGET_PROMPT_OPTIONS, OpenAIEmbedder, OpenAIResponseGenerator
 from .retrieval import BM25Retriever, VectorRetriever, load_chunks, rrf_fuse
-from .support_scope import apply_family_scope_notes, supported_scope_exclusion
-from .textproc import hangul_words, query_tokens, query_words, tokenize
+from .support_scope import apply_family_scope_notes, apply_feature_note_scope, supported_scope_exclusion
+from .textproc import hangul_words, query_tokens, query_words, quoted_terms, tokenize
 from .tracing import RetrievalError, RetryableError, Trace
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -74,6 +76,36 @@ def _validate_retrieval_config(cfg: dict) -> None:
     if not isinstance(cfg.get("include_companion_documents", False), bool):
         raise ValueError(
             f"retrieval.include_companion_documents 는 boolean 이어야 합니다: {cfg['include_companion_documents']!r}")
+    if not isinstance(cfg.get("context_scope_source_names", True), bool):
+        raise ValueError(
+            f"retrieval.context_scope_source_names 는 boolean 이어야 합니다: {cfg['context_scope_source_names']!r}")
+    if not isinstance(cfg.get("context_match_literals", False), bool):
+        raise ValueError(f"retrieval.context_match_literals 는 boolean 이어야 합니다: {cfg['context_match_literals']!r}")
+    if cfg.get("context_tag_runs", "off") not in TAG_RUNS:   # YAML 에서 따옴표 없는 off 는 false 로 읽힌다
+        raise ValueError(
+            f"retrieval.context_tag_runs 는 따옴표로 쓴 \"off\" 또는 \"neutral\" 이어야 합니다: {cfg['context_tag_runs']!r}")
+    if cfg.get("context_table_cells", "text") not in TABLE_CELLS:
+        raise ValueError(
+            f"retrieval.context_table_cells 는 {', '.join(TABLE_CELLS)} 중 하나여야 합니다: {cfg['context_table_cells']!r}")
+    if not isinstance(cfg.get("context_row_continuation", False), bool):
+        raise ValueError(
+            f"retrieval.context_row_continuation 는 boolean 이어야 합니다: {cfg['context_row_continuation']!r}")
+    if not isinstance(cfg.get("context_footnote_marks", False), bool):
+        raise ValueError(f"retrieval.context_footnote_marks 는 boolean 이어야 합니다: {cfg['context_footnote_marks']!r}")
+    value = cfg.get("context_footnote_chars", 0)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"retrieval.context_footnote_chars 는 0 이상의 정수여야 합니다: {value!r}")
+    # 2026-11-26 정확도 스위치 7개(기본값 = 지금과 같은 글자)
+    for key in ("context_follow_refs", "context_model_sections", "context_parallel_rows",
+                "context_feature_note_scope", "context_prereq_step"):
+        if not isinstance(cfg.get(key, False), bool):
+            raise ValueError(f"retrieval.{key} 는 boolean 이어야 합니다: {cfg[key]!r}")
+    value = cfg.get("context_group_tail_chars", 0)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"retrieval.context_group_tail_chars 는 0 이상의 정수여야 합니다: {value!r}")
+    if cfg.get("context_match_tiebreak", "position") not in MATCH_TIEBREAKS:
+        raise ValueError(f"retrieval.context_match_tiebreak 는 {', '.join(MATCH_TIEBREAKS)} 중 하나여야 합니다: "
+                         f"{cfg['context_match_tiebreak']!r}")
     for key in {
         "bm25_k1", "spec_label_weight", "spec_label_default_weight", "spec_label_procedure_weight",
         "spec_label_row_match_weight", "procedure_step_boost", "compound_part_weight", "query_expansion_weight",
@@ -91,7 +123,17 @@ def _validate_retrieval_config(cfg: dict) -> None:
             raise ValueError(f"retrieval.{key} 는 문자열 배열이어야 합니다: {value!r}")
 
 
+def _validate_budget_prompt(cfg: dict) -> None:
+    """generation.budget_prompt(토큰 절약 A안)의 키 오타와 타입 혼동을 운영 시작 전에 차단한다."""
+    options = cfg.get("budget_prompt") or {}
+    if (not isinstance(options, dict) or set(options) - set(BUDGET_PROMPT_OPTIONS)
+            or not all(isinstance(value, bool) for value in options.values())):
+        raise ValueError(
+            f"generation.budget_prompt 는 {', '.join(BUDGET_PROMPT_OPTIONS)} 의 boolean 만 가질 수 있습니다: {options!r}")
+
+
 _validate_retrieval_config(CONFIG["retrieval"])
+_validate_budget_prompt(CONFIG["generation"])
 if CONFIG["generation"].get("context_profile", "standard") not in {"standard", "adaptive", "budget"}:
     raise ValueError("generation.context_profile은 standard, adaptive, budget 중 하나여야 합니다.")
 CHUNKS_PATH = ROOT / "data" / "processed" / "chunks.jsonl"
@@ -135,7 +177,11 @@ def _main_chunks() -> list[dict]:
     targets: dict[str, list[str]] = {}
     for model, document in catalog()["targets"].items():
         targets.setdefault(document, []).append(model)
-    return apply_family_scope_notes(load_chunks(CHUNKS_PATH), targets)
+    chunks = apply_family_scope_notes(load_chunks(CHUNKS_PATH), targets)
+    if CONFIG["retrieval"].get("context_feature_note_scope"):
+        # 행 이름 칸의 각주가 '<기능> 모델(에)만 해당'인 표 행을 그 기능 절들의 관련 모델로 좁힌다(2026-11-26).
+        chunks = apply_feature_note_scope(chunks)
+    return chunks
 
 
 @lru_cache(maxsize=1)
@@ -441,6 +487,7 @@ def _generator():
         temperature=cfg.get("temperature"),
         compact_context=cfg.get("context_profile") in {"adaptive", "budget"},
         budget_context=cfg.get("context_profile") == "budget",
+        prompt_options=cfg.get("budget_prompt") or {},
     )
 
 
@@ -1148,6 +1195,14 @@ def retrieve(question: str, found: dict, trace: Trace, *, manual_chunk: dict | N
                     if options:
                         item["page_hits"] = list(dict.fromkeys(options + item["page_hits"]))
                         item["required_context_hits"] = len(set(options + named) | {item["chunk_id"]})
+        if cfg.get("context_parallel_rows") and chunk.get("chunk_type") == "table_row":
+            # 조건별로 나뉜 표(소제목만 다른 표)의 같은 이름 행을 앵커 바로 뒤에 두고, 원래 hit 수만큼은 그대로 남긴다(2026-11-26).
+            anchor_id = item.get("context_anchor_id", item["chunk_id"])
+            parallel = parallel_table_rows(_page_index().pages[page], by_id[anchor_id])
+            if parallel:
+                item["page_hits"] = list(dict.fromkeys([anchor_id, *parallel, *item["page_hits"]]))
+                item["required_context_hits"] = (max(item.get("required_context_hits", 0),
+                                                     int(cfg.get("context_hits_per_page", 3))) + len(parallel))
         if (procedure_model and chunk.get("chunk_type") == "text") or exact_values:
             page_chunks = _page_index().pages[page]
             procedure = _same_page_procedure(chunk, page_chunks, procedure_model) if procedure_model else None
@@ -1262,6 +1317,68 @@ def _exclude_competing_spec_rows(question: str, model: str, contexts: list[dict]
     return [context for context in contexts if context["chunk_id"] not in omitted]
 
 
+REFER_SENTENCE = re.compile(r"[^.\n]*참조[^.\n]*")   # 근거 글의 '… 참조하십시오.' 문장
+
+
+def _folded(text: str | None) -> str:
+    return " ".join((text or "").split()).casefold()
+
+
+def _anchor_scope(context: dict) -> tuple[str | None, tuple[str, ...]]:
+    """근거 묶음 중심 청크의 범위(출처, 적용 모델)."""
+    return (context.get("anchor_models_source", context.get("models_source")),
+            tuple(context.get("anchor_applicable_models", context.get("applicable_models")) or ()))
+
+
+def _referenced_context(contexts: list[dict], selected: list[int], pool: set[int], models: list[str]) -> int | None:
+    """고른 근거가 가리키는 후보 근거 하나(검색 순위 순, 2026-11-26 retrieval.context_follow_refs). 다음 둘 중 하나다.
+    (가) 참조: 고른 근거의 '참조' 문장이 후보의 절 제목(공백 정리·소문자, 공백 뺀 4글자 이상)을 담고, 후보의 절 경로가
+         두 단계 이상이다('문제 해결' 같은 장 이름 한 단계는 뺀다).
+    (나) 상위 절: 후보가 고른 근거의 상위 절(절 경로가 그 앞부분)이고 원문 관련 모델 줄이 같은 문서의 질문 모델을 빼는데,
+         고른 하위 근거 가운데 그 모델을 빼는 관련 모델 줄이 아직 없다(모델 묶음별 절차로는 보이지 않는 기능 범위)."""
+    refs = [_folded(m[0]) for i in selected for m in REFER_SENTENCE.finditer(contexts[i].get("text") or "")]
+    paths = [(i, tuple(contexts[i].get("section_path") or ())) for i in selected]
+    targets = catalog()["targets"]
+    for j in sorted(pool):
+        context = contexts[j]
+        title = _folded(context.get("section_title"))
+        path = tuple(context.get("section_path") or ())
+        if len(title.replace(" ", "")) >= 4 and len(path) >= 2 and any(title in ref for ref in refs):
+            return j
+        source, scope = _anchor_scope(context)
+        below = [i for i, p in paths if path and len(p) > len(path) and p[:len(path)] == path]
+        if source != "section_related_models" or not below:
+            continue
+        for model in models:
+            if (model not in scope and targets.get(model) == context.get("document_id")
+                    and not any(_anchor_scope(contexts[i])[0] == "section_related_models"
+                                and model not in _anchor_scope(contexts[i])[1] for i in below)):
+                return j
+    return None
+
+
+def _model_section_context(contexts: list[dict], pool: set[int], selected: list[int], model: str) -> int | None:
+    """단일 모델 질문에서 고른 근거에 그 모델이 든 원문 관련 모델 절이나 모델 묶음 절차가 없으면, 상위 세 근거와 같은
+    장(절 경로 앞 두 단계)에서 일부 모델 전용(관련 모델 줄이 같은 문서 모델 전부가 아님)이고 질문 모델이 든, 번호 단계
+    둘 이상인 절 하나(검색 순위 순, 2026-11-26 retrieval.context_model_sections). 설정 메뉴 표 아래 절은 뺀다.
+    pool 은 고를 수 있는 후보. 그 모델의 모델 묶음 절차가 이미 있으면 같은 장의 다른 기능·특수한 경우를 더하게 되므로 쓰지 않는다."""
+    if any(_anchor_scope(contexts[i])[0] in ("section_related_models", "model_group")
+           and model in _anchor_scope(contexts[i])[1] for i in selected):
+        return None
+    document = catalog()["targets"].get(model)
+    family = {m for m, d in catalog()["targets"].items() if d == document}
+    chapters = {tuple((context.get("section_path") or ())[:2]) for context in contexts[:3]}
+    for j in sorted(pool):
+        source, scope = _anchor_scope(contexts[j])
+        chapter = tuple((contexts[j].get("section_path") or ())[:2])
+        if (source == "section_related_models" and model in scope and not family <= set(scope)
+                and len(chapter) == 2 and chapter in chapters
+                and not under_settings_table(contexts[j].get("section_path"))
+                and len(NUMBERED_STEP.findall(contexts[j].get("text") or "")) >= 2):
+            return j
+    return None
+
+
 def _budget_context_indices(question: str, contexts: list[dict], models: list[str]) -> list[int]:
     """Keep the strongest retrieval results and fill remaining slots with question-matched pages."""
     if len(models) != 1 or _compound_parts(question) or COMPOUND_CONTEXT_HINT.search(question):
@@ -1308,6 +1425,18 @@ def _budget_context_indices(question: str, contexts: list[dict], models: list[st
         if peer is not None:
             selected.append(peer)
             pool.remove(peer)
+    # 2026-11-26: 고른 근거가 가리키는 절(context_follow_refs)과 질문 모델 전용 절(context_model_sections)을 하나씩까지
+    # 낱말 채움 전에 채움 자리에 넣는다(한도는 그대로). 모델 전용 절은 앞의 것까지 고른 근거로 보고 찾는다.
+    extra = []
+    if CONFIG["retrieval"].get("context_follow_refs"):
+        extra.append(_referenced_context(contexts, selected, pool, models))
+    if CONFIG["retrieval"].get("context_model_sections") and len(models) == 1 and not _is_spec_question(question):
+        chosen = selected + [index for index in extra if index is not None]
+        extra.append(_model_section_context(contexts, {j for j in pool if title_matches[j]}, chosen, models[0]))
+    for index in dict.fromkeys(index for index in extra if index is not None):
+        if len(selected) < limit:
+            selected.append(index)
+            pool.remove(index)
     while len(selected) < limit:
         covered = set().union(*(body_matches[i] for i in selected))
         index = max(pool, key=lambda i: (
@@ -1320,6 +1449,20 @@ def _budget_context_indices(question: str, contexts: list[dict], models: list[st
     return sorted(selected)
 
 
+def _render_options(procedure: bool = False) -> RenderOptions:
+    """보낼 근거 글의 표시 방식(retrieval.context_tag_runs·context_scope_source_names·context_table_cells·
+    context_row_continuation·context_footnote_marks·context_footnote_chars·context_prereq_step). 모두 기본값이면
+    DEFAULT_RENDER(지금과 같은 글자). procedure(절차 질문인가)가 참일 때만 context_prereq_step 을 쓴다."""
+    cfg = CONFIG["retrieval"]
+    return RenderOptions(tag_runs=cfg.get("context_tag_runs", "off"),
+                         source_names=cfg.get("context_scope_source_names", True),
+                         table_cells=cfg.get("context_table_cells", "text"),
+                         row_continuation=cfg.get("context_row_continuation", False),
+                         footnote_marks=cfg.get("context_footnote_marks", False),
+                         footnote_chars=cfg.get("context_footnote_chars", 0),
+                         prereq_step=bool(cfg.get("context_prereq_step", False)) and procedure)
+
+
 def _generate_grounded(question: str, contexts: list[dict], models: list[str], trace: Trace) -> dict:
     generator = _generator()
     profile = CONFIG["generation"].get("context_profile")
@@ -1328,16 +1471,35 @@ def _generate_grounded(question: str, contexts: list[dict], models: list[str], t
         selected = [contexts[i] for i in indices]
         keep_full = int(CONFIG["retrieval"].get("context_prune_from_rank", 0) or 0)
         match_chars = int(CONFIG["retrieval"].get("context_match_chars", 0) or 0)
-        if keep_full > 0 or match_chars > 0:
+        procedure = _is_procedure_question(question)
+        # 절차 질문의 첫 근거에서 모델 묶음 절차의 뒷부분을 이 글자 수까지 더한다(2026-11-26, context_group_tail_chars).
+        tail_chars = int(CONFIG["retrieval"].get("context_group_tail_chars", 0) or 0) if procedure else 0
+        if keep_full > 0 or match_chars > 0 or tail_chars > 0:
             # 상위 keep_full 개 근거는 그대로, 그 아래는 질문과 겹치는 청크만 남긴다(토큰 절약 실험).
             # match_chars > 0 이면 각 근거 쪽에서 빠져 있던, 질문과 맞는 청크를 그만큼 더 넣는다(정확도 실험).
             words = query_words(strip_models(question))
             by_id = _chunks()[1]
             index = _page_index()
-            selected = [prune_page_context(
-                c, by_id, words,
-                extra=matching_page_chunks(c, index, words, match_chars) if match_chars > 0 else (),
-                prune=keep_full > 0 and n >= keep_full) for n, c in enumerate(selected)]
+            # 질문이 대괄호·따옴표로 묶은 이름은 조사를 떼지 않고 통째로 맞춘다(2026-11-26, context_match_literals).
+            literals = quoted_terms(strip_models(question)) if CONFIG["retrieval"].get("context_match_literals") else ()
+            tiebreak = CONFIG["retrieval"].get("context_match_tiebreak", "position")
+
+            def extras(context: dict, n: int) -> list[dict]:
+                found = (matching_page_chunks(context, index, words, match_chars, literals, tiebreak)
+                         if match_chars > 0 else [])
+                if n == 0 and tail_chars > 0:   # 첫 근거에만, 질문과 맞는 청크와 겹치지 않게
+                    seen = {c["chunk_id"] for c in found}
+                    found += [c for c in group_tail_chunks(context, index, models, tail_chars)
+                              if c["chunk_id"] not in seen]
+                return found
+            selected = [prune_page_context(c, by_id, words, extra=extras(c, n), prune=keep_full > 0 and n >= keep_full)
+                        for n, c in enumerate(selected)]
+        render = _render_options(procedure)
+        if render != DEFAULT_RENDER:
+            # 토큰 절약 A안·표 칸(2026-11-26): 고르기·줄이기가 끝난 근거의 표시와 표 행 줄만 다시 쓴다
+            # (보내는 청크·순서·인용은 그대로).
+            by_id = _chunks()[1]
+            selected = [render_page_context(c, by_id, render, _page_index()) for c in selected]
         if trace.retrieval is not None:
             # 생성 호출에 실제로 보낸 근거의 청크 ID(줄이기·더하기 뒤). 원래 묶음은 context_chunk_ids 에 남는다.
             trace.retrieval.setdefault("generation_context_chunk_ids", []).append(
@@ -1480,7 +1642,11 @@ def answer(question: dict, trace: Trace) -> dict:
         draft = " ".join([f"{model}의 {label} 항목은 {value}입니다.", *notes])
         row_context = {**row_chunk, "prepared_answer": draft,
                        "context_chunk_ids": [row_chunk["chunk_id"]], "citation_chunk_ids": [row_chunk["chunk_id"]]}
-        checked = _generator().generate(text, [row_context], found["targets"], trace)
+        render = _render_options()
+        # 표 칸 스위치(2026-11-26)가 켜져 있으면 확인 호출에 보내는 행 줄도 같은 방식으로 쓴다(근거·인용은 그대로).
+        prompt_row = ({**row_context, "text": table_row_text(row_chunk, _page_index(), render)}
+                      if rewrites_rows(render) else row_context)
+        checked = _generator().generate(text, [prompt_row], found["targets"], trace)
         if checked["status"] == "answered" and checked["used_evidence"] == [1]:
             generated = {**checked, "issues": [*checked.get("issues", []), "spec_row_first"]}
             contexts = [row_context]

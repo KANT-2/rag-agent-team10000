@@ -146,3 +146,24 @@ def query_words(text: str, vocab: set[str] | None = None) -> list[str]:
         else:
             out.append(w.lower())
     return out
+
+
+# ---------------------------------------------------------------- 질문이 묶어 옮긴 이름 (2026-11-26)
+# 대괄호·따옴표 안의 말은 질문이 화면 표시·메뉴·옵션 이름을 그대로 옮긴 것이다. query_words() 는 이것도 조사·어미를 떼어
+# 줄이므로('[팩스만]' → '팩스') 그 이름의 표 행을 가려내지 못한다(F25-14). 그래서 이 말은 떼지 않고 통째로 쓴다.
+QUOTED_RE = re.compile(r"\[([^\[\]\n]{1,40})\]|'([^'\n]{1,40})'|\"([^\"\n]{1,40})\"|「([^」\n]{1,40})」"
+                       r"|‘([^’\n]{1,40})’|“([^”\n]{1,40})”")
+
+
+def quoted_terms(text: str) -> list[str]:
+    """질문에서 대괄호·따옴표로 묶은 말(나온 순서, 같은 말은 한 번). 소문자로 바꾸고, 이어진 공백은 한 칸으로 줄이고,
+    끝 마침표를 뗀다. 공백을 빼고 두 글자 미만이면 버린다. 설명서 글과 맞추는 방법은 context_builder.matching_page_chunks.
+
+    예: "수신 모드를 팩스 전용([팩스만])으로 바꾸려면" → ['팩스만'].
+    """
+    out = []
+    for m in QUOTED_RE.finditer(text or ""):
+        term = " ".join(next(g for g in m.groups() if g is not None).split()).casefold().rstrip(".").strip()
+        if len(term.replace(" ", "")) >= 2:
+            out.append(term)
+    return list(dict.fromkeys(out))
