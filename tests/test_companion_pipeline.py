@@ -26,7 +26,6 @@ import numpy as np  # noqa: E402
 
 from brag import official_pipeline as op  # noqa: E402
 from brag.models import detect_models  # noqa: E402
-from brag.retrieval import BM25Retriever, VectorRetriever  # noqa: E402
 from brag.tracing import Trace  # noqa: E402
 
 CACHED = ("_main_chunks", "_companion_chunks", "_chunks", "_bm25", "_vector", "_page_index", "_spec_bm25",

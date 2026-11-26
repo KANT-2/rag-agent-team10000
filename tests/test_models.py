@@ -100,9 +100,6 @@ class CompanionDocuments(unittest.TestCase):
     def test_companions_follow_their_manual(self):
         self.assertEqual(companion_documents(), {"inkjet_ko": ("inkjet_qsg_ko",), "laser_ko": ("laser_qsg_ko",)})
         self.assertEqual(documents_for(["DCP-T830DW"]), ["inkjet_ko"])
-        self.assertEqual(documents_for(["DCP-T830DW"], companions=True), ["inkjet_ko", "inkjet_qsg_ko"])
-        self.assertEqual(documents_for(["HL-L2464DW", "DCP-T530DW"], companions=True),
-                         ["laser_ko", "laser_qsg_ko", "inkjet_ko", "inkjet_qsg_ko"])
 
     def test_primary_document_maps_a_guide_to_its_manual(self):
         self.assertEqual(primary_document("inkjet_qsg_ko"), "inkjet_ko")

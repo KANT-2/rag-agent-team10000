@@ -1,6 +1,5 @@
 """표 행을 칸(cells)으로 다시 쓰는 스위치(2026-11-26) 테스트. 기본값은 지금과 같은 글자이고, 켜면 보내는 근거·순서·
 인용은 같고 표 행 줄만 바뀐다. 표는 시험용 가짜 표다(설명서 문장 없음). 실제 API를 쓰지 않는다."""
-import json
 import sys
 import unittest
 from pathlib import Path
