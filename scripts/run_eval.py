@@ -107,6 +107,10 @@ def main() -> int:
             data_identity["companions"] = collect_data_identity(
                 mod.COMPANION_CHUNKS_PATH, mod._vector_cache_path(mod.COMPANION_CHUNKS_PATH)
             )
+        if mod._use_brochures():  # 제품 브로슈어를 함께 검색한 실행도 그 청크·색인을 기록(2026-11-26)
+            data_identity["brochures"] = collect_data_identity(
+                mod.BROCHURE_CHUNKS_PATH, mod._vector_cache_path(mod.BROCHURE_CHUNKS_PATH)
+            )
 
         print(f"Data identity: {data_identity}")
 

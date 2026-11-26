@@ -37,6 +37,8 @@ DOC_NAME = {
     "MAN-LASER-CVL2508": "흑백 레이저 사용자 설명서",
     "QSG-INKJET-CVT830": "잉크젯 빠른 설정 가이드",
     "QSG-LASER-CVL2480": "흑백 레이저 빠른 설정 가이드",
+    "BRO-INKJET-T830": "잉크젯 제품 브로슈어",          # 제품 브로슈어(공지 #735, include_brochure_documents 를 켰을 때)
+    "BRO-LASER-L2805": "흑백 레이저 제품 브로슈어",
 }
 DOC_ID = {"inkjet_ko": "MAN-INKJET-CVT830", "laser_ko": "MAN-LASER-CVL2508"}
 EXAMPLES = {

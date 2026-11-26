@@ -109,12 +109,22 @@ def cited_pages(answer: dict) -> list[tuple[str, int]]:
 
 
 def cross_doc_citation(answer: dict, target_models: list[str], m2d: dict[str, str]) -> bool:
-    """질문 모델의 매뉴얼이 아닌 문서를 인용했는지 (예: 잉크젯 모델 질문에 레이저 매뉴얼 인용)."""
+    """질문 모델의 매뉴얼이 아닌 문서를 인용했는지 (예: 잉크젯 모델 질문에 레이저 매뉴얼 인용).
+    같은 제품군의 빠른 설정 가이드와 제품 브로슈어(2026-11-26, 내부·공식 ID)는 그 매뉴얼과 같은 문서로 본다."""
     from .models import companion_documents
 
     allowed = {m2d[m] for m in target_models if m in m2d}
     allowed |= {doc for manual in list(allowed) for doc in companion_documents().get(manual, ())}  # 같은 제품군 가이드
-    return bool(allowed) and any(doc not in allowed for doc, _ in cited_pages(answer))
+    docs = [doc for doc, _ in cited_pages(answer)]
+    if not allowed or all(doc in allowed for doc in docs):
+        return False
+    # 다른 문서를 인용했을 때만 브로슈어 목록(configs/brochures.yaml)을 읽어 같은 제품군 브로슈어를 더한다.
+    from .brochures import brochure_family, brochure_official_ids
+
+    official = brochure_official_ids()
+    allowed |= {doc for brochure, manual in brochure_family().items() if manual in allowed
+                for doc in (brochure, official[brochure])}
+    return any(doc not in allowed for doc in docs)
 
 
 def auto_answer_score(question: dict, answer: dict | None) -> float | None:

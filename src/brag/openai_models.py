@@ -10,6 +10,7 @@ import json
 import re
 from typing import Iterable
 
+from .brochures import is_brochure
 from .generate import (
     ANSWER_SCHEMA, DEFAULT_NO_EVIDENCE_ANSWER, EXPLICIT_MODEL_SOURCES, build_prompt, parse_output,
 )
@@ -133,7 +134,8 @@ def _compact_prompt(question: str, contexts: list[dict], detected_models: list[s
     if any(context.get("context_chunk_ids") for context in contexts):
         lines.append("페이지 묶음은 개별 행·문단의 적용 모델과 범위 근거만 사용합니다.")
     document_labels = {"laser_ko": "레이저", "inkjet_ko": "잉크젯",
-                       "laser_qsg_ko": "레이저 빠른 설정 가이드", "inkjet_qsg_ko": "잉크젯 빠른 설정 가이드"}
+                       "laser_qsg_ko": "레이저 빠른 설정 가이드", "inkjet_qsg_ko": "잉크젯 빠른 설정 가이드",
+                       "laser_bro_ko": "레이저 브로슈어", "inkjet_bro_ko": "잉크젯 브로슈어"}   # 브로슈어: 2026-11-26
     for number, context in enumerate(contexts, 1):
         parts = (context.get("section_path") or [])[-2:]   # 절 경로는 마지막 두 단계만
         if short_headers and parts:
@@ -146,7 +148,9 @@ def _compact_prompt(question: str, contexts: list[dict], detected_models: list[s
         lines.append(header.rstrip() if short_headers else header)
         if not context.get("context_chunk_ids"):
             scope = ", ".join(context.get("applicable_models") or []) or "대상 모델 없음(범위 밖 모델 전용)"
-            if context.get("models_source") in {"document_default", "unresolved"}:
+            if is_brochure(context):   # 청크 그대로 보내는 브로슈어 근거(2026-11-26): 모델을 제한하지 않는다
+                scope += " (브로슈어 기재 모델, 다른 모델 미지원 근거 아님)"
+            elif context.get("models_source") in {"document_default", "unresolved"}:
                 scope += " (문서 기본 범위, 본문 모델 언급 확인)"
             elif context.get("models_source") in EXPLICIT_MODEL_SOURCES:
                 scope += " (원문에 명시된 모델 목록)"
@@ -221,6 +225,13 @@ NO_CONTEXT_SYSTEM_PROMPT = '근거가 없습니다. status는 "no_evidence", ans
 BUDGET_COMPLETE_RULE = (
     "\n값에 붙은 조건·각주·측정 기준·권장 사항, 절차의 시작 전 확인과 실패 시 조치도 쓰고, 미지원이면 근거의 "
     "지원 모델·대체 방법도 쓰세요. 여러 요청은 모두 답하세요.")
+# 제품 브로슈어 근거(2026-11-26, retrieval.include_brochure_documents)를 보낼 때만 budget 지시에 더하는 규칙.
+# 실제 API로 시험하지 않은 문안이다(제안). 브로슈어 근거가 없는 요청에는 붙지 않으므로 끄면 지금과 같은 글자다.
+BUDGET_BROCHURE_RULE = (
+    "\n브로슈어 근거(머리에 '브로슈어')는 제품 소개 자료입니다. 질문이 브로슈어·카탈로그를 지정하면 브로슈어 값을 답하세요. "
+    "지정하지 않았는데 설명서와 브로슈어 값이 다르면 설명서 값을 먼저 쓰고 '브로슈어 표기: …'를 덧붙이세요(같으면 한 번만). "
+    "값에 붙은 '최대'·'약'·'~까지'와 각주의 측정 조건은 빼거나 바꾸지 말고 함께 쓰세요. 표의 모델 열 값이 소개 문구보다 "
+    "우선합니다. 브로슈어 표에 모델이 없다는 것만으로 미지원이라고 하지 마세요.")
 # generation.budget_prompt 의 키(모두 false 면 지금과 같은 글자를 보낸다).
 BUDGET_PROMPT_OPTIONS = ("short_headers", "minimal_no_context", "complete_answers", "scope_crossref")
 
@@ -332,6 +343,8 @@ class OpenAIResponseGenerator:
             system = BUDGET_SYSTEM_PROMPT if self.budget_context else OFFICIAL_SYSTEM_PROMPT
             if self.budget_context and contexts and self.prompt_options.get("complete_answers"):
                 system += BUDGET_COMPLETE_RULE   # 근거 없는 거부 호출에는 붙이지 않는다(출력을 쓰지 않음)
+            if self.budget_context and any(is_brochure(context) for context in contexts):
+                system += BUDGET_BROCHURE_RULE   # 브로슈어 근거를 보낼 때만(2026-11-26)
             items = BUDGET_ITEM_INSTRUCTIONS if self.budget_context else ANSWER_ITEMS_INSTRUCTIONS
             instructions = system + (items if item_output else "")
             if not contexts and self.prompt_options.get("minimal_no_context"):
