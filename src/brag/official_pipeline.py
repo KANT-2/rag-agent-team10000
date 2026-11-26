@@ -18,9 +18,10 @@ from pathlib import Path
 import yaml
 
 from .brochures import (BROCHURE_TYPE, brochure_family, brochure_official_ids, brochures_for, is_brochure,
-                        search_settings)
+                        mentions_brochure, search_settings)
 from .context_builder import (DEFAULT_RENDER, MATCH_TIEBREAKS, TABLE_CELLS, TAG_RUNS, PageIndex, RenderOptions,
-                              alternative_table_rows, build_page_contexts, diversify_pages, group_tail_chunks,
+                              alternative_table_rows, attach_brochure_notes, build_page_contexts, diversify_pages,
+                              group_tail_chunks,
                               matching_page_chunks, named_table_rows, page_hits, page_of, parallel_table_rows,
                               prune_page_context, render_page_context, rewrites_rows, scoped_table_rows,
                               table_row_text_with_sources, trim_page_context, under_settings_table)
@@ -931,7 +932,8 @@ def _direct_specification(question: str, model: str, contexts: list[dict]) -> tu
     matches, limited = {}, None
     for number, context in enumerate(contexts, 1):
         scope = context.get("anchor_applicable_models", context.get("applicable_models", ()))
-        if context.get("chunk_type") != "table_row" or model not in (scope or ()):
+        # 브로슈어 행은 칸이 '항목 | 모델 열…'이라 '앞 칸 = 행 이름, 끝 칸 = 값'으로 읽으면 다른 모델의 값이 된다(2026-11-26).
+        if context.get("chunk_type") != "table_row" or model not in (scope or ()) or is_brochure(context):
             continue
         cells = [part for part in (context.get("cells") or {}).values() if part]
         if len(cells) != 2 or "\n" in cells[1] or len(cells[1]) > 80:
@@ -1150,7 +1152,8 @@ def _spec_row_match(question: str, model: str, contexts: list[dict]) -> tuple[in
         if document not in documents:
             continue
         for chunk in chunks:
-            if chunk.get("chunk_type") != "table_row" or not _in_spec_section(chunk):
+            # 브로슈어 행은 모델마다 값 칸이 따로라 '끝 칸 = 값'으로 읽지 않는다(2026-11-26, 생성 모델이 읽는다).
+            if chunk.get("chunk_type") != "table_row" or not _in_spec_section(chunk) or is_brochure(chunk):
                 continue
             cells = [" ".join(cell.split()) for cell in (chunk.get("cells") or {}).values() if cell and cell.strip()]
             if len(cells) >= 2:
@@ -1436,6 +1439,8 @@ def _contexts(final: list[dict], by_id: dict, targets: list[str] | tuple = ()) -
             top_pages=int(cfg.get("context_top_pages", 0) or 0),
             top_page_chars=int(cfg.get("context_top_page_chars", 0) or 0),
             variant_models=tuple(targets) if _use_companions() else (),
+            # 질문 모델이 없는 브로슈어 청크는 브로슈어 쪽 채움에서도 뺀다(2026-11-26, 끄면 넘기지 않는다).
+            **({"drop_ids": drop} if (drop := _brochure_drop_ids(tuple(targets))) else {}),
         )
     return [by_id[item["chunk_id"]] for item in selected]
 
@@ -1456,8 +1461,8 @@ def _generation_context_count(question: str, contexts: list[dict], models: list[
 
 
 def _comparison_row_key(context: dict) -> tuple[str, tuple[str, ...]] | None:
-    """두 매뉴얼에서 같은 사양 소절과 행 이름을 찾을 때 쓰는 키."""
-    if context.get("chunk_type") != "table_row" or not _in_spec_section(context):
+    """두 매뉴얼에서 같은 사양 소절과 행 이름을 찾을 때 쓰는 키. 브로슈어 행은 칸이 모델 열이라 쓰지 않는다(2026-11-26)."""
+    if context.get("chunk_type") != "table_row" or not _in_spec_section(context) or is_brochure(context):
         return None
     subsection = " ".join((context.get("subsection") or "").split()).removesuffix("참고").strip()
     cells = list((context.get("cells") or {}).values())
@@ -1752,6 +1757,8 @@ def _generate_grounded(question: str, contexts: list[dict], models: list[str], t
             tiebreak = CONFIG["retrieval"].get("context_match_tiebreak", "position")
 
             def extras(context: dict, n: int) -> list[dict]:
+                if is_brochure(context):   # 브로슈어 쪽은 더 채우지 않는다(다른 모델 열 행이 들어오지 않게, 각주는 아래에서)
+                    return []
                 found = (matching_page_chunks(context, index, words, match_chars, literals, tiebreak)
                          if match_chars > 0 else [])
                 if n == 0 and tail_chars > 0:   # 첫 근거에만, 질문과 맞는 청크와 겹치지 않게
@@ -1768,6 +1775,9 @@ def _generate_grounded(question: str, contexts: list[dict], models: list[str], t
             # (보내는 청크·순서는 그대로. 같은 쪽 다른 청크에서 더한 각주 줄의 출처만 footnote_chunk_ids·인용 뒤에 붙는다).
             by_id = _chunks()[1]
             selected = [render_page_context(c, by_id, render, _page_index()) for c in selected]
+        if _use_brochures():
+            # 브로슈어 각주(2026-11-26): 마지막 표시 뒤에 행이 가리키는 각주 글을 붙인다(보낸 근거 기록·인용에도 들어간다).
+            selected = attach_brochure_notes(selected, _chunks()[1], _brochure_drop_ids(tuple(models)))
         if trace.retrieval is not None:
             # 생성 호출에 실제로 보낸 근거의 청크 ID(줄이기·더하기 뒤). 원래 묶음은 context_chunk_ids 에 남는다.
             # 표 행 뒤에 같은 쪽 다른 청크의 각주 줄을 더한 근거는 그 출처 청크도 넣는다(_sent_context_ids).
@@ -1777,16 +1787,26 @@ def _generate_grounded(question: str, contexts: list[dict], models: list[str], t
         result["used_evidence"] = [indices[i - 1] + 1 for i in result["used_evidence"]]
         result["sent_contexts"] = {index + 1: context for index, context in zip(indices, selected)}
         return result
+
+    def send(items: list[dict]) -> dict:
+        # 브로슈어 각주(2026-11-26)를 붙였으면 인용이 붙인 묶음에서 나오도록 sent_contexts 로 돌려준다(끄면 그대로 보낸다).
+        noted = (attach_brochure_notes(items, _chunks()[1], _brochure_drop_ids(tuple(models)))
+                 if _use_brochures() else items)
+        result = generator.generate(question, noted, models, trace)
+        if noted is not items:
+            result["sent_contexts"] = dict(enumerate(noted, 1))
+        return result
+
     if profile != "adaptive":
-        return generator.generate(question, contexts, models, trace)
+        return send(contexts)
     count = _generation_context_count(question, contexts, models)
-    result = generator.generate(question, contexts[:count], models, trace)
+    result = send(contexts[:count])
     if count < len(contexts) and (
         result.get("status") != "answered" or result.get("unavailable_items")
         or result.get("issues") or not result.get("used_evidence")
     ):
         # A prefix keeps evidence numbering consistent. Both calls share the request budget and trace.
-        return generator.generate(question, contexts, models, trace)
+        return send(contexts)
     return result
 
 
@@ -1851,8 +1871,11 @@ def answer(question: dict, trace: Trace) -> dict:
 
     fact = partial_fact = None
     remaining_question = text
+    # 질문이 브로슈어·카탈로그를 지정하면(브로슈어 켬) 코드가 설명서에서 찾아 쓰는 답(표 사실·표 직답·표 값 되살리기)을
+    # 쓰지 않는다. 답은 질문이 지정한 출처(브로슈어)에서 생성 모델이 고른다(docs/data_contract.md §2.2, 2026-11-26).
+    brochure_requested = _use_brochures() and mentions_brochure(text)
     if (CONFIG["retrieval"].get("structured_spec_context") and len(found["targets"]) in {1, 2}
-            and not (found["unknown"] or found["out_of_scope"])):
+            and not (found["unknown"] or found["out_of_scope"]) and not brochure_requested):
         try:
             chunks = _base_chunks()
             if len(found["targets"]) == 2:
@@ -1897,7 +1920,7 @@ def answer(question: dict, trace: Trace) -> dict:
     row_first = None
     if (CONFIG["generation"].get("spec_row_first") and not fact and partial_index is None
             and len(found["targets"]) == 1 and not multiple_requests
-            and not (found["unknown"] or found["out_of_scope"])):
+            and not (found["unknown"] or found["out_of_scope"]) and not brochure_requested):
         row_first = _spec_row_match(text, found["targets"][0], contexts)
     generated = None
     if row_first is not None:
@@ -1958,7 +1981,8 @@ def answer(question: dict, trace: Trace) -> dict:
                 used_evidence=[number],
                 issues=[*generated.get("issues", []), "explicit_scope_exclusion"],
             )
-        if generated["status"] == "no_evidence" and not (found["unknown"] or found["out_of_scope"]):
+        if (generated["status"] == "no_evidence" and not (found["unknown"] or found["out_of_scope"])
+                and not brochure_requested):
             literal = _direct_specification(text, model, contexts)
             if literal:
                 number, label, value = literal
