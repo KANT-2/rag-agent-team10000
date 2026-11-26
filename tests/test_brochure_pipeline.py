@@ -360,18 +360,23 @@ class Loader(unittest.TestCase):
         wrong_type = dict(B7_SPEED, document_type="user_manual_pdf")
         overlap = dict(B7_SPEED, chunk_id=MANUAL[0]["chunk_id"])
         dangling = dict(B7_SPEED, footnote_chunk_ids=["inkjet_bro_ko:p0006:099"])
+        def swap(new: dict) -> list[dict]:
+            # 같은 청크(B7_SPEED) 자리를 바꾼다. 앞에 더하면 chunk_id 가 겹쳐 중복 검사가 대신 걸린다(2026-11-27 검토).
+            return [new if c is B7_SPEED else c for c in BROCHURE]
+
+        # 경우마다 그 검사의 메시지로 확인한다(다른 검사가 대신 걸려도 통과하지 않게).
         cases = {
-            "등록 안 된 document_id": [renamed, *BROCHURE[1:]],
-            "옛 official_document_id": [stale, *BROCHURE[1:]],
-            "document_type": [wrong_type, *BROCHURE[1:]],
-            "중복 chunk_id": [*BROCHURE, BROCHURE[0]],
-            "설명서와 겹치는 chunk_id": [*BROCHURE, overlap],
-            "없는 각주 ID": [*BROCHURE[:5], dangling, *BROCHURE[6:]],
-            "빈 파일": [],
+            "등록 안 된 document_id": ([renamed, *BROCHURE[1:]], "브로슈어가 아닌 document_id"),
+            "옛 official_document_id": (swap(stale), "official_document_id 가 configs/brochures.yaml 과 다릅니다"),
+            "document_type": (swap(wrong_type), "document_type 은"),
+            "중복 chunk_id": ([*BROCHURE, BROCHURE[0]], "chunk_id 가 중복되거나"),
+            "설명서와 겹치는 chunk_id": ([*BROCHURE, overlap], "chunk_id 가 중복되거나"),
+            "없는 각주 ID": (swap(dangling), "footnote_chunk_ids 가 없는 청크"),
+            "빈 파일": ([], "비어 있습니다"),
         }
-        for name, rows in cases.items():
+        for name, (rows, message) in cases.items():
             with self.subTest(name), Sandbox(True, brochure_rows=rows):
-                with self.assertRaises(ValueError):
+                with self.assertRaisesRegex(ValueError, re.escape(message)):
                     op._brochure_chunks()
 
     def test_loader_view_changes_memory_only(self):   # 5
