@@ -240,6 +240,7 @@ PDF 101쪽의 표를 설명하기 위해 PDF 100쪽의 모델 적용 범위 안�
   "cost": 0.0, "cost_currency": "USD",
   "calls": [{"model": "...", "purpose": "generation", "input_tokens": 0, "output_tokens": 0, "cost": 0.0, "measured": true}],
   "embedding_calls": [{"model": "text-embedding-3-small", "input_tokens": 0, "total_tokens": 0, "request_id": "...", "reason": null, "called_at": "..."}],
+  "failed_calls": [{"model": "gpt-6-luna", "reason": "HTTP 503", "request_id": "...", "called_at": "..."}],
   "cache_hit": false,
   "query_original": "...", "query_used": "... (리라이트 결과)",
   "meta": {"generator": "모델 이름@버전", "prompt_version": "p1"}
@@ -256,6 +257,7 @@ PDF 101쪽의 표를 설명하기 위해 PDF 100쪽의 모델 적용 범위 안�
 - 재시도는 네트워크·5xx 오류(`RetryableError`)에 한해 1회. 재시도 시간·토큰·비용도 합산한다.
 - `cost`는 파이프라인이 준 값이 없으면 `configs/eval.yaml`의 단가로 계산한다. 단가가 없으면 `null`(미산정)이다.
 - `embedding_calls`(2026-11-26 추가)는 질의 임베딩 호출(`Trace.add_embedding_call`)이다. `tokens`·`cost`·`calls`에는 넣지 않는다(공식 usage는 생성 호출만 합산). 실패한 호출은 `reason`이 있고 토큰은 `null`이다. 질문 임베딩 캐시가 적중해 호출하지 않았으면 빈 목록이다. 지표(`metrics.json`의 `usage`)에는 `embedding_calls`·`embedding_input_tokens`·`embedding_calls_without_usage`로 센다. 이 필드가 없는 이전 실행은 0이 아니라 `null`(미기록)로 둔다.
+- `failed_calls`(2026-11-26 추가)는 usage를 받지 못한 생성 호출(연결 오류·시간 초과·HTTP 오류·usage 누락, `Trace.add_failed_call`)이다. `reason`에 사유를 남기고 `tokens`·`cost`·`calls`에는 넣지 않는다(공지 11/25: 0으로 보지 않고 누락 사유를 기록). 재시도 전 실패도 남는다. 지표 `usage`에는 `failed_generation_calls`·`questions_with_failed_calls`로 세고, 이 필드가 없는 이전 실행은 `null`(미기록)이다.
 - 지표 계산(`scripts/score_run.py`)은 이 파일과 `retrieval.jsonl`을 읽는다. Hit@k는 `retrieval.jsonl`의 순위 목록을 쓴다. 우선순위는 `reranked` → `fused` → `vector` → `bm25`이며, chunk_id의 쪽 번호를 정답 근거 쪽과 비교한다.
 
 ## 5. 평가 질문 (`eval/*.jsonl`)

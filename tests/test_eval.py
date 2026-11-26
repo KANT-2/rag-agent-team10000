@@ -165,6 +165,26 @@ class Runner(unittest.TestCase):
         self.assertEqual((u["embedding_calls"], u["embedding_input_tokens"], u["embedding_calls_without_usage"]), (2, 7, 1))
         self.assertEqual(u["total_tokens"], 12)
 
+    def test_failed_generation_call_recorded_with_reason_and_not_counted(self):
+        state = {"n": 0}
+
+        def fn(question, trace):
+            state["n"] += 1
+            if state["n"] == 1:
+                trace.add_failed_call("m", "HTTP 503", "req_fail")
+                raise RetryableError("503")
+            trace.add_call("m", 10, 2, cost_usd=0.001)
+            return {"status": "answered", "answer": "ok", "citations": []}
+        a, _ = run_one(fn, self.Q, timeout_s=5, max_retries=1)
+        self.assertEqual((a["status"], a["attempts"]), ("answered", 2))
+        self.assertEqual([(c["reason"], c["request_id"]) for c in a["failed_calls"]], [("HTTP 503", "req_fail")])
+        self.assertEqual((a["tokens"]["total"], len(a["calls"])), (12, 1))  # 실패 호출은 토큰 합계에 넣지 않음
+        ok, _ = run_one(lambda q, t: {"status": "answered", "answer": "ok", "citations": []}, dict(self.Q, question_id="r2"),
+                        timeout_s=5)
+        u = M.usage_stats([a, ok])
+        self.assertEqual((u["failed_generation_calls"], u["questions_with_failed_calls"]), (1, ["r1"]))
+        self.assertIsNone(M.usage_stats([a, ans("o1")])["failed_generation_calls"])  # 옛 기록이 섞이면 미기록
+
     def test_no_embedding_call_is_zero_but_old_run_is_unrecorded(self):
         a, _ = run_one(lambda q, t: {"status": "answered", "answer": "ok", "citations": []}, self.Q, timeout_s=5)
         self.assertEqual(a["embedding_calls"], [])

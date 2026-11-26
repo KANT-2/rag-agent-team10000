@@ -162,6 +162,7 @@ def usage_stats(records: list[dict]) -> dict:
     # 질의 임베딩 호출은 공식 usage 합계와 따로 센다. 기록 필드가 없는 옛 실행은 0이 아니라 None(미기록)이다.
     embedding = [c for r in records for c in r.get("embedding_calls") or []]
     embedding_recorded = bool(records) and all("embedding_calls" in r for r in records)
+    failed_recorded = bool(records) and all("failed_calls" in r for r in records)
     return {
         "input_tokens": tin, "output_tokens": tout, "total_tokens": tin + tout,
         "avg_input_tokens": _ratio(tin, n), "avg_output_tokens": _ratio(tout, n), "avg_total_tokens": _ratio(tin + tout, n),
@@ -175,6 +176,10 @@ def usage_stats(records: list[dict]) -> dict:
         if embedding_recorded else None,
         "embedding_calls_without_usage": sum(1 for c in embedding if type(c.get("input_tokens")) is not int)
         if embedding_recorded else None,
+        # usage 를 받지 못한 생성 호출 수. 토큰 합계에는 들어가지 않는다. 옛 실행은 None(미기록).
+        "failed_generation_calls": sum(len(r["failed_calls"]) for r in records) if failed_recorded else None,
+        "questions_with_failed_calls": [r["question_id"] for r in records if r.get("failed_calls")]
+        if failed_recorded else None,
     }
 
 
@@ -358,6 +363,8 @@ def format_report(metrics: dict, meta: dict) -> str:
                   (f"| 질의 임베딩 호출 / 입력 토큰 | {u['embedding_calls']} / {u['embedding_input_tokens']} | "
                    f"공식 usage 합계에는 넣지 않음, usage 없는 호출 {u['embedding_calls_without_usage']} |"
                    if u.get("embedding_calls") is not None else "| 질의 임베딩 호출 / 입력 토큰 | 미기록 | 이 실행의 answers.jsonl 에 embedding_calls 없음 |"),
+                  (f"| usage 없는 생성 호출 | {u['failed_generation_calls']} | 토큰 합계에 넣지 않음, 문항 {', '.join(u['questions_with_failed_calls']) or '없음'} |"
+                   if u.get("failed_generation_calls") is not None else "| usage 없는 생성 호출 | 미기록 | 이 실행의 answers.jsonl 에 failed_calls 없음 |"),
                   f"| 캐시 적중 / 미적중 | {s['cache']['hit']['n']} / {s['cache']['miss']['n']} | P95 적중 {_fmt(s['cache']['hit']['latency']['p95_ms'])} ms, 미적중 {_fmt(s['cache']['miss']['latency']['p95_ms'])} ms |",
                   ""]
     lines += ["## 문항별", "", f"| question_id | origin | type | status | Hit 순위(≤{k}) | 인용 쪽 | 답변점수 | 근거점수 | 다른 매뉴얼 | 지연 ms | 시도 |",

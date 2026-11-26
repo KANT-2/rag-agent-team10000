@@ -2462,5 +2462,13 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
   - PR #51과 합친 임시 작업 폴더(실측): 테스트 542 passed. 캐시 켬(이미 저장된 벡터) DEV 10에서 임베딩 호출 0으로 기록됐다. 두 PR은 코드 충돌 없이 합쳐진다(`git apply` 통과). 임시 폴더는 삭제했다.
   - 개인 분석 대시보드(8767)에서 `1126_evalemb_main` 실행의 "생성 호출 기록 10 / 임베딩 호출 기록 10"이 래퍼 없이 표시되는 것을 확인했다.
 - 미해결/다음:
-  - Trace의 `failed_calls`(usage를 받지 못한 생성 호출)도 `answers.jsonl`에 남지 않는다. 공지(11/25) 기준으로 같이 남기는 것을 제안한다(미구현).
+  - (해결) Trace의 `failed_calls`도 같은 PR에서 남기도록 했다. 아래 기록 참고.
   - PR #51과 이 PR은 둘 다 `AI_WORKLOG.md` 끝에 기록을 더해서, 나중에 병합하는 쪽에서 기록 순서만 맞추면 된다.
+
+### 2026-11-26 — Claude (양성용 요청) · 평가 기록에 usage 없는 생성 호출(`failed_calls`) 남기기
+
+- 같은 브랜치 `fix/1126-eval-embedding-calls`(PR #52)에 이어서 했다. 공식 API 서버(`app/team_agent_api.py`)는 이미 실패 호출을 로그에 남기는데, 평가 실행기만 `failed_calls`를 버리고 있었다.
+- 변경: `src/brag/runner.py`(`answers.jsonl`에 `failed_calls`), `src/brag/metrics.py`(`usage`에 `failed_generation_calls`·`questions_with_failed_calls`, 보고서 한 줄, 옛 실행은 `null`), `tests/test_eval.py`(테스트 1개), `docs/data_contract.md`.
+- 검증(실측): 전체 테스트 538 passed, 181 subtests passed. `compileall src`, `git diff --check` 통과.
+- 실제 코드 경로 확인(실측, 비용 없음): `OPENAI_BASE_URL`을 닫힌 로컬 포트로 두고 DEV 2문항을 `run_eval.py`로 실행했다(`runs/1126_failedcalls_offline`, Git 제외). 두 문항 모두 `generation_error`, 시도 2회이고, 문항마다 실패 생성 호출 2개(사유 `연결·시간 초과: APIConnectionError`)와 실패 임베딩 호출 2개가 기록됐다. 토큰 합계는 0이다. 일부러 실패시킨 실행이라 개인 분석 대시보드 폴더에는 복사하지 않았다.
+- 다음: PR #52 리뷰. 병합 후 새 평가부터 두 필드가 남는다. 이전 실행 기록은 다시 만들지 않는다.

@@ -171,6 +171,8 @@ def run_one(fn: Callable, question: dict, timeout_s: float = 60, max_retries: in
         "calls": calls,
         # 질의 임베딩 호출(과금). 공식 usage(tokens·cost)는 생성 호출만 합산하므로 따로 남긴다.
         "embedding_calls": snap["embedding_calls"],
+        # usage 를 받지 못한 생성 호출(연결 오류·시간 초과·HTTP 오류·usage 누락). 0으로 보지 않고 사유를 남긴다(공지 11/25).
+        "failed_calls": snap["failed_calls"],
         "cache_hit": bool(snap["cache_hit"]),
         "query_original": question.get("question"),
         "query_used": snap["query_used"] or question.get("question"),
