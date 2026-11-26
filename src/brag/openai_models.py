@@ -15,7 +15,7 @@ from .generate import (
 )
 from .request_budget import request_timeout_kwargs
 from .models import document_for, primary_document
-from .support_scope import explicit_feature_scope
+from .support_scope import LABEL_MARKS_RE, explicit_feature_scope
 from .tracing import GenerationError, RetrievalError, RetryableError, Trace
 
 
@@ -142,8 +142,13 @@ def _parse_answer_items(text: str, n_contexts: int) -> dict:
     }
 
 
-def _compact_prompt(question: str, contexts: list[dict], detected_models: list[str]) -> str:
-    """Keep source text and numbered references, with shared page guidance once."""
+def _compact_prompt(question: str, contexts: list[dict], detected_models: list[str], *,
+                    short_headers: bool = False) -> str:
+    """Keep source text and numbered references, with shared page guidance once.
+
+    short_headers(토큰 절약 A안): [근거 n] 머리의 절 경로 마지막 단계는, 근거 글의 첫 줄(조각 제목)이 같은 낱말로
+    시작하면 뺀다. 뺀 말은 바로 다음 줄에 그대로 있다.
+    """
     models = ", ".join(detected_models) if detected_models else "없음"
     lines = [f"질문: {question}", f"질문 모델: {models}"]
     if any(context.get("context_chunk_ids") for context in contexts):
@@ -151,9 +156,15 @@ def _compact_prompt(question: str, contexts: list[dict], detected_models: list[s
     document_labels = {"laser_ko": "레이저", "inkjet_ko": "잉크젯",
                        "laser_qsg_ko": "레이저 빠른 설정 가이드", "inkjet_qsg_ko": "잉크젯 빠른 설정 가이드"}
     for number, context in enumerate(contexts, 1):
-        path = " > ".join((context.get("section_path") or [])[-2:])   # 절 경로는 마지막 두 단계만
+        parts = (context.get("section_path") or [])[-2:]   # 절 경로는 마지막 두 단계만
+        if short_headers and parts:
+            first_line = (context.get("text") or "").split("\n", 1)[0]
+            if first_line == parts[-1] or first_line.startswith(parts[-1] + " "):
+                parts = parts[:-1]
+        path = " > ".join(parts)
         doc = context.get("document_id") or ""
-        lines.append(f"[근거 {number}] {document_labels.get(doc, doc)} PDF {context.get('page_pdf')} {path}")
+        header = f"[근거 {number}] {document_labels.get(doc, doc)} PDF {context.get('page_pdf')} {path}"
+        lines.append(header.rstrip() if short_headers else header)
         if not context.get("context_chunk_ids"):
             scope = ", ".join(context.get("applicable_models") or []) or "대상 모델 없음(범위 밖 모델 전용)"
             if context.get("models_source") in {"document_default", "unresolved"}:
@@ -168,6 +179,7 @@ def _compact_prompt(question: str, contexts: list[dict], detected_models: list[s
 
 def build_official_prompt(
     question: str, contexts: list[dict], detected_models: list[str], *, compact: bool = False,
+    short_headers: bool = False,
 ) -> str:
     scope = []
     confirmed = []
@@ -183,11 +195,16 @@ def build_official_prompt(
         missing = [model for model in detected_models
                    if model not in models and (document is None or document_for(model) in {None, document})]
         if missing:
-            title = next(iter((context.get("cells") or {}).values()), None) or context.get("section_title")
+            cells = list((context.get("cells") or {}).values())
+            title = next(iter(cells), None) or context.get("section_title")
+            if context.get("scope_patch") == "feature_note":
+                # 각주로 좁힌 행(retrieval.context_feature_note_scope)의 첫 칸은 여러 행의 묶음 이름일 수 있어, 값 칸을 뺀
+                # 행 이름 칸을 모두(각주 번호 뺌) 쓴다. 그 행만 빠졌다는 뜻이 되게 한다.
+                title = " | ".join(LABEL_MARKS_RE.sub("", cell).strip() for cell in cells[:-1] if cell) or title
             label = f" (행·절: {title})" if title else ""
             scope.append(f"[근거 {number}] 검색된 원문 행·소절의 모델 목록에 없음: {', '.join(missing)}{label}")
     if compact:
-        prompt = _compact_prompt(question, contexts, detected_models)
+        prompt = _compact_prompt(question, contexts, detected_models, short_headers=short_headers)
     else:
         prompt = build_prompt(question, contexts, detected_models, prompt_version="p3")
     if scope:
@@ -207,6 +224,18 @@ BUDGET_SYSTEM_PROMPT = """Brother 설명서 기술지원. 한국어로 질문에
 BUDGET_ITEM_INSTRUCTIONS = """
 독립 요청마다 topic, status, answer, used_evidence를 반환하세요. 실제로 답하거나 미지원이 확인되면 answered와 직접 근거 번호를 쓰세요. 같은 근거로 여러 항목을 답할 수 있습니다.
 근거 없는 항목은 no_evidence, 빈 answer, 빈 used_evidence로 기록하세요. 다른 항목에 근거가 있으면 해당 항목은 모두 답하세요. 본문에 인용 번호를 넣지 마세요."""
+
+# 근거 없이 부르는 생성 호출(범위 밖 모델·실제 IP·공유기 암호 거부, 검색 결과 없음)은 answer() 가 정해진 거부 문장을 쓰고
+# 출력은 버린다. generation.budget_prompt.minimal_no_context 를 켜면 이 한 줄만 보낸다(토큰 절약 A안).
+NO_CONTEXT_SYSTEM_PROMPT = '근거가 없습니다. status는 "no_evidence", answer는 빈 문자열, used_evidence는 []로 반환하세요.'
+# 답 빠짐 줄이기(2026-11-26 실험, generation.budget_prompt.complete_answers). 11/25 실제 API 실측에서 개발용 112문항의
+# 반쪽 점수 대부분은 근거(검사어 포함)가 프롬프트에 있는데도 값의 조건·각주, 미지원일 때의 대체 방법, 둘째 요청을
+# 빠뜨린 답이었다. 예전 공식 프롬프트 5번 규칙(값에 붙은 조건·각주·예외)을 budget 프롬프트에 한 줄로 되살린다.
+BUDGET_COMPLETE_RULE = (
+    "\n값에 붙은 조건·각주·측정 기준·권장 사항, 절차의 시작 전 확인과 실패 시 조치도 쓰고, 미지원이면 근거의 "
+    "지원 모델·대체 방법도 쓰세요. 여러 요청은 모두 답하세요.")
+# generation.budget_prompt 의 키(모두 false 면 지금과 같은 글자를 보낸다).
+BUDGET_PROMPT_OPTIONS = ("short_headers", "minimal_no_context", "complete_answers")
 
 
 class OpenAIEmbedder:
@@ -279,7 +308,7 @@ class OpenAIResponseGenerator:
     def __init__(self, model: str, reasoning_effort: str = "low", max_output_tokens: int = 1200,
                  timeout_s: float = 45, client=None, sdk=None, service_tier: str | None = None,
                  temperature: float | None = None, *, compact_context: bool = False,
-                 budget_context: bool = False):
+                 budget_context: bool = False, prompt_options: dict | None = None):
         if sdk is None:
             import openai as sdk
         self.sdk = sdk
@@ -291,6 +320,11 @@ class OpenAIResponseGenerator:
         self.temperature = temperature
         self.compact_context = compact_context
         self.budget_context = budget_context
+        unknown = set(prompt_options or {}) - set(BUDGET_PROMPT_OPTIONS)
+        if unknown:
+            raise ValueError(f"generation.budget_prompt 에 없는 키: {sorted(unknown)}")
+        # generation.budget_prompt(토큰 절약 A안)는 budget 프롬프트에서만 쓴다.
+        self.prompt_options = dict(prompt_options or {}) if budget_context else {}
         self.timeout_s = timeout_s
         self.client = client or sdk.OpenAI(timeout=timeout_s, max_retries=0)
 
@@ -302,10 +336,15 @@ class OpenAIResponseGenerator:
             prompt = f"질문: {question}\n[근거 1] {context['text']}\n답변 초안: {prepared}"
             instructions = MANUAL_FACT_SYSTEM_PROMPT
         else:
-            prompt = build_official_prompt(question, contexts, detected_models, compact=self.compact_context)
+            prompt = build_official_prompt(question, contexts, detected_models, compact=self.compact_context,
+                                           short_headers=bool(self.prompt_options.get("short_headers")))
             system = BUDGET_SYSTEM_PROMPT if self.budget_context else OFFICIAL_SYSTEM_PROMPT
+            if self.budget_context and contexts and self.prompt_options.get("complete_answers"):
+                system += BUDGET_COMPLETE_RULE   # 근거 없는 거부 호출에는 붙이지 않는다(출력을 쓰지 않음)
             items = BUDGET_ITEM_INSTRUCTIONS if self.budget_context else ANSWER_ITEMS_INSTRUCTIONS
             instructions = system + (items if item_output else "")
+            if not contexts and self.prompt_options.get("minimal_no_context"):
+                instructions = NO_CONTEXT_SYSTEM_PROMPT   # 출력은 answer() 가 버리고 정해진 거부 문장을 쓴다
         timeout = trace.call_timeout(self.timeout_s)
         timeout = request_timeout_kwargs(timeout).get("timeout", timeout)
         try:
