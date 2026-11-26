@@ -12,6 +12,7 @@ from .ingest import clean_cell, is_model_list, parse_model_list
 
 FOOTNOTE_MARK = re.compile(r"\(([ivx]{1,4})\)|(?<=[가-힣)])([ivx]{1,4})(?!\w)|([#^+])")
 FOOTNOTE_LABEL = re.compile(r"\(?([ivx]{1,4})\)?|[#^+]")
+PAPER_SIZE_SUFFIX = re.compile(r"\b[AB]\d{1,2}\s*$")
 TEXT_FLAGS = pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES
 
 
@@ -44,6 +45,11 @@ def _cell_values(cells: list[tuple | None], values: list[str | None],
 def _footnote_keys(text: str) -> list[str]:
     return list(dict.fromkeys(next(group for group in match.groups() if group)
                               for match in FOOTNOTE_MARK.finditer(text)))
+
+
+def _display_row_label(label: str) -> str:
+    return re.sub(r"\s*(?:\(([ivx]{1,4})\)|(?<=[가-힣)])([ivx]{1,4}))$",
+                  lambda mark: f" (각주 {mark[1] or mark[2]})", label)
 
 
 def _spec_rows(table, allowed: set[str]) -> tuple[list[dict], set[str]]:
@@ -130,10 +136,17 @@ def _overview(page: pymupdf.Page, areas: list, allowed: set[str]) -> list[tuple[
             text = normalize("".join(span["text"] for span in line["spans"]))
             if not text or re.fullmatch(r"0?\d{1,2}", text):
                 continue
-            x, y = line["spans"][0]["origin"]
-            markers = [span["text"].strip() for span in line["spans"]
-                       if span["text"].strip() in {"#", "^", "+"}
-                       and span["size"] < max(item["size"] for item in line["spans"]) * 0.8]
+            spans = line["spans"]
+            x, y = spans[0]["origin"]
+            max_size = max(span["size"] for span in spans)
+            markers = []
+            preceding = ""
+            for span in spans:
+                marker = span["text"].strip()
+                if marker in {"#", "^", "+"} and span["size"] < max_size * 0.8:
+                    if marker != "+" or not PAPER_SIZE_SUFFIX.search(preceding):
+                        markers.append(marker)
+                preceding += span["text"]
             positioned.append((x, y, text, markers))
     out = []
     for area in areas:
@@ -161,6 +174,25 @@ def _overview(page: pymupdf.Page, areas: list, allowed: set[str]) -> list[tuple[
         else:
             out.append((body, sorted(allowed), "unresolved", markers))
     return out
+
+
+def _cover_text(page: pymupdf.Page, lines: list) -> str:
+    """Rejoin the visually separated caption and yield labels without joining adjacent columns."""
+    spans = [line["spans"] for block in page.get_text("dict", flags=TEXT_FLAGS)["blocks"]
+             for line in block.get("lines", [])]
+    output = []
+    for areas in lines:
+        parts = []
+        for left, top, right, bottom in areas:
+            parts.extend(normalize("".join(span["text"] for span in row
+                                           if left <= span["origin"][0] < right
+                                           and top <= span["origin"][1] < bottom))
+                         for row in spans)
+        line = " ".join(filter(None, parts))
+        if not line:
+            raise ValueError("Brochure cover is missing configured text")
+        output.append(line)
+    return "\n".join(output)
 
 
 def build_brochure_chunks(pdf_path: Path, doc: dict, version: str) -> list[dict]:
@@ -195,6 +227,14 @@ def build_brochure_chunks(pdf_path: Path, doc: dict, version: str) -> list[dict]
         for page in pdf:
             number = page.number + 1
             if number not in doc["table_pages"]:
+                cover_lines = doc.get("cover_lines", {}).get(number)
+                if cover_lines:
+                    body = _cover_text(page, cover_lines)
+                    models = list(dict.fromkeys(parse_model_list(body)))
+                    if len(models) != 1 or models[0] not in targets:
+                        raise ValueError(f"{pdf_path.name}: expected one target model pictured on the cover")
+                    emit(number, "제품 소개", body, models, "model_group", footnote_keys=_footnote_keys(body))
+                    continue
                 for body, models, scope, keys in _overview(page, doc["overview_pages"].get(number, []), targets):
                     emit(number, "제품 소개", body, models, scope, footnote_keys=keys)
                 continue
@@ -209,7 +249,9 @@ def build_brochure_chunks(pdf_path: Path, doc: dict, version: str) -> list[dict]
                 grouped: dict[str, list[str]] = defaultdict(list)
                 for model, value in zip(row["applicable_models"], values):
                     grouped[value].append(model)
-                body = label + " | " + " | ".join(f"{' / '.join(group)}: {value}" for value, group in grouped.items())
+                body = _display_row_label(label) + " | " + " | ".join(
+                    f"{' / '.join(group)}: {value}" for value, group in grouped.items()
+                )
                 emit(number, "사양표", body, row["applicable_models"], "table_cell_models",
                      chunk_type="table_row", subsection=row["subsection"], cells=row["cells"],
                      footnote_keys=row["footnote_keys"])
@@ -221,9 +263,14 @@ def build_brochure_chunks(pdf_path: Path, doc: dict, version: str) -> list[dict]
 
     if covered_models != targets:
         raise ValueError(f"{pdf_path.name}: specification tables omitted {sorted(targets - covered_models)}")
+    excluded_notes = set(doc.get("excluded_footnotes", ()))
+    if excluded_notes - notes.keys():
+        raise ValueError(f"{pdf_path.name}: configured non-target footnote is missing from the source")
     note_models: dict[str, set[str]] = defaultdict(set)
     for chunk in chunks:
         keys = [key for key in dict.fromkeys(chunk.pop("footnote_keys", [])) if key in notes]
+        if excluded_notes.intersection(keys):
+            raise ValueError(f"{pdf_path.name}: non-target footnote referenced by {chunk['chunk_id']}")
         if keys:
             chunk["footnote_chunk_ids"] = [notes[key]["chunk_id"] for key in keys]
             cells = chunk.get("cells")
@@ -234,4 +281,4 @@ def build_brochure_chunks(pdf_path: Path, doc: dict, version: str) -> list[dict]
                 note_models[key].update(models)
     for key, models in note_models.items():
         notes[key]["applicable_models"] = sorted(models)
-    return chunks
+    return [chunk for chunk in chunks if chunk.get("footnote_key") not in excluded_notes]

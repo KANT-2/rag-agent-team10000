@@ -5,10 +5,42 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from brag.brochure_ingest import _notes, _spec_rows
+from brag.brochure_ingest import _cover_text, _display_row_label, _notes, _overview, _spec_rows
 
 
 class BrochureModelColumns(unittest.TestCase):
+    def test_cover_keeps_yield_labels_with_their_own_values(self):
+        def line(*spans):
+            return {"spans": [{"origin": (x, y), "text": text} for x, y, text in spans]}
+
+        page = SimpleNamespace(get_text=lambda *args, **kwargs: {"blocks": [{"lines": [
+            line((386, 737, "매수"), (410, 742, "흑백")),
+            line((484, 742, "컬러")),
+            line((410, 726, "7,500"), (456, 720, "매#")),
+            line((484, 726, "5,000"), (529, 720, "매#")),
+        ]}]})
+        self.assertEqual(_cover_text(page, [
+            [[385, 710, 408, 746]],
+            [[408, 737, 474, 748], [408, 710, 474, 735]],
+            [[476, 737, 548, 749], [476, 710, 548, 735]],
+        ]), "매수\n흑백 7,500매#\n컬러 5,000매#")
+
+    def test_display_label_separates_the_footnote_marker(self):
+        self.assertEqual(_display_row_label("대용량 토너iii"), "대용량 토너 (각주 iii)")
+        self.assertEqual(_display_row_label("잉크(xi)"), "잉크 (각주 xi)")
+        self.assertEqual(_display_row_label("인쇄 속도(ESAT)"), "인쇄 속도(ESAT)")
+
+    def test_overview_distinguishes_paper_size_suffix_from_footnote(self):
+        page = SimpleNamespace(get_text=lambda *args, **kwargs: {"blocks": [{"lines": [
+            {"spans": [{"origin": (10, 20), "size": 8, "text": "A4, A5"},
+                       {"origin": (30, 18), "size": 4, "text": "+"}]},
+            {"spans": [{"origin": (10, 40), "size": 8, "text": "ADF 스캔"},
+                       {"origin": (30, 38), "size": 4, "text": "+"}]},
+        ]}]})
+        first, second = _overview(page, [[0, 0, 50, 30], [0, 30, 50, 50]], {"DCP-T830DW"})
+        self.assertEqual((first[0], first[3]), ("A4, A5+", []))
+        self.assertEqual((second[0], second[3]), ("ADF 스캔+", ["+"]))
+
     def test_merged_cells_cover_target_columns_and_drop_excluded_values(self):
         models = ["DCP-T236", "DCP-T730DW", "DCP-T830DW", "MFC-T930DW/MFC-T935DW"]
         header = [(i * 10, 0, (i + 1) * 10, 10) for i in range(5)]
