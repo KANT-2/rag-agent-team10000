@@ -228,6 +228,9 @@ BUDGET_PROMPT_OPTIONS = ("short_headers", "minimal_no_context", "complete_answer
 class OpenAIEmbedder:
     """text-embedding-3-small 배치 임베더. 반환 벡터는 float32 numpy 배열이다."""
 
+    # 출력 정규화를 바꾸면 벡터를 재사용하지 않도록 이 버전도 바꾼다.
+    normalization = "l2-float32-v1"
+
     def __init__(self, model: str, batch_size: int = 128, timeout_s: float = 45, client=None, sdk=None):
         if sdk is None:
             import openai as sdk
