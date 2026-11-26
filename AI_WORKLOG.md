@@ -2221,3 +2221,12 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
   - 5초 넘는 응답 0.
 - 미해결: R26-01·R26-14(근거가 있어도 덫 답·거부), R26-17(조각 만들기 오류, 미룸), F25-27, hd-false-003. `context_prereq_step` 보완안은 검토 scratch 에만 있다(미적용). 토큰 목표 2,000 미달.
 - 다음: 병합하면 PC 공식 서버를 새 `main` 커밋으로 다시 켜고 확인한 뒤 안중섭이 Preflight·제출. 대상 모델만 묻는 처음 보는 어려운 15문항을 더 만들어(진행 중) 11/27(MAXIMUM) 전에 확인한다.
+
+### 2026-11-26 — Codex (안중섭 요청) · Day-5 브로슈어 청킹 준비
+
+- PR #41 병합 후 `main`(`3cc100c`)에서 별도 브랜치 `feat/1126-brochure-chunks`로 준비했다. [공지 #735](https://unawarely-lubricatory-lanita.ngrok-free.dev/#/announcements/735)의 PDF 2종을 다운로드해 SHA-256 및 페이지 수를 검증했다.
+- 잉크젯 6·7쪽과 레이저 5쪽의 표는 값 칸과 모델 머리글 칸의 x좌표를 대조해 합쳐진 칸을 매핑했다. 대상 4개 모델만 출력하며, 잉크젯 3쪽의 소개 4블록과 레이저 3쪽 홍보 문구는 렌더와 대조했다. 잉크젯 7쪽의 각주는 실제 원본인 6쪽 청크 ID로 연결한다.
+- `scripts/build_brochure_chunks.py --download`로 브로슈어 전용 조각을 생성한다. `configs/brochures.yaml`에서 공식 ID·모델·원본을 정의하고 `docs/data_contract.md` 2.2절에서 인용과 각주 참조 규약을 명시했다. 원본과 조각은 Git에서 제외한다.
+- 실측에서 잉크젯 105개, 레이저 52개로 총 157개 조각을 만들었다. 모델 열 중앙점 방식으로 사양값 167개를 독립 대조했다. 각주 참조 28개 중 잉크젯 7쪽에서 6쪽을 참조하는 10개를 포함해 전부 유효했다. PR #41의 브로슈어 근거 쪽 참조 24개가 생성 파일에 존재한다. 재빌드 SHA-256이 같고 단위 테스트 500개가 통과했다.
+- 검색·답변 통합 및 Day-5 실호출 채점은 미실행이다. 검색 쪽에서는 별도 청크 파일과 `footnote_chunk_ids`를 읽고, 공식 인용에 `official_document_id`와 실제 `page_pdf`를 사용한다.
+- 보조 검증으로 V5 단위 테스트 498개와 공개 DEV·기존 개발 질문 16개 실호출을 완료했다. F25-27의 답변 보류는 재현됐다. [#40 각주 출처 리뷰](https://github.com/KANT-2/rag-agent-team10000/pull/40#discussion_r4702476276)의 수정 후보는 별도 로컬 브랜치 `fix/1126-codex-footnote-provenance` 커밋 `0d05b93`에 있다. 수정 후보 단위 테스트 498개가 통과했다.

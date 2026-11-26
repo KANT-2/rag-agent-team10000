@@ -1,0 +1,44 @@
+dataset: BROTHER10-PUBLIC-v3
+chunker_version: "brochure-0.1"
+output: data/processed/brochure_chunks.jsonl
+stats_output: data/processed/brochure_chunk_stats.json
+documents:
+  - document_id: inkjet_bro_ko
+    official_document_id: BRO-INKJET-T830
+    document_type: product_brochure_pdf
+    title: "브라더 무한잉크 제품 브로슈어"
+    source_url: https://www.brother-korea.com/-/media/ap2/korea/products/dcp-t830dw/dcp-t830dw_brochure.pdf
+    local_path: data/raw/BRO-INKJET-T830.pdf
+    expected_sha256: 9e91abc9a92ca6fa0e7ff5178b2228d5fa931732b4cde043a616051524f7adad
+    expected_pages: 8
+    collected_at: "2026-11-26"
+    target_models: [DCP-T730DW, DCP-T830DW, MFC-T930DW]
+    table_pages: [6, 7]
+    footnote_columns:
+      6: [0, 190, 390, 596]
+    # Rectangles checked against the rendered PDF. Page 2 contains only non-target models.
+    overview_pages:
+      1: [[0, 0, 596, 842]]
+      3: [[20, 20, 270, 102], [365, 334, 567, 429], [365, 430, 567, 515], [16, 600, 199, 740]]
+      4: [[0, 655, 196, 823], [196, 655, 390, 823], [390, 655, 596, 823]]
+      5: [[0, 0, 596, 842]]
+      8: [[0, 0, 596, 842]]
+  - document_id: laser_bro_ko
+    official_document_id: BRO-LASER-L2805
+    document_type: product_brochure_pdf
+    title: "브라더 MFC-L2805DW 제품 브로슈어"
+    source_url: https://www.brother-korea.com/-/media/ap2/korea/products/mfc-l2805dw/20240404062046_mfc-l2805dw_fn.pdf
+    local_path: data/raw/BRO-LASER-L2805.pdf
+    expected_sha256: 74f6a2f8f628ae346593f52b6d330a0cba95e2f8f9f4edc53d5f2c27e9988949
+    expected_pages: 6
+    collected_at: "2026-11-26"
+    target_models: [MFC-L2805DW]
+    table_pages: [5]
+    footnote_columns:
+      5: [0, 596]
+    overview_pages:
+      1: [[0, 0, 596, 842]]
+      2: [[0, 0, 596, 842]]
+      3: [[0, 0, 596, 842]]
+      4: [[0, 0, 596, 842]]
+      6: [[0, 0, 596, 842]]

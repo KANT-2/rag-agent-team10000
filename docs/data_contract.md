@@ -148,6 +148,20 @@ PDF를 실제로 열어본 뒤 데이터 담당이 수정한다. 바꿀 때는 �
 - **알려진 한계**: 아이콘은 모양을 적어 둔 3개만 읽는다(가이드 PDF 가 바뀌어 그림이 달라지면 `(아이콘)` 으로 돌아간다). 그 밖의 그림 속 글자는 읽지 못한다. 그림만 있는 하위 단계(예: 2-A, 2-B)는 내용이 없다.
 - **공식 근거 표기**: 가이드 조각을 인용하면 `document_id` 는 `QSG-INKJET-CVT830` / `QSG-LASER-CVL2480`, 쪽은 가이드 PDF 의 `page_pdf` 다(`app/team_agent_api.py`).
 
+### 2.2 제품 브로슈어 조각
+
+`python scripts/build_brochure_chunks.py --download`로 공식 원본의 SHA-256과 페이지 수를 확인한 뒤 `data/processed/brochure_chunks.jsonl`을 만든다. 출처 설정은 `configs/brochures.yaml`에 있다. 기존 사용자 설명서와 빠른 설정 가이드는 각각의 파일을 사용한다.
+
+| 내부 ID | 공식 인용 ID | 대상 모델 |
+| --- | --- | --- |
+| `inkjet_bro_ko` | `BRO-INKJET-T830` | DCP-T730DW, DCP-T830DW, MFC-T930DW |
+| `laser_bro_ko` | `BRO-LASER-L2805` | MFC-L2805DW |
+
+- 사양표는 `chunk_type=table_row`, `models_source=table_cell_models`다. `cells`의 첫 키 `항목` 뒤에 모델명과 값이 들어간다. 합쳐진 값 칸은 가로 좌표가 덮는 대상 모델 열에 각각 매핑한다. 표의 대시 표기는 원문 그대로 보존한다.
+- `footnote_chunk_ids`는 해당 값의 조건이 있는 원본 각주 청크를 가리킨다. 각주를 답에 쓰면 각주 청크의 실제 `page_pdf`도 인용한다. 예를 들어 잉크젯 7쪽 표의 각주 본문은 6쪽이다. `footnote_key`는 원문 각주 기호다.
+- 제품 소개에서 특정 모델이 명시된 경우를 제외하면 범위를 `unresolved`로 기록한다. 소개용 사진과 제품군 홍보 문구로 개별 모델 사양을 확정하기 어려울 때는 표의 모델 열과 조건을 확인한다.
+- 검색 통합 시 `official_document_id`와 `page_pdf`를 제출 인용에 사용한다. 브로슈어를 지정한 질문에서 매뉴얼과 값이 다르면 질문이 지정한 출처와 측정 조건을 기준으로 삼는다.
+
 ## 3. 검색 로그 (`runs/<run_id>/retrieval.jsonl`, 커밋 안 함)
 
 질문 1개당 1줄. 원문 텍스트는 넣지 않고 chunk_id와 점수만 남긴다.
