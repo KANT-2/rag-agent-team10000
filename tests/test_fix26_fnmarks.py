@@ -203,8 +203,12 @@ class AddMissingFootnoteLines(unittest.TestCase):
     def test_adds_the_same_page_same_table_line_and_marks_it(self):
         out = render_page_context(self.context, BY_ID, ADD, INDEX)
         self.assertEqual(out["text"].split("\n")[-2:], ["두꺼운 용지 | 3mm (주2) | - | 예", "주2) 조건 나"])
+        # 더한 '주2) 조건 나'는 007 의 글이므로 007 은 보낸 근거다(2026-11-26 양성용 리뷰 P1): 보조 인용 뒤에 붙고
+        # footnote_chunk_ids 에 따로 적힌다. 생성 모델이 읽는 context_chunk_ids 는 그대로다(tests/test_fix26_fnids.py).
         self.assertEqual({k: v for k, v in out.items() if k != "text"},
-                         {k: v for k, v in self.context.items() if k != "text"})   # 인용 목록은 그대로
+                         {**{k: v for k, v in self.context.items() if k != "text"},
+                          "citation_chunk_ids": ["laser_ko:p0100:004", "laser_ko:p0100:007"],
+                          "footnote_chunk_ids": ["laser_ko:p0100:007"]})
         self.assertEqual(render_page_context(self.context, BY_ID, MARKS, INDEX)["text"], self.context["text"])
 
     def test_adding_without_marks_and_budget_limits(self):
@@ -280,10 +284,12 @@ class PipelineUsesTheSwitch(unittest.TestCase):
 
     def test_spec_row_first_sends_the_marked_row_and_cites_the_chunk(self):
         source = BY_ID["laser_ko:p0100:003"]
-        for switches, expected in (
-                ({}, source["text"]),
-                ({"context_footnote_marks": True}, table_row_text(source, INDEX, MARKS)),
-                ({"context_footnote_marks": True, "context_footnote_chars": 200}, table_row_text(source, INDEX, ADD))):
+        # 각주 줄을 더하면('주2) 조건 나', 007 의 글) 007 도 행 다음 보조 인용이다(2026-11-26 양성용 리뷰 P1).
+        for switches, expected, cited in (
+                ({}, source["text"], [source["chunk_id"]]),
+                ({"context_footnote_marks": True}, table_row_text(source, INDEX, MARKS), [source["chunk_id"]]),
+                ({"context_footnote_marks": True, "context_footnote_chars": 200}, table_row_text(source, INDEX, ADD),
+                 [source["chunk_id"], "laser_ko:p0100:007"])):
             with self.subTest(switches=switches):
                 checker = Mock()
                 checker.generate.return_value = dict(status="answered", answer="최대 50매입니다.", used_evidence=[1],
@@ -302,8 +308,9 @@ class PipelineUsesTheSwitch(unittest.TestCase):
                 grounded.assert_not_called()
                 sent = checker.generate.call_args.args[1]
                 self.assertEqual(sent[0]["text"], expected)
-                self.assertEqual(sent[0]["citation_chunk_ids"], [source["chunk_id"]])
-                self.assertEqual([c["chunk_id"] for c in result["citations"]], [source["chunk_id"]])
+                self.assertEqual(sent[0]["context_chunk_ids"], [source["chunk_id"]])   # 모델 입력 쪽 목록은 그대로
+                self.assertEqual(sent[0]["citation_chunk_ids"], cited)
+                self.assertEqual([c["chunk_id"] for c in result["citations"]], cited)
 
     def test_invalid_switch_values_fail_fast(self):
         for key, bad in (("context_footnote_marks", "true"), ("context_footnote_marks", 1),

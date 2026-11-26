@@ -12,9 +12,11 @@
   반환 값은 앵커 청크를 복사하되 생성 본문에 실제로 포함된 원본 청크 ID를
   citation_chunk_ids 에 보존한다. 공식 evidence 는 이 목록을 펼쳐 원본 쪽을 추적한다.
 - render_page_context(): 고르기·줄이기가 끝난 근거 묶음의 범위 표시만 RenderOptions 방식으로 다시 쓴다
-  (토큰 절약 A안, 2026-11-25). 청크·순서·인용 목록은 그대로다. 표 행 줄을 칸(cells)으로 다시 쓰는 방식
+  (토큰 절약 A안, 2026-11-25). 청크·순서는 그대로다. 표 행 줄을 칸(cells)으로 다시 쓰는 방식
   (table_cells, row_continuation, 2026-11-26)과 표 칸의 각주 번호를 각주 줄과 잇는 방식(footnote_marks,
-  footnote_chars, 2026-11-26)도 같은 자리에서 적용한다. 절 첫머리 안내의 '먼저 할 일' 문장을 번호 절차 앞에
+  footnote_chars, 2026-11-26)도 같은 자리에서 적용한다. footnote_chars 로 같은 쪽 다른 청크의 각주 줄을 더하면 그
+  출처 청크를 footnote_chunk_ids 에 적고 인용 목록 뒤에 붙인다(보낸 근거 기록·인용, 2026-11-26 양성용 리뷰 P1).
+  절 첫머리 안내의 '먼저 할 일' 문장을 번호 절차 앞에
   '0. (절차 전) …'으로 다시 쓰는 방식(prereq_step, 2026-11-26, 절차 질문만)도 여기서 쓴다.
 - parallel_table_rows()·group_tail_chunks()·matching_page_chunks(tiebreak=...)(2026-11-26): 조건별로 나뉜 표의
   같은 이름 행, 모델 묶음 절차의 뒷부분, 점수가 같은 청크의 순서. 모두 스위치를 켤 때만 쓴다(기본값은 지금과 같다).
@@ -443,19 +445,32 @@ def mark_footnotes(text: str, numbers) -> str:
     return "".join(out) + text[end:] if out else text
 
 
+class FootnoteNotes(dict):
+    """context_footnotes 결과. 값은 예전과 같은 두 칸 (각주 줄이 근거에 있는 번호, 더할 각주 줄)이다.
+    sources 는 행 청크 ID → 더할 각주 줄마다 그 줄을 준 청크(footnote_lines 를 준 같은 쪽 청크)의 ID 다(줄과 같은 순서,
+    줄 하나에 출처 하나). 다른 청크에서 더한 줄은 보낸 근거이므로 그 출처를 보낸 근거 기록과 인용에 넣는다(2026-11-26,
+    양성용 리뷰 P1, footnote_sources·render_page_context)."""
+
+    def __init__(self, entries=(), sources: dict[str, list[str]] | None = None):
+        super().__init__(entries)
+        self.sources: dict[str, list[str]] = dict(sources or {})
+
+
 def context_footnotes(chunks: list[dict], index: "PageIndex", render: RenderOptions,
-                      page: tuple | None = None) -> dict[str, tuple[set, list]]:
+                      page: tuple | None = None) -> FootnoteNotes:
     """근거 묶음(chunks: 보내는 청크 전부)의 표 행마다 (각주 줄이 근거에 있는 번호, 더할 각주 줄).
     번호는 그 행과 같은 문서·절·소제목인 묶음 안 청크(행 자신 포함)의 각주 줄 번호다. 다른 표의 같은 번호는 쓰지 않는다.
     render.footnote_chars > 0 이면 행의 각주 번호 가운데 묶음에 각주 줄이 없는 것은 같은 쪽·같은 절·소제목 청크의
     그 각주 줄을 행 뒤에 더한다(행 순서대로, 묶음마다 그 글자 수까지, 같은 줄은 한 번). page 를 주면 그 쪽의 행에만
-    더한다(다음 쪽 이어짐 조각은 한 줄로 이어 쓰므로 줄을 끼우면 뒤 조각이 각주 줄에 붙는다)."""
+    더한다(다음 쪽 이어짐 조각은 한 줄로 이어 쓰므로 줄을 끼우면 뒤 조각이 각주 줄에 붙는다).
+    더한 줄마다 그 줄을 준 청크 ID 를 결과의 sources 에 같은 순서로 둔다(FootnoteNotes)."""
     have: dict[tuple, dict[str, str]] = defaultdict(dict)
     for c in chunks:
         for n, line in footnote_lines(c).items():
             have[(c.get("document_id"), _group(c))].setdefault(n, line)
     rows = [c for c in chunks if c.get("chunk_type") == "table_row"]
     extra: dict[str, list[str]] = defaultdict(list)
+    origin: dict[str, list[str]] = defaultdict(list)   # 더한 줄마다 그 줄을 준 청크 ID (extra 와 같은 순서)
     used = 0
     if render.footnote_chars > 0:
         for c in rows:
@@ -467,14 +482,25 @@ def context_footnotes(chunks: list[dict], index: "PageIndex", render: RenderOpti
             missing = [n for n in marks if n not in known]
             if not missing:
                 continue
-            here = [footnote_lines(x) for x in index.pages.get(page_of(c), []) if _group(x) == _group(c)]
+            here = [(x["chunk_id"], footnote_lines(x))
+                    for x in index.pages.get(page_of(c), []) if _group(x) == _group(c)]
             for n in missing:
-                line = next((notes[n] for notes in here if n in notes), None)
+                source, line = next(((cid, notes[n]) for cid, notes in here if n in notes), (None, None))
                 if line and used + len(line) + 1 <= render.footnote_chars:
                     known[n] = line
                     extra[c["chunk_id"]].append(line)
+                    origin[c["chunk_id"]].append(source)
                     used += len(line) + 1
-    return {c["chunk_id"]: (set(have[(c.get("document_id"), _group(c))]), extra.get(c["chunk_id"], [])) for c in rows}
+    return FootnoteNotes(
+        {c["chunk_id"]: (set(have[(c.get("document_id"), _group(c))]), extra.get(c["chunk_id"], [])) for c in rows},
+        origin)
+
+
+def footnote_sources(written, sent_ids=()) -> list[str]:
+    """보낸 글에 실제로 쓴 더한 각주 줄의 출처 청크 ID(written: 쓴 순서 = 행 순서 → 줄 순서)를 한 번씩 돌려준다.
+    글이 이미 보내진 청크(sent_ids: 행 자신, 근거 묶음의 context_chunk_ids)는 새 출처가 아니므로 뺀다."""
+    sent = set(sent_ids)
+    return [cid for cid in dict.fromkeys(written) if cid and cid not in sent]
 
 
 def continued_row(c: dict, index: "PageIndex") -> dict | None:
@@ -552,24 +578,38 @@ def rewrites_rows(render: RenderOptions) -> bool:
             or render.footnote_chars > 0)
 
 
-def _table_body(c: dict, index: "PageIndex | None", render: RenderOptions, footnotes: dict | None = None) -> str:
+def _table_body(c: dict, index: "PageIndex | None", render: RenderOptions, footnotes: dict | None = None,
+                added: list | None = None) -> str:
     """조각 본문. 표 행이고 render 가 표 행을 다시 쓰면 첫 줄(행 줄)만 바꾸고 각주 줄은 그대로 둔다.
-    footnotes(context_footnotes 결과)가 있으면 그 행의 근거 각주 번호로 번호를 쓰고, 더할 각주 줄을 행 뒤에 붙인다."""
+    footnotes(context_footnotes 결과)가 있으면 그 행의 근거 각주 번호로 번호를 쓰고, 더할 각주 줄을 행 뒤에 붙인다.
+    added(목록)를 주면 행 뒤에 붙인 각주 줄마다 그 줄을 준 청크 ID 를 줄 순서대로 더한다(FootnoteNotes.sources).
+    붙인 줄은 돌려주는 본문의 마지막 줄들이다."""
     body = _body(c)
     if index is None or c.get("chunk_type") != "table_row" or not rewrites_rows(render):
         return body
     numbers, extra = (footnotes or {}).get(c["chunk_id"], (None, []))
+    if added is not None and extra:
+        added.extend(getattr(footnotes, "sources", {}).get(c["chunk_id"], []))
     _, newline, notes = body.partition("\n")
     return table_row_line(c, index, render, numbers) + newline + notes + "".join(f"\n{line}" for line in extra)
 
 
-def table_row_text(c: dict, index: "PageIndex", render: RenderOptions) -> str:
-    """청크 글 전체(제목 줄 + 본문)에서 표 행 줄만 render 방식으로 바꾼 글. 표 직답·표 사실 확인 호출용.
-    각주 번호는 이 청크의 각주 줄로만 잇고, 더할 각주 줄은 같은 쪽·같은 절에서 찾는다(context_footnotes)."""
+def table_row_text_with_sources(c: dict, index: "PageIndex", render: RenderOptions) -> tuple[str, list[str]]:
+    """table_row_text 의 글과, 그 글에 행 뒤로 더한 같은 쪽 다른 청크 각주 줄의 출처 청크 ID(줄 순서, 한 번씩, 행 자신 뺌).
+    출처는 보낸 근거다(표 직답 확인 호출이 기록·인용에 쓴다, 2026-11-26 양성용 리뷰 P1)."""
     text = c.get("text") or ""
     if "\n" not in text:
-        return text
-    return f"{_heading(c)}\n{_table_body(c, index, render, context_footnotes([c], index, render))}"
+        return text, []
+    added: list[str] = []
+    body = _table_body(c, index, render, context_footnotes([c], index, render), added)
+    return f"{_heading(c)}\n{body}", footnote_sources(added, [c["chunk_id"]])
+
+
+def table_row_text(c: dict, index: "PageIndex", render: RenderOptions) -> str:
+    """청크 글 전체(제목 줄 + 본문)에서 표 행 줄만 render 방식으로 바꾼 글. 표 직답·표 사실 확인 호출용.
+    각주 번호는 이 청크의 각주 줄로만 잇고, 더할 각주 줄은 같은 쪽·같은 절에서 찾는다(context_footnotes).
+    더한 줄의 출처 청크 ID 가 필요하면 table_row_text_with_sources 를 쓴다."""
+    return table_row_text_with_sources(c, index, render)[0]
 
 
 def select_members(hit_ids: list[str], page_chunks: list[dict], page_chars: int, notes_chars: int = 300) -> list[dict]:
@@ -617,10 +657,13 @@ def carried_scope_notes(hit_ids: list[str], key: tuple[str, int], index: "PageIn
 
 
 def render_members(members: list[dict], render: RenderOptions = DEFAULT_RENDER,
-                   index: "PageIndex | None" = None, footnotes: dict | None = None) -> tuple[str, tuple[str, ...], str | None]:
+                   index: "PageIndex | None" = None, footnotes: dict | None = None,
+                   note_sources: list | None = None) -> tuple[str, tuple[str, ...], str | None]:
     """읽는 순서의 본문, 머리 적용 모델(글자 수 기준 다수), 그 models_source. render: 표시 방식.
     index(쪽 색인)가 있으면 표 행 줄을 render.table_cells·row_continuation 방식으로 쓴다(머리글·앞뒤 쪽 행을 찾는 데 쓴다).
-    footnotes(context_footnotes 결과)는 표 행의 각주 번호 쓰기·각주 줄 더하기에 쓴다."""
+    footnotes(context_footnotes 결과)는 표 행의 각주 번호 쓰기·각주 줄 더하기에 쓴다.
+    note_sources(목록)를 주면, 행 뒤에 더한 각주 줄 가운데 실제로 쓴 줄의 출처 청크 ID 를 쓴 순서대로 더한다. 같은 각주
+    줄은 한 번만 쓰므로, 앞에서 이미 쓴 줄과 같아 빠진 줄의 출처는 넣지 않는다(render_page_context 의 보낸 근거 기록용)."""
     weight: Counter = Counter()
     source: dict[tuple, str | None] = {}
     for c in members:
@@ -637,7 +680,8 @@ def render_members(members: list[dict], render: RenderOptions = DEFAULT_RENDER,
         body = _body(c) if "\n" in (c.get("text") or "") else ""
         if not body:
             continue
-        body = _table_body(c, index, render, footnotes)
+        added: list[str] = []   # 이 행 뒤에 더한 각주 줄의 출처(줄 순서). 더한 줄은 본문의 마지막 줄들이다.
+        body = _table_body(c, index, render, footnotes, added)
         if render.prereq_step:
             path = tuple(c.get("section_path") or ())
             if prereq and prereq[0] == path:
@@ -665,11 +709,15 @@ def render_members(members: list[dict], render: RenderOptions = DEFAULT_RENDER,
             lines.extend(tags)
         last_tags = tags
         out = []
-        for line in body.split("\n"):
+        body_lines = body.split("\n")
+        first_added = len(body_lines) - len(added)
+        for i, line in enumerate(body_lines):
             if line.startswith("주") and ")" in line[:4]:
                 if line in seen_notes:
                     continue
                 seen_notes.add(line)
+            if note_sources is not None and i >= first_added:
+                note_sources.append(added[i - first_added])   # 실제로 쓴 더한 각주 줄의 출처
             out.append(line)
         lines.extend(out)
     return "\n".join(x for x in lines if x), header, source.get(header)
@@ -1024,24 +1072,32 @@ def render_page_context(context: dict, by_id: dict, render: RenderOptions, index
     """근거 묶음 글을 render 방식의 표시로 다시 쓴다(토큰 절약 A안 2026-11-25, 표 칸 2026-11-26).
 
     근거 고르기(_budget_context_indices 는 근거 글의 낱말을 센다)·줄이기가 기본 표시로 끝난 뒤에 부르므로 고르는
-    결과는 바뀌지 않는다. 청크(context_chunk_ids)·순서·인용 목록은 그대로 두고 글만 build_page_contexts·
-    prune_page_context 와 같은 짜임(앞쪽 표의 범위 안내 + 같은 쪽 조각 + 다음 쪽 이어짐)으로 다시 만든다.
+    결과는 바뀌지 않는다. 청크(context_chunk_ids)·순서는 그대로 두고 글만 build_page_contexts·
+    prune_page_context 와 같은 짜임(앞쪽 표의 범위 안내 + 같은 쪽 조각 + 다음 쪽 이어짐)으로 다시 만든다(인용 목록은
+    아래 인용 규칙의 각주 출처만 뒤에 붙는다).
     DEFAULT_RENDER 로 부르면 원래 글과 같다. 쪽 묶음이 아닌 근거(청크 그대로·표 사실)는 그대로 돌려준다.
     다만 index 가 있고 render 가 표 행을 다시 쓰면, 청크 글 그대로인 표 행 근거(표 사실 확인)는 행 줄만 바꾼다.
     표 행의 각주 번호는 이 묶음에 든 청크 전부(앞쪽 안내·다음 쪽 이어짐 포함)의 각주 줄로 잇고, 빠진 각주 줄은 이 쪽
     행에만 더한다(context_footnotes).
+
+    인용 규칙(2026-11-26, 양성용 리뷰 P1): 같은 쪽 다른 청크에서 더한 각주 줄은 보낸 근거다. 그 줄을 실제로 썼으면 출처
+    청크 ID 를 footnote_chunk_ids 에 적고 citation_chunk_ids 뒤에 보조 인용으로 더한다(_with_footnote_sources). 출처는
+    늘 근거 행과 같은 문서·PDF 쪽이라 공식 응답 evidence(문서·쪽으로 중복 제거)는 바뀌지 않는다. 생성 모델이 읽는
+    context_chunk_ids 와 글은 그대로다. 더한 줄이 없으면 돌려주는 키·값이 지금과 같다.
     """
     ids = context.get("context_chunk_ids") or []
     if not ids:
         source = by_id.get(context.get("chunk_id")) or {}
         if (index is not None and rewrites_rows(render) and context.get("chunk_type") == "table_row"
                 and context.get("text") == source.get("text")):
-            return {**context, "text": table_row_text(context, index, render)}
+            text, notes = table_row_text_with_sources(context, index, render)
+            return _with_footnote_sources({**context, "text": text}, notes)
         return context
     key = page_of(context)
     chunks = [by_id[i] for i in ids if i in by_id]
     footnotes = context_footnotes(chunks, index, render, key) if index is not None else None
-    text = render_members([c for c in chunks if page_of(c) == key], render, index, footnotes)[0]
+    written: list[str] = []   # 실제로 쓴 더한 각주 줄의 출처(행 순서 → 줄 순서). 다음 쪽 이어짐 행에는 줄을 더하지 않는다.
+    text = render_members([c for c in chunks if page_of(c) == key], render, index, footnotes, written)[0]
     lead = [f"(PDF {c['page_pdf']}쪽에서 이어지는 표의 안내) {_body(c)}"
             for c in chunks if page_of(c) != key and c["page_pdf"] < key[1]]
     if lead:
@@ -1051,4 +1107,16 @@ def render_page_context(context: dict, by_id: dict, render: RenderOptions, index
         anchor = by_id.get(context["chunk_id"]) or context
         text += f"\n(같은 절이 PDF {key[1] + 1}쪽으로 이어짐) " + " ".join(_continued(c, anchor, render, index, footnotes)
                                                                     for c in following)
-    return {**context, "text": text}
+    return _with_footnote_sources({**context, "text": text}, written)
+
+
+def _with_footnote_sources(context: dict, written) -> dict:
+    """근거 글에 실제로 쓴 더한 각주 줄의 출처(written) 가운데 이 근거에 글이 없던 청크(행 자신·context_chunk_ids 가 아닌 것)를
+    footnote_chunk_ids 로 적고 citation_chunk_ids 뒤에 보조 인용으로 더한다(이미 있는 ID 는 다시 넣지 않는다).
+    새 출처가 없으면 context 를 그대로 돌려준다(키·값이 지금과 같다)."""
+    new = footnote_sources(written, [context["chunk_id"], *(context.get("context_chunk_ids") or [])])
+    if not new:
+        return context
+    cited = list(context.get("citation_chunk_ids") or [context["chunk_id"]])
+    return {**context, "footnote_chunk_ids": new,
+            "citation_chunk_ids": [*cited, *(cid for cid in new if cid not in cited)]}
