@@ -189,7 +189,7 @@ PDF를 실제로 열어본 뒤 데이터 담당이 수정한다. 바꿀 때는 �
 | `context_chunk_ids` | `list[list[str]]` | 각 생성 근거를 구성하는 원본 청크 ID 목록 |
 | `citation_chunk_ids` | `list[list[str]]` | 각 생성 근거에서 인용 가능한 원본 청크 ID 목록. 앵커 우선, 중복 ID 제거 |
 | `restored_spec_chunk_id` | `str` | 생성 이후 사양표 행에서 답을 복원한 경우, 값을 가져온 원본 행의 청크 ID |
-| `generation_context_chunk_ids` | `list[list[{context_number, chunk_ids}]]` | (budget 경로, 2026-11-25) 생성 호출마다 실제로 보낸 근거. `context_number`는 위 세 필드의 1부터 센 근거 번호, `chunk_ids`는 근거 줄이기(`context_prune_from_rank`)·더하기(`context_match_chars`) 뒤 청크 ID. 생성 모델이 쓴 답의 인용은 이 청크에서만 만든다. 단, 코드가 원래 근거에서 찾아 만든 답(사양 행 구제·범위 제외·직접 사양·표 사실·부분 사실)과 미지원 답의 범위 쪽 보강(`_complete_alternative_citation`)은 원래 근거 묶음을 쓴다 |
+| `generation_context_chunk_ids` | `list[list[{context_number, chunk_ids}]]` | (budget 경로, 2026-11-25) 생성 호출마다 실제로 보낸 근거. `context_number`는 위 세 필드의 1부터 센 근거 번호, `chunk_ids`는 근거 줄이기(`context_prune_from_rank`)·더하기(`context_match_chars`) 뒤 청크 ID. 긴 질문에서 한도 밖 후보를 더 보낸 근거(`context_budget_extra`, 2026-11-26)는 고른 근거 뒤 번호로 붙고, 짧게 줄인 뒤(`context_budget_extra_chars`) 실제로 보낸 청크 ID만 적는다. 생성 모델이 쓴 답의 인용은 이 청크에서만 만든다. 단, 코드가 원래 근거에서 찾아 만든 답(사양 행 구제·범위 제외·직접 사양·표 사실·부분 사실)과 미지원 답의 범위 쪽 보강(`_complete_alternative_citation`)은 원래 근거 묶음을 쓴다 |
 
 - 생성 근거의 세 목록은 모델에 전달한 순서에 대응한다.
 - 청크 단위 근거는 별도 구성 정보가 없으면 대표 청크 ID 하나를 사용한다.

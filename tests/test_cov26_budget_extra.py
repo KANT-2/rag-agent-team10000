@@ -52,13 +52,17 @@ def pool(n=12):
     return out
 
 
-class DefaultsAreOff(unittest.TestCase):
-    def test_official_config_keeps_the_switch_off(self):
+class OfficialConfig(unittest.TestCase):
+    def test_official_config_uses_the_tested_on_values(self):
+        """V6: 실제 API 로 잰 값(test/1126-coverage-on 7502b0f)과 같아야 한다. 바꾸면 다시 잰다."""
         config = yaml.safe_load((ROOT / "configs" / "official.yaml").read_text(encoding="utf-8"))["retrieval"]
-        self.assertEqual(config["context_budget_extra"], 0)
-        self.assertEqual(config["context_budget_extra_chars"], 0)
+        self.assertEqual(config["context_budget_extra"], 2)
+        self.assertEqual(config["context_budget_extra_min_words"], 12)
+        self.assertEqual(config["context_budget_extra_chars"], 150)
         op._validate_retrieval_config(config)
 
+
+class DefaultsAreOff(unittest.TestCase):
     def test_missing_or_zero_means_no_extra_contexts(self):
         contexts = pool()
         missing = {k: v for k, v in op.CONFIG["retrieval"].items() if k not in OFF}
