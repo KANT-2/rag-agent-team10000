@@ -2447,3 +2447,20 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
   - 11/26 15:15 기준 열린 PR #42·#47·#48·#49 와도 코드는 충돌 없이 합쳐지고 `AI_WORKLOG.md` 만 충돌한다. 지운 이름을 쓰는 곳은 네 PR 어디에도 없다(합친 트리에서 `git grep`, 실측). #49·#47 과 합친 트리의 테스트는 525개·530개 모두 통과했다(실측, `data/processed` 를 연결한 뒤. 연결 전에는 데이터가 필요한 6개만 실패).
   - 병합해도 모델 입력·검색·근거가 같아 PC 서버를 다시 켤 필요는 없다. 다른 일로 다시 켤 때는 늘 하던 대로 `revision.json` 의 `tested_head` 를 새 `main` HEAD 로 둔다.
   - PR 을 열면 본문에 원래 작성 커밋(`procedure_links` 는 양성용 `f95dd41`, `filter_by_models`·`extract_pages` 는 뼈대 `927e2ff`)과 git 기록에서 되살리는 방법을 적는다.
+
+### 2026-11-26 — Claude (양성용 요청) · 평가 기록에 질의 임베딩 호출 남기기
+
+- 배경: 질문 임베딩 캐시(PR #51)를 검증할 때 `scripts/run_eval.py`가 Trace의 `embedding_calls`를 `answers.jsonl`에 저장하지 않아, 캐시 효과(임베딩 호출 감소)가 평가 기록과 개인 분석 대시보드에 보이지 않았다.
+- 변경 파일(브랜치 `fix/1126-eval-embedding-calls`, 기준 `ee690a2`):
+  - `src/brag/runner.py`: `answers.jsonl` 레코드에 `embedding_calls`를 추가했다. `tokens`·`cost`·`calls`(공식 usage)는 그대로 생성 호출만 합산한다.
+  - `src/brag/metrics.py`: `usage`에 `embedding_calls`·`embedding_input_tokens`·`embedding_calls_without_usage`를 더하고 보고서 표에 한 줄을 넣었다. 필드가 없는 옛 실행은 0이 아니라 `null`(미기록)로 둔다.
+  - `tests/test_eval.py`: 테스트 2개를 추가했다(임베딩 호출 기록과 usage 분리, 옛 기록은 미기록).
+  - `docs/data_contract.md`: 답변 로그 예시와 필드 설명.
+- 검증과 실제 결과:
+  - 전체 테스트(실측): 데이터 폴더 없이 6 failed, 520 passed. 같은 6개가 수정 전 `main`에서도 실패해, 데이터가 필요한 테스트임을 확인했다. `data/processed`·`indexes` 연결 후 537 passed, 181 subtests passed. `compileall src` 통과.
+  - 실제 API(DEV 10, 래퍼 없음, `1126_evalemb_main`): 임베딩 호출 10 / 입력 토큰 607, 생성 호출 10, 공식 usage 합계 11,339(임베딩 미포함), 오류 0.
+  - PR #51과 합친 임시 작업 폴더(실측): 테스트 542 passed. 캐시 켬(이미 저장된 벡터) DEV 10에서 임베딩 호출 0으로 기록됐다. 두 PR은 코드 충돌 없이 합쳐진다(`git apply` 통과). 임시 폴더는 삭제했다.
+  - 개인 분석 대시보드(8767)에서 `1126_evalemb_main` 실행의 "생성 호출 기록 10 / 임베딩 호출 기록 10"이 래퍼 없이 표시되는 것을 확인했다.
+- 미해결/다음:
+  - Trace의 `failed_calls`(usage를 받지 못한 생성 호출)도 `answers.jsonl`에 남지 않는다. 공지(11/25) 기준으로 같이 남기는 것을 제안한다(미구현).
+  - PR #51과 이 PR은 둘 다 `AI_WORKLOG.md` 끝에 기록을 더해서, 나중에 병합하는 쪽에서 기록 순서만 맞추면 된다.
