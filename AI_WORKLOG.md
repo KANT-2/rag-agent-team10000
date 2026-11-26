@@ -2470,3 +2470,11 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
 - 다음:
   - 캐시 PR은 기본값 끈 상태로 리뷰만 받고, 2차 후보 결정 전에는 `main`에 병합하지 않는다. 이 표본 기준으로는 캐시를 켜는 것을 2차 제출 우선 후보로 추천하지 않는다(제안).
   - R26B-20에서 필요한 583쪽이 실제로 전달되는지 별도로 확인한다.
+
+### 2026-11-26 — Claude (양성용 요청) · 캐시 작업 재검토와 DEV 10 공식 평가 재확인
+
+- 재검토: `src/brag/query_embedding_cache.py`와 `official_pipeline.py` 연결부를 다시 읽었다. 끔이면 이전과 같은 코드 경로(`partial(vector.encode, ...)`)를 쓰고, 정규화(`OpenAIEmbedder`의 L2)와 캐시 키의 `normalization` 값이 맞으며, 읽기·쓰기 실패 때는 공급자 호출로 돌아가는 것을 확인했다. 고칠 결함은 찾지 못했다.
+- 테스트(실측): `pytest -q` 540 passed, 181 subtests passed. `compileall src` 통과.
+- 공식 평가 스크립트 재확인(실측, 실제 API): DEV 10문항, 끔 2회·켬 2회. 네 실행 모두 답변·근거 정확도와 Hit@5가 100%(Claude AI 초안 채점), 전달 근거·인용 페이지 10/10 일치. 임베딩 호출은 켬 재시작에서 10 → 0, 생성 호출 10 유지, 오류 0. 상세 표는 `reports/1126_query_embedding_cache_validation.md`.
+- 첫 시도 4회(`1126_cache_*`)는 `run_eval.py`가 임베딩 호출을 저장하지 않아 캐시 효과가 보이지 않았다. 지우지 않고 작업 폴더 `runs/`에 남겼다. 실행용 래퍼로 임베딩 호출을 덧붙여 다시 돌린 4회(`1126_qcache_*`)를 메인 폴더 `runs/`에 복사해 대시보드에 띄웠다. 캐시 DB 이전 파일은 `runs/_cache_db_backup/`로 옮겼다.
+- 미해결/다음: `run_eval.py`가 `embedding_calls`를 `answers.jsonl`에 남기도록 고치면 대시보드에서 바로 볼 수 있다(제안, 별도 PR). `score_run.py`가 만든 `reports/1126_cache_*.md`, `reports/1126_qcache_*.md`는 답변 원문이 들어 있을 수 있어 커밋하지 않았다.
