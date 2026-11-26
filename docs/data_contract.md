@@ -280,6 +280,7 @@ RAG League 공지 #725·#727(2026-11-25)의 "호출별 공급자 요청 ID·호�
   - `kind: "generation"`, `usage_received: true` — 생성 모델(gpt-6-luna) 호출. Agent API `usage` 합계에 들어가는 호출이다.
   - `kind: "generation"`, `usage_received: false` — usage 를 받지 못한 생성 호출(연결 오류·시간 초과·HTTP 오류·usage 누락). `reason`에 사유. 합계에 넣지 않는다.
   - `kind: "embedding"` — 질의 임베딩 호출(text-embedding-3-small, 과금). Agent API `usage`는 생성 모델만 받으므로 합계에 넣지 않고 로그에만 남긴다. 실패하면 `usage_received: false`와 `reason`.
+  - `retrieval.query_embedding_cache`를 켜면 질의 벡터는 Git에서 제외한 `indexes/query_embeddings.sqlite3`에 저장된다. 키는 임베딩 입력 원문·모델·벡터 차원·출력 정규화 버전을 해시하며 질의 원문은 DB에 저장하지 않는다. 캐시 적중으로 생략한 호출은 공급자 호출 로그에 추가하지 않는다. 생성 호출 및 응답의 답변 캐시 표시(`cache_hit`)는 기존 방식으로 기록한다.
   - 서버 시작 때 청크 색인을 만드는 임베딩(`build_official_index.py`, `warmup`)은 평가 요청이 아니라서 범위 밖이다.
 - **필드**
 
