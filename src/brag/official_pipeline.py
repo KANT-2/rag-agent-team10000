@@ -1635,7 +1635,6 @@ def _evidence_first(final: list[dict], citations: list[dict], by_id: dict) -> li
     head_ids = {item["chunk_id"] for item in head}
     reordered = head + [item for item in final if item["chunk_id"] not in head_ids]
     for rank, item in enumerate(reordered, 1):
-        item = item  # noqa: PLW0127 (순위 번호만 다시 매긴다)
         item.setdefault("rank_before", item.get("rank"))
         item["rank"] = rank
     return reordered

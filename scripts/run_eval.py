@@ -2,7 +2,7 @@
 
 예 (저장소 루트, 가상환경 켠 상태):
     python scripts/run_eval.py --questions eval/questions.example.jsonl
-    python scripts/run_eval.py --questions eval/dev_questions.jsonl --pipeline brag.pipeline:answer --run-id 1123_B_rrf60
+    python scripts/run_eval.py --questions eval/dev_questions.jsonl --pipeline brag.answer:answer --run-id 1123_B_rrf60
 
 - --pipeline 은 '모듈:함수'. 함수 모양은 src/brag/tracing.py 맨 위 설명을 따른다.
 - verified=false 인 질문(사람이 정답을 확인하지 않은 질문)은 기본적으로 빠진다. --include-unverified 로 포함.
