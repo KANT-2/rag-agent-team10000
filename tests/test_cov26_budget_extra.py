@@ -108,6 +108,27 @@ class ExtraSelection(unittest.TestCase):
         # 하한을 낮추면 짧은 질문도 더한다(하한이 실제로 쓰인다).
         self.assertTrue(self.run_budget(SHORT, contexts, context_budget_extra=3, context_budget_extra_min_words=1)[1])
 
+    def test_unrelated_candidates_do_not_fill_unused_slots(self):
+        contexts = pool(6) + [
+            context(chunk(page, 1, "사과 배 포도", section=("과일", "품종")))
+            for page in range(106, 110)
+        ]
+        base_off, _ = self.run_budget(LONG, contexts)
+        base_on, extra = self.run_budget(LONG, contexts, context_budget_extra=2)
+        self.assertEqual(base_on, base_off)
+        self.assertEqual(extra, [])
+
+    def test_title_or_body_overlap_can_fill_a_slot(self):
+        contexts = [
+            context(chunk(100, 1, "토너 드럼")),
+            context(chunk(101, 1, "포도", title="토너")),
+            context(chunk(102, 1, "드럼")),
+            context(chunk(103, 1, "사과 배 포도", section=("과일", "품종"))),
+        ]
+        with patch.dict(op.CONFIG, {"retrieval": retrieval(context_budget_extra=3)}):
+            extra = op._budget_extra_indices(LONG, contexts, [0], ["MFC-L2805DW"])
+        self.assertEqual(extra, [1, 2])
+
 
 class ExplicitScopeGuard(unittest.TestCase):
     """원문 명시 범위(EXPLICIT_MODEL_SOURCES)가 질문 모델을 하나도 담지 않는 후보(다른 모델 전용 절차·표)는 더하지 않고

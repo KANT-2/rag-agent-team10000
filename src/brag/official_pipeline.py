@@ -1417,6 +1417,7 @@ def _budget_extra_indices(question: str, contexts: list[dict], selected: list[in
     같은 말은 한 번)가 context_budget_extra_min_words 개 이상인 긴 질문에서, 고른 근거(selected)가 한도 때문에 남긴 후보를
     낱말 채움과 같은 점수(아직 안 덮인 질문 토큰·맞는 토큰·제목 토큰·다음 쪽으로 이어지는 절·순위)로 이어서 골라
     context_budget_extra 개까지 돌려준다(고른 순서). 고른 근거는 빼거나 바꾸지 않는다. 0 이면 끔(빈 목록).
+    제목과 본문 모두 질문 토큰과 겹치지 않으면 남은 자리를 채우지 않는다.
     중심 청크의 원문 명시 범위가 질문 모델(models)을 하나도 담지 않는 후보는 더하지 않고 다음 후보로 채운다
     (2026-11-26 검토 반영: 다른 모델 전용 절차·표가 엉뚱한 절차와 '모델 목록에 없음' 줄을 더하던 것)."""
     cfg = CONFIG["retrieval"]
@@ -1431,6 +1432,7 @@ def _budget_extra_indices(question: str, contexts: list[dict], selected: list[in
     if len(words) < int(cfg.get("context_budget_extra_min_words", 12) or 0):
         return []
     title_matches, body_matches, section_leads = _budget_fill_signals(question, contexts)
+    pool = [i for i in pool if title_matches[i] or body_matches[i]]
     covered = set().union(*(body_matches[i] for i in selected))
     added = []
     while pool and len(added) < cap:
