@@ -179,14 +179,18 @@ def _compact_prompt(question: str, contexts: list[dict], detected_models: list[s
 
 def build_official_prompt(
     question: str, contexts: list[dict], detected_models: list[str], *, compact: bool = False,
-    short_headers: bool = False,
+    short_headers: bool = False, scope_crossref: bool = False,
 ) -> str:
     scope = []
     confirmed = []
+    # scope_crossref(2026-11-26, generation.budget_prompt.scope_crossref): 한 근거의 모델 목록에 없는 모델이 다른 근거의
+    # 명시 모델 목록에는 있으면 그 근거 번호를 알려 준다. 비교 질문에서 모델마다 다른 행(예: 수동 급지 슬롯 vs
+    # 다용도 용지함)을 쓸 때 '목록에 없음'을 '미지원'으로 읽는 오답을 줄인다. 끄면 지금과 같은 글자.
+    explicit = {number: explicit_feature_scope(context) for number, context in enumerate(contexts, 1)}
     for number, context in enumerate(contexts, 1):
         if context.get("confirmed_fact"):
             confirmed.append(f"[근거 {number}] {context['confirmed_fact']}")
-        models = explicit_feature_scope(context)
+        models = explicit[number]
         if models is None:
             continue
         # 다른 설명서(잉크젯↔레이저)의 절은 그 모델에 대해 아무것도 말하지 않는다. 같은 설명서 모델만 비교한다.
@@ -202,7 +206,17 @@ def build_official_prompt(
                 # 행 이름 칸을 모두(각주 번호 뺌) 쓴다. 그 행만 빠졌다는 뜻이 되게 한다.
                 title = " | ".join(LABEL_MARKS_RE.sub("", cell).strip() for cell in cells[:-1] if cell) or title
             label = f" (행·절: {title})" if title else ""
-            scope.append(f"[근거 {number}] 검색된 원문 행·소절의 모델 목록에 없음: {', '.join(missing)}{label}")
+            note = f"[근거 {number}] 검색된 원문 행·소절의 모델 목록에 없음: {', '.join(missing)}{label}"
+            if scope_crossref:
+                refs = []
+                for model in missing:
+                    others = [str(other) for other, found in explicit.items()
+                              if other != number and found and model in found]
+                    if others:
+                        refs.append(f"{model}이(가) 명시된 다른 근거: {', '.join(others)}(질문 기능과 같은 행·절일 때만 그 근거를 씀)")
+                if refs:
+                    note += " — " + "; ".join(refs)
+            scope.append(note)
     if compact:
         prompt = _compact_prompt(question, contexts, detected_models, short_headers=short_headers)
     else:
@@ -235,7 +249,7 @@ BUDGET_COMPLETE_RULE = (
     "\n값에 붙은 조건·각주·측정 기준·권장 사항, 절차의 시작 전 확인과 실패 시 조치도 쓰고, 미지원이면 근거의 "
     "지원 모델·대체 방법도 쓰세요. 여러 요청은 모두 답하세요.")
 # generation.budget_prompt 의 키(모두 false 면 지금과 같은 글자를 보낸다).
-BUDGET_PROMPT_OPTIONS = ("short_headers", "minimal_no_context", "complete_answers")
+BUDGET_PROMPT_OPTIONS = ("short_headers", "minimal_no_context", "complete_answers", "scope_crossref")
 
 
 class OpenAIEmbedder:
@@ -337,7 +351,8 @@ class OpenAIResponseGenerator:
             instructions = MANUAL_FACT_SYSTEM_PROMPT
         else:
             prompt = build_official_prompt(question, contexts, detected_models, compact=self.compact_context,
-                                           short_headers=bool(self.prompt_options.get("short_headers")))
+                                           short_headers=bool(self.prompt_options.get("short_headers")),
+                                           scope_crossref=bool(self.prompt_options.get("scope_crossref")))
             system = BUDGET_SYSTEM_PROMPT if self.budget_context else OFFICIAL_SYSTEM_PROMPT
             if self.budget_context and contexts and self.prompt_options.get("complete_answers"):
                 system += BUDGET_COMPLETE_RULE   # 근거 없는 거부 호출에는 붙이지 않는다(출력을 쓰지 않음)

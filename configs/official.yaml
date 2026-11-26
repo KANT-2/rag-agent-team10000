@@ -21,6 +21,8 @@ generation:
     minimal_no_context: false  # 근거 없이 부르는 거부 호출(범위 밖 모델·실제 IP·공유기 암호·검색 결과 없음)에 한 줄 지시만. 출력은 answer() 가 버린다
     # 답 빠짐 줄이기(2026-11-26 실험, 토큰 절약 아님): 값의 조건·각주, 미지원일 때 대체 방법, 모든 요청 항목을 쓰라는 한 줄을 더한다
     complete_answers: true
+    # 한 근거의 '모델 목록에 없음' 모델이 다른 근거의 명시 목록에 있으면 그 근거 번호를 붙인다(2026-11-26 실험)
+    scope_crossref: true
 embedding:
   model: text-embedding-3-small
   batch_size: 128
