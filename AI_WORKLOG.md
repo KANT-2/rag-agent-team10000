@@ -2390,3 +2390,42 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
 - 검증: 이 컴퓨터에서 `streamlit.testing` 으로 화면 없이 렌더링해 예외 없음 확인(가상 예시, 실제 측정 파일, 이전 평가 비교, 가짜 결과 5건을 넣은 여러 문항 결과 화면에서 Hit@5 50%·근거 없는데 답한 비율 50% 등 표와 맞음). 실제 브라우저(크롬)에서는 이 컴퓨터의 화면 서버가 로딩 막대에서 멈춰 눈으로 확인하지 못했고, 실제 문항을 보내 본 시험은 하지 않았다. 사람이 열어 확인하는 것이 남아 있다.
 - 한계: 화면은 서버(8002)에 떠 있는 코드가 만든 답을 그대로 보여 줄 뿐이며 정확도를 판단하지 않는다. 팀 코드(`main`)와는 독립이다.
 - 다음: 사람이 화면에서 질문을 보내 확인. 머지는 오늘 22:00 이후.
+
+### 2026-11-26 — Claude (안중섭 요청 · 코드 정리) · 안 쓰는 코드 정리, 모델 입력은 그대로 (브랜치 `chore/1126-code-cleanup`, `9eb5f45` 위, 11/26 15:20 중섭 요청으로 푸시·PR)
+
+- 요청: "서버는 그대로 두고, 성능을 건드리지 않는 선에서 쓸데없는 코드를 쳐내 달라." '성능을 건드리지 않음'은 생성 요청 글자(모델 입력)·검색 순서·근거·인용·응답 모양이 모두 같고, 지연이 늘지 않으며, PC 서버의 색인·임베딩 캐시·청크 파일을 다시 만들 일이 없다는 뜻으로 잡았다. 앞 단계(조사 3갈래 + 반박 검토)를 통과한 항목만 지웠다.
+- 바꾼 파일(16개 + 이 기록): 삭제 `src/brag/procedure_links.py`, `tests/test_procedure_links.py` / 수정 `src/brag/official_pipeline.py`, `src/brag/openai_models.py`, `src/brag/models.py`, `src/brag/retrieval.py`, `src/brag/ingest.py`, `configs/sources.yaml`(주석 한 줄), `scripts/score_run.py`, `scripts/run_eval.py`(도움말 한 줄), `.env.example`, `tests/test_openai_models.py`, `tests/test_models.py`, `tests/test_pipeline_skeleton.py`, `tests/test_companion_pipeline.py`, `tests/test_fix26_tablecells.py`. 코드는 6줄 추가·359줄 삭제. `app/team_agent_api.py`, `configs/official.yaml`, `data/`, `indexes/` 는 건드리지 않았다.
+- 지운 것 1 — 공식 답변 경로 안에서, 돌아도 결과가 같은 코드:
+  - `official_pipeline._evidence_first` 의 `item = item` 한 줄. 변수에 자기 자신을 넣을 뿐 아무 일도 하지 않는다.
+  - `openai_models.build_official_prompt` 의 `confirmed_fact` 처리(`confirmed` 목록과 프롬프트 끝에 붙이던 문단)와 이것만 시험하던 테스트 1개. 이 값을 만드는 코드는 `bf67b78` 에서 생겼다가 같은 날 `fa7ad41`(2026-11-24)에서 없어졌고 청크 파일에도 0개라, 이 분기는 실행되지 않는다.
+  - 실험용 환경 변수 `BRAG_OFFICIAL_PROMPT_VARIANT`(compose·fewshot)와 이것만 쓰던 `ANSWER_COMPOSITION_RULE`, `ANSWER_EXAMPLES`, `_PROMPT_VARIANTS`, `import os as _os`. 설정·스크립트·테스트·기록 어디에서도 켜지 않는다. 정리 전 `main` 에서 이 변수를 켜도 제출 프로필(budget)의 요청은 504문항 모두 같았다(실측. standard·adaptive 프로필에서는 462/504 가 달라졌다(budget 0/504)). 채택된 8·9번 규칙(`DISAMBIGUATION_RULES`)은 그대로다.
+  - `models.documents_for` 의 `companions` 인자와 그 분기. 실제 호출 3곳(`answer.py` 1곳, `official_pipeline.py` 2곳)은 이 인자를 쓰지 않고, 가이드 문서 붙이기는 `official_pipeline.search_document_filter` 가 한다. 함수를 인자가 생기기 전(`f4d4a4f` 이전) 모양으로 되돌리고, 테스트 단언 2줄을 지우고, `configs/sources.yaml` 주석이 가리키는 곳을 `official_pipeline.search_document_filter` 로 고쳤다(YAML 주석은 읽을 때 무시되고 어떤 해시에도 들어가지 않는다).
+- 지운 것 2 — 아무도 부르지 않는 모듈·함수:
+  - `src/brag/procedure_links.py` 전체와 그 테스트 파일(테스트 7개). `f95dd41`(양성용, 2026-11-24)에서 생겨 공식 경로에 연결됐다가 같은 날 병합 `0e30fb3` 에서 연결이 빠진 뒤로 아무 곳에서도 import 하지 않는다. 같은 일(오류 메시지에 연결된 기종별 조작 절차)은 `related_procedure_k`·`_linked_procedures`(`91acd79`)가 하고 있다. 필요하면 `f95dd41` 에서 되살린다.
+  - `retrieval.filter_by_models`, `UNSCOPED_SOURCES`, 모듈 설명 한 줄, 그 테스트 `ModelFilter`(1개). 뼈대 `927e2ff`(2026-11-20)부터 어느 파이프라인도 부르지 않았고, 팀은 엄격 필터 대신 가산점(`boost_by_models`, 그대로 둠)을 골랐다(이 파일 2026-11-20 기록. 그 기록 줄은 고치지 않음).
+  - `ingest.extract_pages`(뼈대 `927e2ff` 부터 호출 0). 청크 만들기(`build_chunks`, `build_guide_chunks`)는 이 함수를 쓰지 않아 청크·chunk_id·색인과 상관없다.
+- 지운 것 3 — 안 쓰는 import·틀린 안내: `scripts/score_run.py` 의 `import yaml`, `tests/test_companion_pipeline.py` 의 `BM25Retriever, VectorRetriever`, `tests/test_fix26_tablecells.py` 의 `import json`. `scripts/run_eval.py` 도움말 예시의 없는 모듈 `brag.pipeline:answer` → `brag.answer:answer`(README 와 같게, `--help` 글자만 바뀜). `.env.example` 의 `GOOGLE_API_KEY=`(읽는 코드가 없다).
+- 일부러 남긴 것:
+  - V6 코드(`context_budget_extra*`, `_budget_extra_indices`, `_excludes_asked_models`, 더한 근거 줄이기 함수, `tests/test_cov26_budget_extra.py`): 지금 켜져 쓰이는 코드다.
+  - `configs/official.yaml` 의 기본값을 끈 스위치들: A/B 재현과 기록에 쓰므로 '안 쓰는 코드'로 보지 않았다.
+  - `companion_documents()`(가이드 문서 연결에 계속 쓰임), `DISAMBIGUATION_RULES`, 지난 기록·보고서 속 옛 이름(날짜가 붙은 기록이라 고치지 않음).
+  - GPT/Codex 로컬 브랜치가 고치는 곳(`official_pipeline.py` 의 `_validate_retrieval_config`·`_budget_context_indices`·`_budget_extra_indices`·`_generate_grounded`·`retrieve`·`answer`·`_model_section_context`·`_expansion_rules`·import 줄, `context_builder.py` 의 표·각주 함수, `BUDGET_SYSTEM_PROMPT`, `configs/official.yaml` retrieval 절)은 한 줄도 건드리지 않았다. 가장 가까운 곳은 `build_official_prompt` 끝이며, 지운 마지막 줄과 `BUDGET_SYSTEM_PROMPT` 첫 줄 사이에 바뀌지 않은 줄이 3줄 있다.
+  - 서버(`app/team_agent_api.py`)와 PC 의 `start.py`·`revision.json` 은 요청대로 그대로 뒀다.
+- 검증(실측, 오프라인, API 호출 없음):
+  - 단위 테스트 `python -B -m unittest discover -s tests`: 정리 전 `Ran 529 tests ... OK` → 정리 후 `Ran 520 tests ... OK`, 건너뛴 테스트 0. 빠진 9개는 지운 코드만 시험하던 것이다: `test_procedure_links` 7개, `test_pipeline_skeleton.ModelFilter.test_filter` 1개, `test_openai_models` 의 `test_confirmed_subquestion_keeps_its_evidence_and_the_remaining_question` 1개. `test_models` 의 `test_companions_follow_their_manual` 은 남고 단언 2줄만 빠졌다.
+  - 불러오기: `BRAG_SKIP_OFFICIAL_WARMUP=1` 로 `app.team_agent_api` import 성공. `brag` 모듈 18개와 `scripts/*.py` 10개도 모두 import 성공(실패 0)이고, `brag.procedure_links` 는 더는 불러오지 않는다. Streamlit 화면 테스트(`tests/test_app.py`) 5개, 공식 API 테스트(`tests/test_team_agent_api.py`) 19개 통과.
+  - 모델 입력 같음 1 (`cov_all.sh`, 검토용 측정 도구): 문항×회차 기록 1,049개(실제 API 기록 순서 526 + BM25 순서 523, 블라인드 세트는 수만 셈)에서 19줄 모두 바뀐 요청 0, 입력 글자 +0.0%, 정답 쪽 늘어남/줄어듦 0/0, 상태 변화 0. 결과 파일 26개가 `main` `9eb5f45` 로 만든 기준(`base_main`)과 바이트까지 같다. 기준이 맞는지 보려고 정리 전 트리로 기준을 다시 만들어 견줬고, 그때도 바뀐 요청 0이었다.
+  - 모델 입력 같음 2 (요청 전체 해시, 공개 세트 504문항 × budget·standard·adaptive 프로필): 생성 호출에 넘기는 값 전부(지시문·입력·출력 형식·옵션), 최종 답·인용, 검색 기록(`trace.retrieval`)이 세 프로필 모두 504/504 같다. 이 검사의 가짜 모델은 근거를 인용하므로, 위 한 줄을 지운 `_evidence_first` 도 502문항에서 실제로 돈다.
+  - `scripts/check_retrieval_offline.py` 출력이 정리 전과 글자까지 같다(dev 8/8/8/8, extended 45/38/44/43, heldout 37/32/37/36, 전체 90/78/89/87, 정답 용어 58/90, 평균 프롬프트 5,750자, Hit@5 놓친 문항 ext-spec-007(11)).
+  - 안 쓰는 import 검사(표준 라이브러리 AST 검사): 바꾼 파일에서 정리 전 4건(지운 3 파일의 import) → 정리 후 0건.
+  - 충돌(`git merge-tree`, `main` 에 안 들어간 원격·로컬 브랜치 28개): 코드 변경만으로는 충돌 나는 파일 목록이 모든 브랜치에서 지금 `main` 과 같다. 새로 생긴 충돌 덩어리는, 내용이 이미 `main` 에 들어간(`git cherry` 로 확인) 옛 로컬 실험 브랜치 `fix/1126-tablecells` 의 `tests/test_fix26_tablecells.py` 3번째 줄 하나뿐이다. 열린 작업인 `origin/feat/1126-brochure-chunks`, `origin/eval/1126-heldout-mixed30`(PR #42)은 이 기록까지 넣은 커밋에서도 `AI_WORKLOG.md` 만 충돌한다(지금 `main` 과도 같은 충돌). 이 기록을 덧붙여서 `AI_WORKLOG.md` 충돌이 새로 생기는 곳은 기록 끝에 덧붙인 닫힌·로컬 브랜치 3개(`perf/1126-nctx-minimal`(PR #46 닫힘), 로컬 `test/1126-tok-hdr`, `test/1126-tok-src`)이고, 기록 순서만 맞추면 된다.
+  - 실제 API 미실행 (모델 입력이 1,049개 모두 같아서 필요 없음).
+- 미해결:
+  - 중섭 PC 에만 있는 GPT/Codex 로컬 브랜치(`perf/1126-day4`, `fix/1126-codex-footnote-provenance`, `e379138`, `experiment/1125-compound-scope`)는 여기서 열 수 없어, 받은 함수 목록으로만 비켜 갔다. 특히 `perf/1126-day4` 의 `official_pipeline.py` import 줄 변경이 지운 모듈을 다시 부르면 rebase 뒤 import 오류가 난다. 병합 전에 PC 에서 `git grep -n -e procedure_links -e filter_by_models -e UNSCOPED_SOURCES -e extract_pages -e confirmed_fact -e ANSWER_EXAMPLES perf/1126-day4 fix/1126-codex-footnote-provenance e379138 experiment/1125-compound-scope -- src tests scripts app` 가 0건인지 확인한다(제안).
+  - `BRAG_OFFICIAL_PROMPT_VARIANT` 를 손으로 켜서 standard·adaptive 프로필을 실험하던 사람이 있다면 이제는 아무 효과가 없다(되살리려면 `fa7ad41`).
+  - 지난 기록·보고서의 테스트 개수(529 등)는 그때 상태의 숫자다. 이 브랜치부터는 520개다.
+- 다음:
+  - 1차 제출이 기록된 뒤에 병합한다. 열린 PR #42, 브로슈어 청크 브랜치(`feat/1126-brochure-chunks`), 장충만 님의 `feat/1126-grounding-check-pr`(11/26 12:30, 이 커밋 뒤에 올라옴)보다 마지막에 병합해 그쪽 작업을 막지 않는다. `feat/1126-grounding-check-pr` 와 합쳐도 코드는 충돌 없이 합쳐지고(합친 트리 테스트 530개 통과, 검토에서 실측) 충돌은 `AI_WORKLOG.md` 뿐이다. 그때 충돌은 `AI_WORKLOG.md` 기록 순서뿐이라 양쪽 기록을 모두 남기면 된다.
+  - 11/26 15:15 기준 열린 PR #42·#47·#48·#49 와도 코드는 충돌 없이 합쳐지고 `AI_WORKLOG.md` 만 충돌한다. 지운 이름을 쓰는 곳은 네 PR 어디에도 없다(합친 트리에서 `git grep`, 실측). #49·#47 과 합친 트리의 테스트는 525개·530개 모두 통과했다(실측, `data/processed` 를 연결한 뒤. 연결 전에는 데이터가 필요한 6개만 실패).
+  - 병합해도 모델 입력·검색·근거가 같아 PC 서버를 다시 켤 필요는 없다. 다른 일로 다시 켤 때는 늘 하던 대로 `revision.json` 의 `tested_head` 를 새 `main` HEAD 로 둔다.
+  - PR 을 열면 본문에 원래 작성 커밋(`procedure_links` 는 양성용 `f95dd41`, `filter_by_models`·`extract_pages` 는 뼈대 `927e2ff`)과 git 기록에서 되살리는 방법을 적는다.

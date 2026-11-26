@@ -214,14 +214,6 @@ def document_for(model: str) -> str | None:
     return cat["targets"].get(model) or cat["out_of_scope"].get(model)
 
 
-def documents_for(models: list[str], companions: bool = False) -> list[str]:
-    """여러 모델의 PDF 목록 (순서 유지, 중복 제거). 검색할 문서를 고를 때 쓴다.
-
-    companions=True 이면 각 설명서 바로 뒤에 같은 제품군의 보조 문서(빠른 설정 가이드)를 붙인다.
-        documents_for(["DCP-T830DW"], companions=True) -> ["inkjet_ko", "inkjet_qsg_ko"]
-    """
-    primary = list(dict.fromkeys(d for d in (document_for(m) for m in models) if d))
-    if not companions:
-        return primary
-    extra = companion_documents()
-    return list(dict.fromkeys(doc for d in primary for doc in (d, *extra.get(d, ()))))
+def documents_for(models: list[str]) -> list[str]:
+    """여러 모델의 PDF 목록 (순서 유지, 중복 제거). 검색할 문서를 고를 때 쓴다."""
+    return list(dict.fromkeys(d for d in (document_for(m) for m in models) if d))

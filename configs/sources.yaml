@@ -25,7 +25,7 @@ documents:
 
   # ── 빠른 설정 가이드 2종 (RAG League 공지 #714, BROTHER10-PUBLIC-v2, 2026-11-24 Day-2부터 공식 범위) ──
   # companion_of: 같은 제품군의 사용자 설명서. 모델 → 문서 연결(models.document_for)은 설명서 기준으로 그대로 두고,
-  #   가이드는 "함께 검색하는 보조 문서"로만 쓴다(models.documents_for(..., companions=True)).
+  #   가이드는 "함께 검색하는 보조 문서"로만 쓴다(official_pipeline.search_document_filter).
   # expected_sha256 / expected_bytes: 운영진 공지 #714 에 적힌 값. 받은 파일이 다르면 fetch_sources.py 가 경고한다.
   # 가이드 표지에는 대상이 아닌 형제 모델도 함께 나온다. 대상은 기존과 같은 10종이다(공지 #714).
   - document_id: inkjet_qsg_ko

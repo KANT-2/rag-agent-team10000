@@ -496,12 +496,6 @@ def build_chunks(doc: dict, manifest_entry: dict | None = None, max_chars: int =
     return merged, stats
 
 
-def extract_pages(pdf_path: Path) -> list[dict]:
-    """쪽별 원문. [{"page_pdf": 1, "page_label": "C1", "text": "..."}] (원문 대조용)"""
-    doc = pymupdf.open(pdf_path)
-    return [{"page_pdf": i + 1, "page_label": p.get_label(), "text": p.get_text()} for i, p in enumerate(doc)]
-
-
 # ================================================================ 빠른 설정 가이드 (전단지형 PDF)
 # 사용자 설명서와 달리 `Home >` 경로가 없고, 한 쪽에 여러 단(또는 가로 띠)이 있으며 번호가 붙은 설정 단계가
 # 단·쪽을 넘어 이어진다. 처리 순서 (2026-11-25 Claude, 가이드 2종 실측 — docs/data_contract.md 2.1절):
