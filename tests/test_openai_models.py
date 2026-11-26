@@ -121,6 +121,21 @@ class OpenAIModels(unittest.TestCase):
         self.assertIn("[근거 1] 검색된 원문 행·소절의 모델 목록에 없음: 기종 B", prompt)
         self.assertNotIn("[근거 2] 검색된 원문 행·소절의 모델 목록에 없음", prompt)
 
+    def test_scope_crossref_points_to_the_row_that_names_the_missing_model(self):
+        base = {"text": "용지함 용량", "applicable_models": ["기종 A", "기종 B"], "models_source": "document_default"}
+        row_a = {**base, "anchor_models_source": "table_cell_models", "anchor_applicable_models": ["기종 A"]}
+        row_b = {**base, "anchor_models_source": "table_cell_models", "anchor_applicable_models": ["기종 B"]}
+        args = ("보조 급지부 매수는?", [row_a, row_b, base], ["기종 A", "기종 B"])
+        off = build_official_prompt(*args)
+        self.assertEqual(off, build_official_prompt(*args, scope_crossref=False))
+        self.assertNotIn("명시된 다른 근거", off)
+        on = build_official_prompt(*args, scope_crossref=True)
+        self.assertIn("[근거 1] 검색된 원문 행·소절의 모델 목록에 없음: 기종 B — 기종 B이(가) 명시된 다른 근거: 2", on)
+        self.assertIn("[근거 2] 검색된 원문 행·소절의 모델 목록에 없음: 기종 A — 기종 A이(가) 명시된 다른 근거: 1", on)
+        # 다른 근거에 그 모델이 명시되지 않으면(문서 기본값뿐) 지금 글자 그대로다.
+        lone = ("기능을 지원하나요?", [row_a, base], ["기종 A", "기종 B"])
+        self.assertEqual(build_official_prompt(*lone), build_official_prompt(*lone, scope_crossref=True))
+
     def test_compact_prompt_omits_repeated_guidance_and_preserves_references(self):
         contexts = [
             {"document_id": "inkjet_ko", "page_pdf": 71, "context_chunk_ids": ["inkjet:p71:01"],

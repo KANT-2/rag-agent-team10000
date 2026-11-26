@@ -43,9 +43,12 @@ if set(RETRIEVAL_OVERRIDE) - set(CONFIG["retrieval"]):  # 오타 난 키가 조�
 CONFIG["retrieval"].update(RETRIEVAL_OVERRIDE)
 # 실험용: 생성 설정(reasoning_effort, max_output_tokens, service_tier)을 바꾼다. 운영 서버에서는 비운다.
 GENERATION_OVERRIDE = json.loads(os.environ.get("BRAG_OFFICIAL_GENERATION") or "{}")
-if not isinstance(GENERATION_OVERRIDE, dict) or set(GENERATION_OVERRIDE) - {"reasoning_effort", "max_output_tokens", "service_tier", "temperature"}:
-    raise ValueError("BRAG_OFFICIAL_GENERATION 은 reasoning_effort·max_output_tokens·service_tier 만 가진 JSON 객체여야 합니다.")
-CONFIG["generation"].update(GENERATION_OVERRIDE)
+if not isinstance(GENERATION_OVERRIDE, dict) or set(GENERATION_OVERRIDE) - {"reasoning_effort", "max_output_tokens", "service_tier", "temperature", "budget_prompt"}:
+    raise ValueError("BRAG_OFFICIAL_GENERATION 은 reasoning_effort·max_output_tokens·service_tier·temperature·budget_prompt 만 가진 JSON 객체여야 합니다.")
+# budget_prompt 는 통째로 바꾸지 않고 주어진 키만 덮어쓴다(실험용).
+CONFIG["generation"].update({k: v for k, v in GENERATION_OVERRIDE.items() if k != "budget_prompt"})
+if "budget_prompt" in GENERATION_OVERRIDE:
+    CONFIG["generation"]["budget_prompt"] = {**(CONFIG["generation"].get("budget_prompt") or {}), **GENERATION_OVERRIDE["budget_prompt"]}
 
 
 def _validate_retrieval_config(cfg: dict) -> None:
