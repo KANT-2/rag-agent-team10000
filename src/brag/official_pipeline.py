@@ -25,7 +25,7 @@ from .context_builder import (DEFAULT_RENDER, MATCH_TIEBREAKS, TABLE_CELLS, TAG_
 from .generate import EXPLICIT_MODEL_SOURCES
 from .grounding import check_answer as check_grounding
 from .manual_facts import find_manual_comparison, find_manual_fact
-from .models import (catalog, companion_documents, detect_models, documents_for, official_document_ids,
+from .models import (catalog, companion_documents, detect_models, document_for, documents_for, official_document_ids,
                      primary_document, strip_models)
 from .openai_models import BUDGET_PROMPT_OPTIONS, OpenAIEmbedder, OpenAIResponseGenerator
 from .retrieval import BM25Retriever, VectorRetriever, load_chunks, rrf_fuse
@@ -113,6 +113,8 @@ def _validate_retrieval_config(cfg: dict) -> None:
         value = cfg.get(key, 0)
         if isinstance(value, bool) or not isinstance(value, int) or value < 0:
             raise ValueError(f"retrieval.{key} 는 0 이상의 정수여야 합니다: {value!r}")
+    if cfg.get("context_budget_extra_scope", "any") not in ("any", "all"):
+        raise ValueError(f"retrieval.context_budget_extra_scope 는 any 또는 all 이어야 합니다: {cfg['context_budget_extra_scope']!r}")
     if cfg.get("context_match_tiebreak", "position") not in MATCH_TIEBREAKS:
         raise ValueError(f"retrieval.context_match_tiebreak 는 {', '.join(MATCH_TIEBREAKS)} 중 하나여야 합니다: "
                          f"{cfg['context_match_tiebreak']!r}")
@@ -1408,11 +1410,22 @@ def _budget_fill_signals(question: str, contexts: list[dict]) -> tuple[list[set]
     return title_matches, body_matches, section_leads
 
 
-def _excludes_asked_models(context: dict, models: set[str]) -> bool:
+def _excludes_asked_models(context: dict, models: set[str], require_all: bool = False) -> bool:
     """근거 중심 청크의 적용 모델이 원문에 명시된 범위(EXPLICIT_MODEL_SOURCES)인데 질문 모델(models)을 하나도 담지 않는가
-    (다른 모델 전용 절차·표). 문서 기본값·미확인 범위나 질문 모델이 없을 때는 거짓이다."""
+    (다른 모델 전용 절차·표). 문서 기본값·미확인 범위나 질문 모델이 없을 때는 거짓이다.
+    require_all 이면(retrieval.context_budget_extra_scope: "all") 그 근거와 같은 설명서(제품군)에 속한 질문 모델 가운데
+    하나라도 범위에서 빠지면 참이다(한 모델만 가리키는 절이 같은 설명서의 다른 질문 모델을 '미지원'으로 오해하게 하지
+    않도록). 다른 설명서의 질문 모델은 보지 않는다(잉크젯·레이저를 함께 묻는 질문에서 한쪽 제품군 근거를 모두 빼지 않도록).
+    같은 설명서의 질문 모델이 없으면 any 와 같이 판단한다."""
     source, scope = _anchor_scope(context)
-    return bool(models) and source in EXPLICIT_MODEL_SOURCES and not models.intersection(scope)
+    if not models or source not in EXPLICIT_MODEL_SOURCES:
+        return False
+    if require_all:
+        document = primary_document(context.get("document_id"))
+        same_family = {model for model in models if document_for(model) == document}
+        if same_family:
+            return not same_family.issubset(scope)
+    return not models.intersection(scope)
 
 
 def _budget_extra_indices(question: str, contexts: list[dict], selected: list[int],
@@ -1429,7 +1442,9 @@ def _budget_extra_indices(question: str, contexts: list[dict], selected: list[in
     if cap <= 0:
         return []
     chosen, asked = set(selected), set(models)
-    pool = [i for i in range(len(contexts)) if i not in chosen and not _excludes_asked_models(contexts[i], asked)]
+    require_all = cfg.get("context_budget_extra_scope", "any") == "all"
+    pool = [i for i in range(len(contexts))
+            if i not in chosen and not _excludes_asked_models(contexts[i], asked, require_all)]
     if not pool:
         return []
     words = {word.casefold() for word in query_words(strip_models(question)) if len(word) >= 2}

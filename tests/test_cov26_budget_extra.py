@@ -40,7 +40,8 @@ def context(c, **extra):
 
 
 def retrieval(**switches):
-    return {**op.CONFIG["retrieval"], **OFF, **switches}
+    # 거르기 범위(context_budget_extra_scope)는 V6 시험이 쓰던 any 로 고정한다. 켠 all 은 tests/test_extra_scope.py 가 따로 본다.
+    return {**op.CONFIG["retrieval"], **OFF, "context_budget_extra_scope": "any", **switches}
 
 
 def pool(n=12):
