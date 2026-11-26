@@ -184,7 +184,9 @@ class Sandbox:
             patch.dict(op.CONFIG["retrieval"], include_companion_documents=True,
                        include_brochure_documents=brochures, **retrieval),
             patch.object(op, "_embedder", return_value=self.encoder),
-            patch.dict(op.OFFICIAL_DOCUMENT_IDS),   # 켠 로더가 더한 브로슈어 ID 를 테스트 뒤에 되돌린다
+            # 설명서·가이드 ID 만 둔 채로 시작하고(앞선 테스트가 실제 파일로 켠 로더를 돌렸어도), 켠 로더가 더한
+            # 브로슈어 ID 는 테스트 뒤에 되돌린다.
+            patch.dict(op.OFFICIAL_DOCUMENT_IDS, official_document_ids(), clear=True),
         ]
 
     def __enter__(self):
@@ -287,10 +289,10 @@ class Switch(unittest.TestCase):
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertEqual(out.stdout.strip(), "True True")
 
-    def test_default_config_is_off(self):   # 15
+    def test_default_config_is_on(self):   # 15 (2026-11-27 실제 API 실측 뒤 기본값을 true 로 바꿈)
         out = self.run_import("{}")
         self.assertEqual(out.returncode, 0, out.stderr)
-        self.assertEqual(out.stdout.strip(), "False False")
+        self.assertEqual(out.stdout.strip(), "True True")
 
 
 # ---------------------------------------------------------------- 2, 7. 끔 / 켜도 보내지 않는 질문

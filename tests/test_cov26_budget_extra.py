@@ -17,6 +17,20 @@ from brag import official_pipeline as op  # noqa: E402
 from brag.context_builder import PageIndex, build_page_contexts, trim_page_context  # noqa: E402
 from brag.tracing import Trace  # noqa: E402
 
+# 이 파일은 가짜 설명서 청크로 설명서·가이드 경로만 시험한다. 제품 브로슈어 스위치(2026-11-27부터 기본 켬)는 모듈 전체에서
+# 끈다. 브로슈어는 tests/test_brochure_pipeline.py 가 가짜 브로슈어 파일로 따로 시험하고, 여기서 끄면 브로슈어 조각 파일이
+# 없는 PC에서도 이 파일이 돈다(켜 두면 _contexts·_chunks 가 실제 data/processed/brochure_chunks.jsonl 을 읽는다).
+_BROCHURE_OFF = patch.dict(op.CONFIG["retrieval"], include_brochure_documents=False)
+
+
+def setUpModule():
+    _BROCHURE_OFF.start()
+
+
+def tearDownModule():
+    _BROCHURE_OFF.stop()
+
+
 ROOT = Path(__file__).resolve().parents[1]
 LASER = ["HL-L2464DW", "DCP-L2605DW", "DCP-L2640DW", "MFC-L2805DW", "MFC-L2885DW"]
 OFF = {"context_budget_extra": 0, "context_budget_extra_min_words": 12, "context_budget_extra_chars": 0}

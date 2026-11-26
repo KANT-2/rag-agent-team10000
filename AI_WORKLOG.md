@@ -32,10 +32,11 @@ Claude와 Codex는 작업 전에 이 파일과 저장소의 현재 상태, 기�
 - ColPali는 표 추출 실패가 확인되는 경우 비교할 선택 후보다. 우선 표와 각주가 원문 및 모델과 일치하는지 측정한다.
 - 공개 개발 10문항 및 허용 모델·예산은 확보 여부 미확인. 팀과 확인한다.
 
-## 현재 상태 스냅샷 (최종 갱신: 2026-11-26, Codex·Claude·양성용 요청)
+## 현재 상태 스냅샷 (최종 갱신: 2026-11-27, Claude·안중섭 요청)
 
 작업할 때마다 이 절을 최신 상태로 고친다. 세부 내역은 아래 "작업 기록"에 남긴다.
 
+- 2026-11-27 08:25 KST Claude·안중섭: 브랜치 `feat/1127-brochure-on`(PR #54 다음에 합침)이 제품 브로슈어 스위치 `retrieval.include_brochure_documents`를 `true`로 켠다. 실제 API 실측(`8457ee5` 끔/켬 각 2회, 끔·켬 같은 채점 세션, AI 채점): 직접 만든 브로슈어 36문항 54.4 → 88.0, 설명서 6세트 평균 −0.5(우연 범위 안), 문항당 토큰 차이 1% 안. **이 `main`을 받은 PC는 `data/processed/brochure_chunks.jsonl`(SHA-256 `6544de73…c667`)이 없으면 서버가 시작하지 않는다**: `python scripts/build_brochure_chunks.py --download` → 해시 확인 → `python scripts/build_official_index.py`. 단위 테스트는 브로슈어 파일이 있어도 없어도 573개 통과(실측).
 - 2026-11-26 21:52 KST Claude·안중섭(워크플로 요청): 로컬 브랜치 `feat/1126-brochure-integration`에 제품 브로슈어 검색 통합을 넣었다(위 19:28 줄의 문제 1~8 해결). 스위치 `retrieval.include_brochure_documents` 기본값 `false` = `a3a23e3`과 같은 요청(오프라인 869번 질문 실행의 요청·순위·인용 해시 차이 0, 실측), 단위 테스트 573개 통과(실측). 켠 상태 오프라인 BM25 실측: 직접 만든 브로슈어 질문 36개에서 생성에 보낸 브로슈어 정답 쪽 0/44 → 37/44, 공개 세트는 설명서 정답 쪽이 빠진 문항 3개·새로 든 문항 3개. 실제 API 미측정이라 켜지 않는다. 푸시·PR 안 함.
 - 2026-11-26 19:28 KST Claude·안중섭(워크플로 요청): 로컬 브랜치 `feat/1126-brochure-integration` = `main`(`a3a23e3`) + 브로슈어 조각 브랜치(`e83dcac`) 병합(`5f9d0ff`). 브로슈어 재빌드 2회 모두 158개·SHA-256 `6544de73…ac667`(앞선 재빌드와 같음), 단위 테스트 545개 통과(실측). 공식 경로는 아직 브로슈어 청크를 읽지 않고, 그대로 넣으면 공식 문서 ID·각주·`cells` 읽기·쪽 이어짐에서 문제가 생긴다(작업 기록 맨 아래 1~8, 코드 미변경). 푸시·PR 안 함.
 - 2026-11-26 Codex·Claude·양성용: 브랜치 `codex/day4-query-embedding-cache`(`ee690a2` 위)에 질문 임베딩 파일 캐시를 넣었다. 설정 `retrieval.query_embedding_cache` 기본값 `false`라 끄면 지금과 같은 요청(같은 저장 벡터·가짜 생성기로 공개 18문항 18/18, 실측). 켜고 재시작하면 임베딩 호출 18→0, 생성 호출은 18 그대로. 인용 페이지 일치는 끔·켬 모두 17/18이라 재현성 개선은 이 표본에서 관측되지 않았다. 2차 후보 결정 전 `main` 병합 보류. 상세 `reports/1126_query_embedding_cache_validation.md`.
@@ -2581,3 +2582,40 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
 - 실제 API(클라우드 실행기, `8457ee5` 끔·켬, 8개 세트 × 2회): 답 1,196개는 11/26 22:35~23:10에 실패 없이 끝났다. 채점은 dev112에서 채점 모델이 프롬프트 하나를 정책 이유로 거부해 멈췄다(11/27 아침 dev112를 뺀 세트로 다시 채점 중). 결과는 PR 대화에 붙인다.
 - 미해결: 위 기록의 미해결 그대로(공식 ID `BRO-*` 주최 측 확인 전, 각주 인용이 evidence 자리를 쓸 수 있음, `covered`에서 오프라인 설명서 정답 쪽이 빠진 3문항).
 - 다음: 실제 API 표로 켤지 정한다. 켜면 `configs/official.yaml`의 `retrieval.include_brochure_documents: true` 한 줄 PR을 따로 내고, PC에서 README "제품 브로슈어 2종" 순서(브로슈어 조각 만들기·해시 확인·서버 다시 시작)를 한다(안중섭).
+
+### 2026-11-27 — Claude (안중섭 요청) · 제품 브로슈어 스위치 켜기 (`retrieval.include_brochure_documents: true`, 브랜치 `feat/1127-brochure-on`, PR #54 위)
+
+- 한 일: 실제 API 4차 결과로 `configs/official.yaml`의 `retrieval.include_brochure_documents`를 `true`로 바꿨다. 어떤 질문에서 브로슈어를 찾을지는 `configs/brochures.yaml`의 `routing: covered` 그대로다. 실행 코드(`src/`, `app/`, `scripts/`)는 바꾸지 않았다. 그래서 켠 서버는 실제 API 4차에서 켬으로 돌린 `8457ee5`와 같은 코드·같은 설정으로 돈다(`8457ee5`와 다른 곳은 설정 파일의 스위치 줄과 주석뿐, `git diff --stat 8457ee5 -- src app configs scripts`로 확인).
+- 실제 API 4차(실측). 클라우드 실행기에서 `8457ee5`를 끔·켬으로 각 2회 돌렸다. 점수는 문항마다 두 번 중 낮은 쪽으로 0.7×답변 + 0.3×근거이고, AI 채점이며, 끔·켬을 한 채점 세션(11/27 08:06 KST)에서 채점했다.
+
+  | 세트 | 끔 | 켬 | 차이 | 답 가능한데 거부 끔→켬 | 문항당 토큰 끔→켬 |
+  |---|---:|---:|---:|---:|---:|
+  | 직접 만든 브로슈어 36 | 54.4 | 88.0 | +33.6 | 8 → 0 | 3,021 → 3,047 |
+  | fresh30 | 90.7 | 88.4 | −2.3 | 1 → 1 | 3,179 → 3,152 |
+  | reason30 | 81.8 | 80.6 | −1.2 | 0 → 0 | 3,726 → 3,710 |
+  | probe31 | 100 | 100 | 0 | 0 → 0 | 1,949 → 1,949 |
+  | reason30b (처음 보는 세트) | 74.7 | 74.1 | −0.6 | 2 → 2 | 4,456 → 4,474 |
+  | max15 (처음 보는 세트) | 65.8 | 69.4 | +3.6 | 0 → 0 | 4,627 → 4,634 |
+  | max15b (처음 보는 세트) | 66.5 | 64.2 | −2.3 | 0 → 0 | 4,867 → 4,878 |
+
+  - 브로슈어 36문항 중 '브로슈어만' 9문항: 답변 5.6/11.1% → 94.4/94.4%. Hit@5 21/32 → 32/32. 답 1,196개 중 실패 0.
+  - 설명서 6세트는 평균 −0.5점이다(회차 흔들림 ±1~2점 안). fresh30의 −2.3점은 모두 F25-08 한 문항이다. Day-4 기대 답은 '근거 없음'인데 켬에서는 브로슈어 값으로 답했다. dev112의 ext-no_evidence-005도 같은 경우다. 브로슈어가 들어온 지금은 두 기대 답을 사람이 다시 봐야 한다(제안).
+  - 진짜로 나빠진 문항은 dev112의 novel-1124-03이다(끔은 답함, 켬은 2회 모두 거부). 브로슈어 근거가 설명서 근거 자리를 밀어낸 경우다. 설명서 근거는 끔과 같게 두고 브로슈어 근거만 뒤에 붙이는 보완안을 따로 만드는 중이다(로컬, 미측정).
+  - dev112는 채점 모델이 프롬프트 하나를 정책 이유로 거부해서 채점하지 못했다. 답한 문항 수는 끔·켬 모두 96/112다(실측).
+- 테스트 고침(무엇을 시험하는지는 그대로). 기본값이 켬이 되자, 가짜 설명서 청크로 설명서·가이드 경로만 보던 테스트가 실제 `data/processed/brochure_chunks.jsonl`을 읽었다. 파일이 있으면 가짜 색인에 실제 브로슈어 청크가 섞여 12개가 실패했고, 파일이 없으면 25개 넘게 오류가 났다(실측).
+  - 그런 테스트 파일 10개는 모듈 전체에서 브로슈어 스위치를 끈다. `setUpModule`·`tearDownModule`로, `tests/test_team_agent_api.py`와 같은 방식이다. 브로슈어 경로는 `tests/test_brochure_pipeline.py`가 가짜 브로슈어 파일로 따로 시험한다.
+  - `tests/test_companion_pipeline.py`의 Sandbox도 브로슈어 스위치를 끄고, 브로슈어 캐시까지 비운다.
+  - `tests/test_brochure_pipeline.py`: 기본값 테스트를 '켬'으로 바꿨다. Sandbox는 앞선 테스트가 남긴 상태와 상관없이 설명서·가이드 공식 ID만 둔 채 시작한다.
+  - `tests/test_official_pipeline.py`의 두 테스트는 앞선 테스트가 켠 상태로 읽어 둔 브로슈어 캐시도 비운다.
+- 바꾼 파일: `configs/official.yaml`, `README.md`, `docs/data_contract.md`, `AI_WORKLOG.md`, 그리고 `tests/` 12개(`test_brochure_pipeline.py`, `test_companion_pipeline.py`, `test_official_pipeline.py`, `test_context_builder.py`, `test_cov26_budget_extra.py`, `test_fix26_fnids.py`, `test_fix26_fnmarks.py`, `test_fix26_rowmatch.py`, `test_fix26_tablecells.py`, `test_fix26_v5.py`, `test_grounding.py`, `test_token_diet.py`).
+- 검증(실측, `python -B -m unittest discover -s tests`):
+  - 브로슈어 파일이 있을 때: `Ran 573 tests ... OK`.
+  - 브로슈어 파일이 없을 때: `Ran 573 tests ... OK`.
+  - 데이터 파일이 하나도 없을 때: 실패 2·오류 4·건너뜀 11. 스위치를 끈 `ade601e`와 같은 목록이다.
+- **PC에서 할 일(안중섭)**: 이 `main`으로 서버를 띄우기 전에 `data/processed/brochure_chunks.jsonl`을 만들거나 복사한다(SHA-256 `6544de73…c667`). 그다음 `python scripts/build_official_index.py`로 브로슈어 158조각을 임베딩한다. 파일이 없으면 서버가 시작하지 않는다(일부러 그렇게 만들었다). 팀원 PC도 서버나 평가를 돌리기 전에 같은 순서를 한다. 브로슈어 없이 돌려야 하면 스위치를 `false`로 둔다.
+- 미해결:
+  - 공식 ID `BRO-INKJET-T830`·`BRO-LASER-L2805`와 청크 ID 형식을 주최 측 공지 #735와 아직 대조하지 않았다.
+  - F25-08·ext-no_evidence-005 기대 답을 다시 봐야 한다.
+  - novel-1124-03 밀어내기는 보완안을 시험하기 전이다.
+  - dev112 채점이 남았다.
+- 다음: 이 PR은 PR #54 다음에 합친다. 합친 뒤 PC 서버를 새 `main`으로 바꾸고(8004에서 먼저 확인), 그다음 제출한다.

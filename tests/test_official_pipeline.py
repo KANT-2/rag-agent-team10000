@@ -8,6 +8,20 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from brag.official_pipeline import (_asks_for_current_router_password, _complete_alternative_citation,
                                     _direct_specification, _exact_value_chunk, _is_spec_question, _named_menu_procedure,
                                     _same_page_procedure, _scope_subject, _spec_label_text)
+from brag import official_pipeline as _official  # noqa: E402
+
+# 이 파일은 가짜 설명서 청크로 설명서·가이드 경로만 시험한다. 제품 브로슈어 스위치(2026-11-27부터 기본 켬)는 모듈 전체에서
+# 끈다. 브로슈어는 tests/test_brochure_pipeline.py 가 가짜 브로슈어 파일로 따로 시험하고, 여기서 끄면 브로슈어 조각 파일이
+# 없는 PC에서도 이 파일이 돈다(켜 두면 _contexts·_chunks 가 실제 data/processed/brochure_chunks.jsonl 을 읽는다).
+_BROCHURE_OFF = patch.dict(_official.CONFIG["retrieval"], include_brochure_documents=False)
+
+
+def setUpModule():
+    _BROCHURE_OFF.start()
+
+
+def tearDownModule():
+    _BROCHURE_OFF.stop()
 
 
 class AdaptiveGeneration(unittest.TestCase):
@@ -435,8 +449,9 @@ class BatchedQueryEmbedding(unittest.TestCase):
         # 이 테스트는 임베딩 호출 횟수만 본다. 가이드 조각 파일이 없는 PC에서도 돌도록 가이드 검색을 끄고,
         # 끈 상태로 만든 색인이 다른 테스트에 남지 않게 앞뒤로 캐시를 비운다.
         cached = [getattr(op, name) for name in (
-            "_main_chunks", "_companion_chunks", "_chunks", "_bm25", "_page_index", "_spec_bm25", "_section_bm25",
-            "_question_bm25", "_procedure_index", "_spec_row_label_patterns")]
+            "_main_chunks", "_companion_chunks", "_brochure_chunks", "_chunks", "_bm25", "_bm25_all", "_page_index",
+            "_spec_bm25", "_spec_bm25_all", "_section_bm25", "_question_bm25", "_procedure_index",
+            "_spec_row_label_patterns", "_brochure_drop_ids")]
         for item in cached:
             item.cache_clear()
         try:
@@ -938,7 +953,8 @@ class CompanionDocumentSearch(unittest.TestCase):
         manual = [self.chunk("inkjet_ko:p0001:001", "inkjet_ko")]
         guide = [self.chunk("inkjet_qsg_ko:p0001:001", "inkjet_qsg_ko")]
         files = {op.CHUNKS_PATH: manual, op.COMPANION_CHUNKS_PATH: guide}
-        for cached in (op._main_chunks, op._companion_chunks, op._chunks):
+        # 앞선 테스트가 켠 상태(기본값)로 읽어 둔 브로슈어 캐시도 비운다.
+        for cached in (op._main_chunks, op._companion_chunks, op._brochure_chunks, op._chunks):
             cached.cache_clear()
         try:
             with patch.dict(op.CONFIG["retrieval"], include_companion_documents=True), \
@@ -947,7 +963,7 @@ class CompanionDocumentSearch(unittest.TestCase):
             self.assertEqual([c["chunk_id"] for c in chunks], ["inkjet_ko:p0001:001", "inkjet_qsg_ko:p0001:001"])
             self.assertEqual(set(by_id), {"inkjet_ko:p0001:001", "inkjet_qsg_ko:p0001:001"})
         finally:
-            for cached in (op._main_chunks, op._companion_chunks, op._chunks):
+            for cached in (op._main_chunks, op._companion_chunks, op._brochure_chunks, op._chunks):
                 cached.cache_clear()
 
     def test_companion_file_must_contain_only_guide_documents(self):

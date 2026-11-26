@@ -120,20 +120,20 @@ python scripts/build_chunks.py --companions-only                    # data/proce
 - 가이드는 글이 아니라 그림으로 인쇄된 기호(버튼 화살표 ▲▼◀▶, 단계 번호, 순서 화살표)가 많아 따로 읽어 문장에 넣습니다. 규칙과 한계는 [docs/data_contract.md](docs/data_contract.md) 2.1절에 있습니다.
 - 2026-11-25 기준 결과: 잉크젯 35개, 레이저 17개
 
-### 제품 브로슈어 2종 (보조 문서, 2026-11-26 추가, 기본 꺼짐)
+### 제품 브로슈어 2종 (보조 문서, 2026-11-26 추가, 2026-11-27부터 기본 켜짐)
 
-공지 #735로 제품 브로슈어 2종도 공식 범위에 들어왔습니다. 잉크젯 브로슈어(`BRO-INKJET-T830`, 8쪽, 대상 DCP-T730DW·DCP-T830DW·MFC-T930DW)와 레이저 브로슈어(`BRO-LASER-L2805`, 6쪽, 대상 MFC-L2805DW)입니다. 브로슈어도 설명서와 따로 조각을 만들고, 스위치를 켜면 공식 답변 경로가 브로슈어 모델 질문에서 함께 검색합니다. **지금 기본값은 꺼짐(`false`)이라 아무것도 하지 않아도 지금과 똑같이 동작합니다.** 켤 때는 ① 조각 파일 만들기 → ② 스위치 켜기 → ③ 색인 만들기 → 서버 다시 시작 순서를 지키세요.
+공지 #735로 제품 브로슈어 2종도 공식 범위에 들어왔습니다. 잉크젯 브로슈어(`BRO-INKJET-T830`, 8쪽, 대상 DCP-T730DW·DCP-T830DW·MFC-T930DW)와 레이저 브로슈어(`BRO-LASER-L2805`, 6쪽, 대상 MFC-L2805DW)입니다. 브로슈어도 설명서와 따로 조각을 만들고, 스위치를 켜면 공식 답변 경로가 브로슈어 모델 질문에서 함께 검색합니다. **2026-11-27부터 기본값이 켜짐(`true`)입니다. 이 `main`을 받은 PC는 브로슈어 조각 파일이 없으면 서버가 시작하지 않으니**, 서버를 다시 띄우기 전에 ① 조각 파일 만들기 → ② 해시 확인 → ③ 색인 만들기를 먼저 하세요.
 
 ```powershell
 python scripts/build_brochure_chunks.py --download   # ① PDF 받기(해시 확인) + data/processed/brochure_chunks.jsonl 만들기 (PDF가 data/raw에 있으면 --download 없이)
-# ② configs/official.yaml 의 retrieval.include_brochure_documents 를 true 로
+(Get-FileHash data\processed\brochure_chunks.jsonl -Algorithm SHA256).Hash   # ② 6544DE73003836F2FE404151AD1868DAD411C155A02810D16314F4EE84AC667 이어야 한다
 python scripts/build_official_index.py               # ③ 브로슈어 158조각만 새로 임베딩(설명서·가이드 저장본은 그대로 씀). '브로슈어 포함: …개' 줄이 나온다
 ```
 
-- 스위치는 `configs/official.yaml`의 `retrieval.include_brochure_documents`입니다. `false`이면 브로슈어 파일을 읽지 않고 브로슈어 추가 전과 같은 요청을 보냅니다(2026-11-26 오프라인 실측: 기존 질문 869번 실행의 프롬프트·요청·순위·인용 해시가 모두 같음). `true`인데 조각 파일이 없으면 서버가 시작할 때 오류로 멈춥니다. 그러니 **파일을 먼저 만들고 스위치를 켜세요.**
+- 스위치는 `configs/official.yaml`의 `retrieval.include_brochure_documents`입니다. `false`이면 브로슈어 파일을 읽지 않고 브로슈어 추가 전과 같은 요청을 보냅니다(2026-11-26 오프라인 실측: 기존 질문 869번 실행의 프롬프트·요청·순위·인용 해시가 모두 같음). `true`인데 조각 파일이 없으면 서버가 시작할 때 오류로 멈춥니다. 그러니 **파일을 먼저 만드세요.** 브로슈어 없이 돌려야 할 때만 스위치를 `false`로 둡니다.
 - 어떤 질문에서 브로슈어를 찾을지는 `configs/brochures.yaml`의 `search`입니다(켰을 때만 읽음). 지금 값 `routing: covered`는 질문 모델이 모두 브로슈어 모델이거나 질문에 '브로슈어'·'카탈로그'가 있을 때 찾습니다. `mentioned`로 바꾸면 질문에 '브로슈어'·'카탈로그'가 있을 때만 찾습니다.
 - 질문 모델이 없는 브로슈어 행(예: DCP-T830DW 질문의 DCP-T730DW 전용 행)은 근거·프롬프트·인용 어디에도 들어가지 않습니다. 브로슈어 표 값은 코드가 직접 답으로 쓰지 않고 생성 모델이 읽습니다. 잉크젯 7쪽 표의 각주는 6쪽에 있어서, 7쪽 행을 인용하면 6쪽도 함께 인용됩니다.
-- 켰을 때의 효과는 실제 API로 아직 재지 않았습니다. 기본값을 바꾸려면 실제 API 측정 뒤 한 줄짜리 PR을 따로 냅니다(제안). 규칙과 기록 필드는 [docs/data_contract.md](docs/data_contract.md) 2.2절과 3절에 있습니다.
+- 2026-11-27 실제 API 실측(`8457ee5` 끔·켬 각 2회, 문항별 낮은 점수, AI 채점, 끔·켬 같은 채점 세션): 직접 만든 브로슈어 36문항 54.4 → 88.0, 설명서 6세트 평균 −0.5(우연 범위 안), 문항당 토큰 차이 1% 안. 그래서 기본값을 `true`로 바꿨습니다. 규칙과 기록 필드는 [docs/data_contract.md](docs/data_contract.md) 2.2절과 3절에 있습니다.
 - 2026-11-26 기준 결과: 잉크젯 106개, 레이저 52개(조각 파일 SHA-256 `6544de73…c667`)
 
 ## 검색해 보기
