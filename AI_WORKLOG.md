@@ -36,7 +36,7 @@ Claude와 Codex는 작업 전에 이 파일과 저장소의 현재 상태, 기�
 
 작업할 때마다 이 절을 최신 상태로 고친다. 세부 내역은 아래 "작업 기록"에 남긴다.
 
-- 2026-11-27 11:40 KST Claude·안중섭: 브랜치 `fix/1127-embedding-retry`(`565037a` 위, 푸시·PR 안 함)는 질의 임베딩이 연결 오류·시간 초과·5xx 로 실패하면 0.5초 뒤 한 번 더 부른다(`embedding.query_retries: 1`, `query_retry_delay_s: 0.5`). 4xx·인증·429 는 다시 부르지 않고, 두 번 다 실패하면 그 전처럼 키워드 검색으로 이어 간다. 첫 호출이 성공하면 요청은 그대로다(오프라인 159문항 생성 요청 159/159 같음, 실측). 단위 테스트 630개 통과(실측). 실제 API 미실행.
+- 2026-11-27 11:40 KST Claude·안중섭: 브랜치 `fix/1127-embedding-retry`(`565037a` 위, 푸시·PR 안 함)는 질의 임베딩이 연결 오류·시간 초과·5xx 로 실패하면 0.5초 뒤 한 번 더 부른다(`embedding.query_retries: 1`, `query_retry_delay_s: 0.5`). 4xx·인증·429 는 다시 부르지 않고, 두 번 다 실패하면 그 전처럼 키워드 검색으로 이어 간다. 첫 호출이 성공하면 요청은 그대로다(오프라인 159문항 생성 요청 159/159 같음, 실측). 리뷰 반영 `7ef8385`: 다시 부른 호출이 API 오류가 아닌 예외(응답 형식 오류 등)로 실패해도 질문 오류로 끝내지 않고 키워드 검색으로 이어 간다. 단위 테스트 632개 통과(실측). 실제 API 미실행.
 - 2026-11-27 10:20 KST Claude·안중섭: PR #55(`feat/1127-brochure-on`) 리뷰 반영. 브로슈어 켬의 기본 합치기 방식을 `configs/brochures.yaml`의 `search.merge: tail` + `tail_mode: append`로 바꿨다(설명서 검색·순위·근거·근거 고르기는 끈 때와 같고, 브로슈어 근거를 최대 2개 뒤에 붙임). 보내는 브로슈어 표 행에서 질문 모델이 없는 모델 칸을 뺀다(`search.asked_model_cells: true`). 오프라인 실측(API 호출 없음): 스위치를 끈 요청은 main 코드와 같다(869번 질문 실행, 차이 0). 켠 상태의 설명서 정답 쪽 보냄은 530/596으로 끈 때와 같고(빠짐 0), 직접 만든 브로슈어 36문항의 브로슈어 정답 쪽 보냄은 43/44, 입력 글자는 +9.4%(브로슈어로 보내는 질문만 +19.2%)다. 이번 head 의 실제 API는 아직 재지 않았다. 안중섭 요청(10:04)에 따라 문제가 없으면 재리뷰 없이 머지한다. 머지 뒤 PC 공식 서버를 새 `main`으로 다시 켜야 제출 코드와 같아진다.
 - 2026-11-27 Claude·조영우: 브랜치 `perf/1127-token-display-trim`에서 토큰 절약 ①(근거 표시만 줄이는 기존 스위치 4개)을 `configs/official.yaml`에서 켠다. 실제 API 116문항×2회 블라인드 채점에서 토큰 −5.2%, 답변 점수 87.1→88.8(p=0.39, 유의한 차이를 검출하지 못함)이었다. 질문은 개발 평가 116문항(H26-01~10 등 이전 설정 선택에 쓴 문항 포함)이다. 근거 양을 줄인 ②(−10.0%)는 85.8로 내려가 쓰지 않는다. 상세 `reports/1127_token_display_trim.md`.
 - 2026-11-27 Claude·조영우: PR #54 머지 뒤 main `7a25853`(브로슈어 끔)은 2차 제출 `a3a23e3`과 생성 요청이 428/428 같다. 테스트 576개는 브로슈어 파일이 있을 때도 없을 때도 통과한다. #55를 켜면 브로슈어 조각이 검색 후보를 차지해, 설명서 쪽 안에서 고르는 행이 바뀐다(novel-1124-03 정답 행이 빠짐, 바뀐 156문항 중 126문항에서 설명서 근거 줄이 바뀜). 같은 행에 다른 대상 모델 값 칸이 들어가는 줄도 62줄 있다. 상세는 PR #55 댓글.
@@ -2833,11 +2833,11 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
 - 배경(실측, 6차 실제 API `565037a` 기록, 질문·답은 열지 않음): `usage_calls.jsonl` 1,194줄 중 생성 598줄은 모두 usage 를 받았고, 임베딩 596줄 중 1줄만 실패(`연결·시간 초과: APIConnectionError`, 0부터 센 916번째 줄, max15 2회차 3번째 문항, 02:01:49 UTC)였다. 같은 문항의 생성 호출은 2초 뒤(02:01:51) 기록됐고 실행 로그는 `answered 1988ms 시도 1회`다. 즉 다시 부르지 않고 키워드 검색만으로 답했다.
 - 원인(코드 확인, `565037a` 줄 번호): 질의 임베딩은 `retrieve()`(`src/brag/official_pipeline.py:1334`)가 `partial(vector.encode, timeout, trace)`(`:1380-1391`)로 `VectorRetriever.search_many`(`src/brag/retrieval.py:200`)에 넘겨 만든다. `OpenAIEmbedder`(`_embedder()`, `:592`)는 SDK 자동 재시도를 끈다(`max_retries=0`, `src/brag/openai_models.py:252`). 연결 오류·시간 초과는 실패 기록 한 줄을 남기고 `RetryableError`로 바뀌며(`openai_models.py:276-279`), `retrieve()`가 이를 잡아(`:1402`) 벡터 순위를 비운 채 이어 간다(`vector_fallback: true`, `:1576`). 답은 정상으로 끝나므로 공식 API(`app/team_agent_api.py`, 재시도 없음)도 평가 실행기의 1회 재시도(`src/brag/runner.py:131`)도 오류를 보지 못한다.
 - 변경 파일:
-  - `src/brag/official_pipeline.py`: `_RetryQueryEncode`. 질의 임베딩이 `RetryableError`(연결 오류·시간 초과·HTTP 500/502/503/504)면 0.5초 쉬고 한 번 더 부른다. 첫 호출 인자는 그대로다. 첫 호출의 4xx·인증·429(`RetrievalError`)는 다시 부르지 않는다. 남은 질문 시간이 24초(질의 한도 12초의 두 배)보다 적으면 다시 부르지 않는다. 다시 부른 호출도 실패하면(어떤 API 오류든) 그 전처럼 키워드 검색으로 이어 간다. 다시 부른 질문은 검색 기록에 `vector_retries: 1`. 질의 임베딩 캐시·꼬리 병합(`_EncodeOnce`) 경로도 같은 래퍼를 지난다. 설정 검사 `_validate_embedding_config`.
+  - `src/brag/official_pipeline.py`: `_RetryQueryEncode`. 질의 임베딩이 `RetryableError`(연결 오류·시간 초과·HTTP 500/502/503/504)면 0.5초 쉬고 한 번 더 부른다. 첫 호출 인자는 그대로다. 첫 호출의 4xx·인증·429(`RetrievalError`)는 다시 부르지 않는다. 남은 질문 시간이 24초(질의 한도 12초의 두 배)보다 적으면 다시 부르지 않는다. 다시 부른 호출도 실패하면(어떤 API 오류든. 리뷰 반영 `7ef8385`부터는 API 오류가 아닌 예외도, 아래 기록) 그 전처럼 키워드 검색으로 이어 간다. 다시 부른 질문은 검색 기록에 `vector_retries: 1`. 질의 임베딩 캐시·꼬리 병합(`_EncodeOnce`) 경로도 같은 래퍼를 지난다. 설정 검사 `_validate_embedding_config`.
   - `configs/official.yaml`: `embedding.query_retries: 1`, `embedding.query_retry_delay_s: 0.5` (키가 없거나 `query_retries: 0` 이면 그 전과 같다).
   - `tests/test_query_embedding_retry.py`(새 파일, 19개), `docs/data_contract.md`(사용량 로그·`embedding_calls`), `docs/team_agent_api_v2.md`.
 - 검증과 실제 결과(실측):
-  - 전체 단위 테스트 `python -B -m unittest discover -s tests`: `565037a` 611개 OK → 이 브랜치 630개 OK.
+  - 전체 단위 테스트 `python -B -m unittest discover -s tests`: `565037a` 611개 OK → 이 브랜치 630개 OK(리뷰 반영 `7ef8385` 뒤 632개 OK, 아래 기록).
   - 새 테스트의 변이 8개(다시 부르기 끔, 다시 부른 호출의 4xx 처리 뺌, 시간 조건 뺌, 첫 호출 4xx 도 다시 부름, 쉬기 뺌, 시간 한도 다시 재기 뺌, `vector_retries` 기록 뺌, 캐시 경로 우회)를 테스트가 모두 잡았다.
   - 오프라인 탐침(API·네트워크 없음. 실제 `OpenAIEmbedder` + 가짜 클라이언트, 실제 생성기 + 가짜 `openai`, 실제 조각 파일, 저장소 기본 설정(브로슈어 켬), 공개 개발 dev112 + probe31 + 직접 만든 브로슈어 질문 16개 = 159문항, `565037a` 사본과 이 브랜치 비교):
     - 오류 없음: 생성 요청(클라이언트 `timeout` 값만 뺀 요청 전체) 159/159 같음. 질의 임베딩 요청·기록·검색 후보·순위·결과 차이 0. 질의 임베딩 호출은 두 쪽 모두 158번(1문항은 임베딩 없이 답함).
@@ -2846,4 +2846,20 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
     - 첫 호출 401: 두 쪽 모두 158문항 `RetrievalError`, 다시 부르지 않음, 차이 0.
   - 실제 API: 미실행.
 - 미해결(제안·미측정): 첫 호출이 시간 초과(12초)면 다시 부른 호출이 최대 약 12.5초를 더 쓴다(남은 시간 24초 이상일 때만). 임베딩 API가 오래 끊기면 질문마다 0.5초와 실패 호출 1번이 더 든다. 둘 다 실제 지연은 재지 않았다.
+- 다음: 리뷰 뒤 `main` 병합 여부는 안중섭 결정. 병합하면 PC 공식 서버를 새 커밋으로 다시 켜야 반영된다.
+
+### 2026-11-27 13:00 KST — Claude (안중섭 요청) · 질의 임베딩 다시 부르기 리뷰 반영 (브랜치 `fix/1127-embedding-retry`, `8b9bbe8` 위 커밋 `7ef8385` + 이 기록, 푸시·PR 안 함)
+
+- F1(고침, 재현됨): `8b9bbe8`의 `_RetryQueryEncode`는 다시 부른 호출의 `RetrievalError`만 `RetryableError`로 바꿨다. 첫 호출이 연결 오류이고 다시 부른 호출이 API 오류가 아닌 예외(깨진 응답 본문 등)를 내면 `retrieve()` 밖으로 새어 질문이 파이프라인 오류가 됐다. `query_retries: 0`(그 전 동작)은 같은 상황에서 키워드 검색으로 답한다.
+  - 재현(실측, 오프라인, 가짜 임베딩 클라이언트): 연결 오류 뒤 `RuntimeError`·`AttributeError`·`ValueError` 3가지 → `8b9bbe8` 3/3 오류(임베딩 요청 2번), `query_retries: 0` 3/3 키워드 검색. 고친 뒤 3/3 키워드 검색(요청 2번, `vector_retries: 1`).
+  - 변경: `src/brag/official_pipeline.py` `_RetryQueryEncode` — 다시 부른 호출의 예외는 종류와 관계없이 `RetryableError`로 바꿔 올린다(`RetryableError`는 그대로). 첫 호출의 예상 밖 예외는 그 전과 같이 그대로 올린다. `tests/test_query_embedding_retry.py`에 2개 추가(다시 부른 호출의 예상 밖 예외 3종 → 키워드 검색, 첫 호출의 예상 밖 예외 → 그대로 오류).
+- F2(문서만 고침, 재현됨): 평가 실행기(`src/brag/runner.py`)는 생성 5xx 등이면 답 전체를 1번 다시 하므로 질의 임베딩 다시 부르기와 겹칠 수 있다. 재현(실측, 오프라인): 임베딩 첫 호출 연결 오류 + 생성 503 → `attempts` 2, 임베딩 HTTP 호출 3번(실패·성공·성공), 마지막 시도의 검색 기록에는 `vector_retries` 없음. 임베딩 연결 오류만 → `attempts` 1, 호출 2번, `vector_retries: 1`. 공식 API 경로(`app/team_agent_api.py`)는 답 전체를 다시 하지 않아 최대 1번만 더 부른다. 코드를 바꾸면 평가 실행기의 요청 수가 바뀌므로 바꾸지 않았다. `docs/data_contract.md` 4절(`attempts`는 답 전체 시도만 센다, 질의 임베딩 다시 부르기는 `embedding_calls`·`vector_retries`로 센다, `retrieval.jsonl`은 마지막 시도 기록)과 6절(사용량 로그)을 고쳤다. `docs/requirements_checklist.md`는 바꾸지 않았다.
+- 변경 파일: `src/brag/official_pipeline.py`, `tests/test_query_embedding_retry.py`(19 → 21개), `docs/data_contract.md`, `AI_WORKLOG.md`.
+- 검증과 실제 결과(실측):
+  - 전체 단위 테스트 `python -B -m unittest discover -s tests`: `8b9bbe8` 630개 OK → `7ef8385` 632개 OK.
+  - 변이 2개(`7ef8385` 사본): 다시 부른 호출이 `RetrievalError`만 잡게 되돌림 → 새 테스트 1개 오류(하위 시험 3개). 첫 호출도 모든 예외를 잡게 바꿈 → 6개 실패. 둘 다 잡혔다.
+  - 오프라인 탐침(앞 기록과 같은 159문항·도구, `8b9bbe8` 사본과 `7ef8385` 사본을 같은 입력으로 비교): 오류 없음·첫 호출만 연결 오류·두 번 다 연결 오류·첫 호출 401 네 경우 모두 생성 요청·임베딩 요청·기록·후보·순위·결과 차이 0. 즉 API 오류만 나는 경우의 동작은 `8b9bbe8`과 같다.
+  - 설정 해시(`configs/` 변경 없음): 브로슈어 끔 `83da77d33c76`, 켬 `d6caab35b96e`. `565037a`와 다른 것은 `embedding.query_retries`·`query_retry_delay_s` 키 때문이다(의도).
+  - 실제 API: 미실행.
+- 미해결(제안): 평가 실행기에서 답 전체를 재시도한 질문의 앞 시도 `vector_retries`가 `retrieval.jsonl`에 남지 않는다. 필요하면 `Trace`에 질문 단위 합계를 두거나, 실행기가 답 전체를 재시도할 때는 질의 임베딩 다시 부르기를 건너뛰는 방법이 있다(둘 다 미구현·미측정).
 - 다음: 리뷰 뒤 `main` 병합 여부는 안중섭 결정. 병합하면 PC 공식 서버를 새 커밋으로 다시 켜야 반영된다.
