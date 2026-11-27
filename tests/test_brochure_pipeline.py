@@ -801,5 +801,88 @@ class FamilyDocuments(unittest.TestCase):
         self.assertEqual(balanced[4:], [B7_GROUP["chunk_id"], inkjet[0]["chunk_id"]])
 
 
+class BrochureManualEvidenceRegression(unittest.TestCase):
+    """브로슈어 ON에서 설명서 근거가 검색·생성 근거 자리에 밀리는 일반형 회귀."""
+
+    @staticmethod
+    def sample(page: int, brochure: bool = False) -> dict:
+        name = f"b{page}" if brochure else f"m{page}"
+        return {
+            "chunk_id": name,
+            "document_id": "inkjet_bro_ko" if brochure else "inkjet_ko",
+            "document_type": "product_brochure_pdf" if brochure else "user_manual_pdf",
+            "page_pdf": page,
+            "section_title": "용지 급지",
+            "section_path": ["사용 방법", "용지 급지"],
+            "text": f"용지 급지 인쇄 방법과 처리 순서 {name}",
+            "applicable_models": [T830],
+            "anchor_applicable_models": [T830],
+            "models_source": "brochure_listed" if brochure else "document_default",
+        }
+
+    def test_search_top_five_unchanged_and_manual_pages_reserved(self):
+        brochures = [self.sample(i, True) for i in range(1, 13)]
+        manuals = [self.sample(i + 20) for i in range(10)]
+        ranked = [{"chunk_id": c["chunk_id"], "rank": i} for i, c in enumerate([*brochures, *manuals], 1)]
+        by_id = {c["chunk_id"]: c for c in [*brochures, *manuals]}
+        with patch.dict(op.CONFIG["retrieval"], brochure_context_extra=2):
+            out = op._preserve_manual_ranking(ranked, by_id, 15)
+        self.assertEqual(out[:5], ranked[:5])  # 기존 Hit@5 후보는 그대로
+        self.assertGreaterEqual(sum(c["chunk_id"].startswith("m") for c in out[:15]), 8)
+        self.assertEqual(len(out), len(ranked))
+        self.assertEqual({c["chunk_id"] for c in out}, {c["chunk_id"] for c in ranked})
+        self.assertEqual(op._preserve_manual_ranking(ranked[12:], by_id, 15), ranked[12:])
+
+    def test_budget_selects_manuals_then_relevant_brochure_with_original_indices(self):
+        manual = [self.sample(i + 20) for i in range(8)]
+        brochure = [self.sample(i + 1, True) for i in range(5)]
+        contexts = [*brochure[:4], *manual, brochure[4]]
+        q = "DCP-T830DW 용지 급지 인쇄 방법을 설명해 주세요"
+        with patch.dict(op.CONFIG["retrieval"], brochure_context_extra=2,
+                        context_follow_refs=False, context_model_sections=False):
+            expected = op._budget_context_indices(q, manual, [T830])
+            chosen = op._brochure_safe_budget_indices(q, contexts, [T830])
+            self.assertEqual(chosen[:len(expected)], [4 + i for i in expected])
+            self.assertTrue(1 <= len(chosen) - len(expected) <= 2)
+            self.assertTrue(all(op.is_brochure(contexts[i]) for i in chosen[len(expected):]))
+            self.assertEqual(len(chosen), len(set(chosen)))
+            old = op._budget_context_indices(q, contexts, [T830])
+            self.assertTrue(all(op.is_brochure(contexts[i]) for i in old[:3]))
+            explicit = "DCP-T830DW 브로슈어 용지 급지 인쇄 방법"
+            self.assertEqual(op._brochure_safe_budget_indices(explicit, contexts, [T830]),
+                             op._budget_context_indices(explicit, contexts, [T830]))
+            self.assertEqual(op._brochure_safe_budget_indices(q, manual, [T830]), expected)
+
+    def test_actual_budget_generation_sends_manual_first_and_keeps_citation_numbers(self):
+        from unittest.mock import Mock
+        manual = [self.sample(i + 20) for i in range(8)]
+        brochure = [self.sample(i + 1, True) for i in range(5)]
+        contexts = [*brochure[:4], *manual, brochure[4]]
+        generator = SimpleNamespace(generate=Mock(return_value={
+            "status": "answered", "answer": "설명서 안내", "used_evidence": [1],
+        }))
+        trace = Trace()
+        trace.retrieval = {}
+        with patch.dict(op.CONFIG["generation"], context_profile="budget"), \
+                patch.dict(op.CONFIG["retrieval"], brochure_context_extra=2, context_budget_extra=0,
+                           context_prune_from_rank=0, context_match_chars=0, context_group_tail_chars=0,
+                           context_follow_refs=False, context_model_sections=False), \
+                patch.object(op, "_generator", return_value=generator), \
+                patch.object(op, "_render_options", return_value=cb.DEFAULT_RENDER), \
+                patch.object(op, "_use_brochures", return_value=True), \
+                patch.object(op, "attach_brochure_notes", side_effect=lambda items, *_: items):
+            result = op._generate_grounded("DCP-T830DW 용지 급지 인쇄 방법", contexts, [T830], trace)
+        sent = generator.generate.call_args.args[1]
+        self.assertFalse(op.is_brochure(sent[0]))
+        self.assertTrue(any(op.is_brochure(c) for c in sent))
+        self.assertEqual(result["used_evidence"], [contexts.index(sent[0]) + 1])
+        self.assertEqual(result["sent_contexts"][result["used_evidence"][0]], sent[0])
+
+    def test_invalid_config_limits_are_rejected(self):
+        for value in (-1, 3, "2", True):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "brochure_context_extra"):
+                op._validate_retrieval_config({**op.CONFIG["retrieval"], "brochure_context_extra": value})
+
+
 if __name__ == "__main__":
     unittest.main()

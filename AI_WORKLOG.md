@@ -2644,3 +2644,11 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
 - 검증(실측): 전체 테스트 538 passed, 181 subtests passed. `compileall src`, `git diff --check` 통과.
 - 실제 코드 경로 확인(실측, 비용 없음): `OPENAI_BASE_URL`을 닫힌 로컬 포트로 두고 DEV 2문항을 `run_eval.py`로 실행했다(`runs/1126_failedcalls_offline`, Git 제외). 두 문항 모두 `generation_error`, 시도 2회이고, 문항마다 실패 생성 호출 2개(사유 `연결·시간 초과: APIConnectionError`)와 실패 임베딩 호출 2개가 기록됐다. 토큰 합계는 0이다. 일부러 실패시킨 실행이라 개인 분석 대시보드 폴더에는 복사하지 않았다.
 - 다음: PR #52 리뷰. 병합 후 새 평가부터 두 필드가 남는다. 이전 실행 기록은 다시 만들지 않는다.
+
+### 2026-11-27 — GPT (양성용 요청) · PR #55 설명서 근거 밀림 회귀 방어 후보
+
+- 원인 검토: 브로슈어 ON에서 검색 후보 15쪽 및 budget 생성 근거 4~8개를 브로슈어가 차지하면 설명서·가이드의 필요한 근거가 빠질 수 있다. 특정 문항 novel-1124-03의 부당 거부는 기존 작성자 API 기록이며, 본 검토 환경에서 직접 재현한 수치는 아니다.
+- 변경: 일반 질문에서 검색 상위 5위는 그대로 유지하고 이후 후보에 설명서·가이드 자리를 확보한다. budget 생성의 설명서 선택을 먼저 보존하고 겹치는 브로슈어를 최대 2개 뒤에 추가한다. 브로슈어를 직접 요구하는 질문은 기존 선택 순서를 보존한다. 설정 brochure_context_extra 추가.
+- 수정 파일: src/brag/official_pipeline.py, configs/official.yaml, tests/test_brochure_pipeline.py, AI_WORKLOG.md.
+- 검증: GitHub 정적 코드 검토 및 회귀 테스트 4개 작성. 전체 Python 테스트, 실제 API OFF/ON 비교, 운영 파일·해시·공식 ID 확인은 미실행이다. 이번 커밋을 실제 API 품질 개선 실측으로 해석하지 않는다.
+- 미해결: 설명서 문항의 거부 해소 및 브로슈어 36문항·기존 6세트의 답변/근거 점수, Hit@5, P95, 호출 토큰 수를 동일 조건으로 재실행해야 한다. 운영 브로슈어 청크 및 공식 ID 확인 전에는 기본 ON 병합을 보류한다.
