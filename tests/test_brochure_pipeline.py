@@ -870,7 +870,11 @@ class BrochureManualEvidenceRegression(unittest.TestCase):
                 patch.object(op, "_generator", return_value=generator), \
                 patch.object(op, "_render_options", return_value=cb.DEFAULT_RENDER), \
                 patch.object(op, "_use_brochures", return_value=True), \
+                patch.object(op, "_chunks", return_value=(
+                    contexts, {c["chunk_id"]: c for c in contexts})), \
+                patch.object(op, "_brochure_drop_ids", return_value=frozenset()), \
                 patch.object(op, "attach_brochure_notes", side_effect=lambda items, *_: items):
+            # 가짜 청크와 제외 ID를 함께 주입해 운영 companion/brochure 파일에 접근하지 않는다.
             result = op._generate_grounded("DCP-T830DW 용지 급지 인쇄 방법", contexts, [T830], trace)
         sent = generator.generate.call_args.args[1]
         self.assertFalse(op.is_brochure(sent[0]))

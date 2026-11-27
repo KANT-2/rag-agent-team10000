@@ -2652,3 +2652,9 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
 - 수정 파일: src/brag/official_pipeline.py, configs/official.yaml, tests/test_brochure_pipeline.py, AI_WORKLOG.md.
 - 검증: GitHub 정적 코드 검토 및 회귀 테스트 4개 작성. 전체 Python 테스트, 실제 API OFF/ON 비교, 운영 파일·해시·공식 ID 확인은 미실행이다. 이번 커밋을 실제 API 품질 개선 실측으로 해석하지 않는다.
 - 미해결: 설명서 문항의 거부 해소 및 브로슈어 36문항·기존 6세트의 답변/근거 점수, Hit@5, P95, 호출 토큰 수를 동일 조건으로 재실행해야 한다. 운영 브로슈어 청크 및 공식 ID 확인 전에는 기본 ON 병합을 보류한다.
+
+### 2026-11-27 — PR #55 회귀 테스트 독립성 보완 (양성용 요청)
+
+- 사용자 실행 결과: `python -B -m unittest discover -s tests -p test_brochure_pipeline.py -v`에서 32개 중 31개 통과, 1개 오류. 새로 추가한 `test_actual_budget_generation_sends_manual_first_and_keeps_citation_numbers`가 실제 `data/processed/companion_chunks.jsonl`에 접근해 `FileNotFoundError` 발생.
+- 조치: 해당 테스트에 `_chunks`와 `_brochure_drop_ids`의 가짜 데이터 주입을 추가해 테스트 환경이 운영 설명서·가이드·브로슈어 파일에 의존하지 않도록 수정. 운영 코드 변경 없음.
+- 검증: 사용자 최초 31/32 결과 실측, 수정 이후 Python 재실행은 아직 미실행. 전체 테스트 및 실제 API 회귀 점수 검증은 계속 필요.
