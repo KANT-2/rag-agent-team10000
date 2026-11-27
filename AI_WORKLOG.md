@@ -2658,3 +2658,29 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
 - 사용자 실행 결과: `python -B -m unittest discover -s tests -p test_brochure_pipeline.py -v`에서 32개 중 31개 통과, 1개 오류. 새로 추가한 `test_actual_budget_generation_sends_manual_first_and_keeps_citation_numbers`가 실제 `data/processed/companion_chunks.jsonl`에 접근해 `FileNotFoundError` 발생.
 - 조치: 해당 테스트에 `_chunks`와 `_brochure_drop_ids`의 가짜 데이터 주입을 추가해 테스트 환경이 운영 설명서·가이드·브로슈어 파일에 의존하지 않도록 수정. 운영 코드 변경 없음.
 - 검증: 사용자 최초 31/32 결과 실측, 수정 이후 Python 재실행은 아직 미실행. 전체 테스트 및 실제 API 회귀 점수 검증은 계속 필요.
+
+### 2026-11-26 — Claude (워크플로 요청, 브로슈어 통합 후속) · 브로슈어 꼬리 병합 `search.merge: tail` (만들 때 기본 `unified`, 로컬 브랜치 `exp/1126-bro-tail`, `8457ee5` 위. 11/27 PR #55로 옮김, 아래 11/27 기록 참고)
+
+- 한 일: 브로슈어를 켰을 때 찾은 브로슈어 근거를 설명서 근거와 합치는 두 번째 방식 `tail`을 만들었다. 커밋한 기본값 `merge: unified`는 `8457ee5` 그대로다.
+  - `configs/brochures.yaml`의 `search`에 `merge`(unified/tail), `tail_k: 3`, `tail_contexts: 2`, `tail_mode: replace`(replace/append), `tail_min_words: 1`. `brochures.search_settings()`가 모든 키를 확인한다(모르는 키·틀린 값·`tail_contexts > tail_k` → 오류). 켰을 때만 읽으므로 켠 서버만 warmup에서 멈춘다.
+  - `tail`: 브로슈어로 보내는 질문에서 설명서 검색·순위·근거 묶음·budget 근거 고르기는 끈 때와 똑같이 둔다. 브로슈어는 같은 질의로 브로슈어만의 색인(BM25·사양 행 제목 BM25는 IDF를 브로슈어에서만 셈, 벡터는 같은 저장본에 질의 벡터 재사용)에서 따로 찾아 앞 3쪽을 설명서 순위 뒤(16~18위, `brochure_tail: true`)에 붙인다. 생성에는 질문 낱말이 1개 이상 맞는 브로슈어 근거를 2개까지 설명서 근거 뒤에 보낸다. replace는 낱말 채움이 가장 나중에 고른 설명서 근거 자리를 쓰고(앞 세 근거·모델 근거·비교 짝·참조·모델 절·근거 수 늘리기는 안 뺌, 모자라면 더함), append와 다른 profile은 더한다. 각주·브로슈어 규칙·인용은 지금과 같다.
+  - 정리: budget 경로의 줄이기·더하기·표시 묶음을 `_budget_selected()`로 뺐다(끈 경로도 이것을 부름). `_budget_context_indices()`에 낱말 채움 번호를 알려 주는 `fill` 인자를 더했다(돌려주는 값 그대로).
+- 커밋(작성자 Claude): `53384a3`(설정 키·확인), `2658d14`(꼬리 검색·근거·생성), `4efc60a`(테스트), 그리고 이 기록이 든 문서 커밋.
+- 바꾼 파일: `configs/brochures.yaml`, `src/brag/brochures.py`, `src/brag/official_pipeline.py`, `src/brag/context_builder.py`(범위 표시 머리 상수만, 출력 같음), `tests/test_brochure_tail.py`(새 파일), `docs/data_contract.md`(2.2절·3절), `README.md`("제품 브로슈어 2종" 한 줄), `AI_WORKLOG.md`.
+- 검증(실측, API 호출 없음, BM25만 + 가짜 생성기. 도구·설계 메모는 Claude 세션 임시 폴더 `bro26/tail/`, 커밋 안 함. 비공개 세트는 열지 않았고 결과는 ID·개수만 적는다):
+  - 단위 테스트 `python -B -m unittest discover -s tests`: `Ran 595 tests ... OK`(기존 573 + 새 22). 중간 커밋 `53384a3`·`2658d14`도 각각 573개 통과. 꼬리 코드를 하나씩 망가뜨린 복사본 13개(순위 다시 매김, 제품군 균형, 브로슈어 근거 줄이기 등)를 새 테스트 파일이 모두 실패로 잡았다.
+  - 끔 = `8457ee5`: 결과 18개·질문 실행 905번(공개 4세트의 실제 API 로그 순서 r1·r2 + 자연 순서, 공개 9세트, 직접 만든 브로슈어 36문항)에서 프롬프트·요청 전체·질의 임베딩 입력·벡터 검색 인자·순위·인용·결과·기록·보낸 근거 해시 차이 0. 브로슈어 파일·설정을 열지 않았다.
+  - 켬 + `merge: unified` = `8457ee5` 켬: 499번 차이 0.
+  - 켬 + `merge: tail`(replace·append 각각) vs 끔: 브로슈어로 보내지 않은 251번은 모든 필드 차이 0. 보낸 248번(공개 213 + 개발 35)은 설명서 쪽(질의·후보·설명서 순위 항목·설명서 근거 묶음·코드 답 경로·상태·인용·보낸 설명서 근거·프롬프트 근거 글)이 248/248 같았다. append는 근거 번호·'모델별 정보' 꼬리말까지 같고, replace는 자리를 내준 근거만큼 번호가 당겨진다(46문항, 번호와 빠진 근거의 줄만 다름). 지시문은 브로슈어 규칙 한 단락만 더해졌다(241문항). 해시로 만든 가짜 벡터로도 설명서 쪽이 같고 질의 임베딩 계산은 499/499 같았다(꼬리 벡터 검색만 1번 더).
+  - 지표(공개 9세트 463번, 끔 대비): 설명서·가이드 정답 쪽 보냄 unified 530/596(빠짐 4번·듦 4번), tail replace 522/596(빠짐 8번 = 6문항 `hd-condition-002`·`hd-partial-001`(각 두 세트)·`F25-18`·`ho-spec-009`·`var-hd-condition-002-1`·`var-hd-partial-001-1`), tail append 530/596(변화 0). 입력 글자 unified −1.05%, replace −3.89%, append +9.64%(브로슈어로 보낸 질문만 +19.6%). 브로슈어 근거를 보낸 문항 unified 114/213, tail 206/213.
+  - 개발 36문항(끔 / unified / replace / append): 브로슈어 정답 쪽 보냄 0 / 37 / 43 / 43(44개 중), 순위 5위 안 0 / 36 / 0 / 0(꼬리는 16~18위), 각주 질문 6/6(켠 세 방식 모두), 설명서 정답 쪽 20 / 19 / 19 / 20(27개 중), 다른 모델 브로슈어 청크가 기록에 나온 수 0.
+  - 브로슈어 BM25를 전체 색인(`_bm25_all`)에 문서 거르기로 바꾼 (a)안: 개발 36문항 지표 같음, 꼬리 쪽 목록은 248문항 중 101문항에서 다름. 메모리·시간이 덜 드는 브로슈어만의 색인을 남겼다.
+- 미해결:
+  - 실제 API로 재지 않았다(답 정확도·토큰·지연). 위 숫자는 오프라인 BM25만의 실측이고, 어느 방식이 좋은지는 제안 단계다.
+  - 꼬리는 순위 16~18위라 순위 지표(Hit@5 등)는 답이 브로슈어 쪽을 인용해 `evidence_first_ranking`이 앞으로 올릴 때만 본다. `final_k + tail_k`가 20을 넘으면 API `retrieved_chunk_ids`(앞 20개)에서 꼬리가 잘린다(지금 18).
+  - 꼬리 항목에는 설명서 항목의 같은 쪽 보강(표 행 이름 맞추기·조건별 같은 행·절차·값 찾기)과 질문 색인·절 제목 색인 채널을 쓰지 않는다.
+  - replace는 budget에서만 쓴다. replace는 설명서 정답 쪽 6문항을 잃었다(오프라인).
+  - '브로슈어'·'카탈로그'를 말한 질문은 `8457ee5` 규칙대로 코드 답 경로를 건너뛰어 끈 때와 답 경로가 다를 수 있다(공개·개발 세트에는 없었음). 설명서 검색이 아무것도 못 찾고 꼬리만 있으면 끈 때의 정해진 거부 대신 브로슈어 근거로 생성한다.
+- 다음(제안):
+  - 진행 중인 `8457ee5` unified 실제 API 측정과 같은 질문으로 `merge: tail`(append, replace)을 재서 비교한다. 브로슈어 정답 쪽은 append·replace가 같으니 설명서 정답 손실(replace)과 토큰(append)을 실제 점수로 저울질한다.
+  - 기본값은 실제 API 측정 뒤 한 줄 PR로만 바꾼다.

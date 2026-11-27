@@ -181,6 +181,13 @@ PDF를 실제로 열어본 뒤 데이터 담당이 수정한다. 바꿀 때는 �
 - **각주와 인용**: 브로슈어 근거를 보낼 때, 근거 청크의 `note_chunk_ids`가 가리키는 각주 글을 `(각주, PDF n쪽) …` 줄로 붙인다. 그 각주 청크는 보낸 근거 기록(`generation_context_chunk_ids`의 `chunk_ids`와 `footnote_chunk_ids`)과 인용 가능 목록에 들어간다. 이미 묶음에 든 청크와 질문 모델이 없는 각주는 붙이지 않는다. **잉크젯 7쪽 행이 6쪽 각주를 가리키면, 7쪽 행을 인용한 답의 인용과 공식 evidence에 6쪽이 함께 나간다**(`BRO-INKJET-T830` p7 + p6). 레이저는 각주가 같은 5쪽에 있다.
 - **공식 ID**: 스위치를 켜면 로더가 `inkjet_bro_ko → BRO-INKJET-T830`, `laser_bro_ko → BRO-LASER-L2805`를 공식 ID 표에 더한다. `models.official_document_ids()`는 설명서·가이드 4종 그대로다. API의 `retrieved_chunk_ids`는 `BRO-INKJET-T830#p7#25` 꼴이다. 이 두 ID와 형식은 공지 #735를 옮긴 Codex의 `brochures.yaml` 값이고, 이 문서를 쓴 Claude는 원 공지를 직접 확인하지 않았다.
 - **프롬프트 규칙**(budget 지시, 브로슈어 근거를 보낼 때만 붙음, 실제 API로 시험하지 않은 문안, 제안): 질문이 브로슈어·카탈로그를 지정하면 브로슈어 값을 답한다. 지정하지 않았는데 설명서와 값이 다르면 설명서 값을 먼저 쓰고 `브로슈어 표기: …`를 덧붙인다. `최대`·`약`·`~까지`와 각주의 측정 조건은 빼거나 바꾸지 않는다. 브로슈어 표에 모델이 없다는 것만으로 미지원이라고 하지 않는다.
+- **찾은 브로슈어 근거를 설명서 근거와 합치는 방식** (`configs/brochures.yaml`의 `search.merge`, 2026-11-26, 스위치를 켰을 때만 읽는다. `merge`·`tail_*` 값이 틀리거나 모르는 키가 있으면 `warmup()`이 멈춘다):
+  - `merge: unified`(지금 값): 위 규칙 그대로다. 브로슈어로 보내는 질문은 설명서·가이드·브로슈어를 한 색인(`_bm25_all`·`_spec_bm25_all`·`_vector_all`)에서 함께 찾고, 브로슈어 근거가 설명서 근거와 같은 순위(`final_k`)·근거 고르기 자리를 겨룬다. `tail_*` 키는 확인만 하고 쓰지 않는다.
+  - `merge: tail`(꼬리 병합, 실제 API 측정 전, 제안): 설명서 쪽 검색·순위·근거 묶음·근거 고르기는 브로슈어를 끈 때와 같다(같은 색인·`search_documents`·k). 브로슈어는 같은 질의·항목 질의로 브로슈어만의 색인에서 따로 찾는다. BM25와 사양 행 제목 BM25는 IDF·평균 길이를 브로슈어 청크에서만 센다. 벡터는 `_vector_all`과 같은 저장본이고 질의 벡터는 설명서 검색 것을 다시 쓴다(임베딩 호출 수 그대로). 질문 모델 거르기·같은 `rrf_k`·채널 가중치·쪽마다 하나·제품군 균형을 거친 앞의 `tail_k`(지금 3) 쪽을 설명서 순위 뒤에 붙인다. 근거 묶음도 설명서 묶음 뒤에 따로 만든다.
+  - `merge: tail`에서 생성에 보낼 브로슈어 근거: 질문 낱말(budget 낱말 채움과 같은 절 제목·글 토큰. 범위 표시 줄 `[브로슈어 기재 모델: …]`과 질문에 쓴 `question_terms` 낱말은 세지 않는다)을 `tail_min_words`(지금 1)개 이상 담은 것을 순위 순으로 `tail_contexts`(지금 2)개까지 보낸다. budget에서 `tail_mode: replace`(지금 값)이면 낱말 채움이 가장 나중에 고른 설명서 근거의 자리를 쓴다. 앞 세 근거·모델 근거·비교 짝·참조·모델 절·근거 수 늘리기로 고른 근거는 빼지 않고, 뺄 낱말 채움 근거가 모자라면 나머지는 더한다. `append`이면 늘 더한다. standard·adaptive는 늘 더한다. 브로슈어 근거는 프롬프트에서 설명서 근거 뒤에 오고, 줄이기·더하기·짧게 보내기 없이 표시만 다시 쓴다. 각주 붙이기와 위 프롬프트 규칙은 unified와 같다.
+  - 보낸 근거 번호(`used_evidence`, `generation_context_chunk_ids`의 `context_number`)는 근거 목록 안의 원래 번호다. 꼬리 브로슈어 근거는 설명서 근거 다음 번호다. 코드가 쓰는 답·표 직답·인용 규칙은 그대로다.
+  - warmup 기록: `merge: tail`이면 `brochure_merge: "tail"`이 더해지고 `brochure_bm25_ms`·`brochure_vector_from_cache`는 브로슈어만의 색인 값이다. 통합 색인은 만들지 않는다.
+  - 오프라인 실측(2026-11-26, BM25만, 가짜 생성기): 브로슈어로 보내지 않은 질문과 `merge: unified`는 바뀐 것이 없다. `tail`은 브로슈어로 보낸 248번 실행 모두에서 설명서 쪽이 끈 때와 같았다(replace는 자리를 내준 근거만 빠지고 번호가 당겨짐). 숫자는 `AI_WORKLOG.md` 2026-11-26 꼬리 병합 기록에 있다.
 
 ## 3. 검색 로그 (`runs/<run_id>/retrieval.jsonl`, 커밋 안 함)
 
@@ -222,8 +229,15 @@ PDF를 실제로 열어본 뒤 데이터 담당이 수정한다. 바꿀 때는 �
 | `search_documents` | `list[str]` | 실제로 찾은 문서. 설명서, 같은 제품군 가이드, 함께 찾은 브로슈어 순서다(예: `["inkjet_ko", "inkjet_qsg_ko", "inkjet_bro_ko"]`) |
 | `brochure_documents` | `list[str]` | 함께 찾은 브로슈어의 내부 ID(질문 모델 순서) |
 | `brochure_dropped` | `int` | 질문 모델이 없어 뺀 브로슈어 청크 수. 검색 채널마다 같은 목록을 뺀다(2.2절 질문 모델 거르기) |
+| `brochure_merge` | `str` | `"tail"`: 꼬리 병합(`search.merge: tail`)으로 브로슈어를 따로 찾은 질문만. unified에는 없다 |
+| `brochure_tail_ids` | `list[str]` | 꼬리 병합: 설명서 순위 뒤에 붙인 브로슈어 청크 ID(붙인 순서, 최대 `tail_k`개) |
+| `brochure_tail_pages` | `int` | 꼬리 병합: 브로슈어만 찾아 걸린 쪽 수(질문 모델 거르기 뒤) |
+| `brochure_tail_candidates` | `dict` | 꼬리 병합: 브로슈어 검색의 채널별 순위와 `fused`(`candidates`와 같은 모양) |
+| `brochure_tail_selection` | `dict` | 꼬리 병합: 생성에 보낸 브로슈어 근거. `mode`(`replace`·`append`, budget이 아니면 `append`), `sent`(보낸 근거 번호, 1부터), `skipped_min_words`(질문 낱말이 모자라 건너뛴 번호), `replaced`(자리를 내준 설명서 근거 번호) |
 
 - 브로슈어를 찾지 않은 질문과 스위치를 끈 실행에는 `brochure_documents`·`brochure_dropped`가 없다. 기록 모양이 브로슈어 추가 전과 같다.
+- 꼬리 병합에서 `brochure_documents`·`brochure_dropped`는 꼬리 검색의 값이다. `search_documents`는 설명서 쪽 문서 목록이라 브로슈어가 들어가지 않는다(가이드를 켰을 때만 기록, 끈 때와 같다). `candidates`·`fused`도 설명서 쪽만이다.
+- 꼬리 병합의 `final_ranking`·`final_context_ids`: 설명서 항목(끈 때와 같음) 뒤에 꼬리 항목이 온다. 꼬리 항목은 `brochure_tail: true`, `rank`(설명서 마지막 순위 + 1부터), `rank_before`(브로슈어만 합친 RRF 순위), `page_pdf`, `page_pdf_end`, `page_hits`를 가진다. `evidence_first_ranking`은 답이 인용한 쪽(꼬리 포함)을 맨 앞으로 올린다. API `retrieved_chunk_ids`는 앞 20개라 지금 설정(15 + 3)에서는 꼬리가 모두 들어간다.
 - 평가 실행 기록 `runs/<run_id>/run_meta.json`의 `data_identity.brochures`: 켠 실행만 브로슈어 조각 파일과 벡터 저장본의 해시를 남긴다(`chunks_sha256`, `chunk_count`, `document_ids`, `index_file` 등 `data_identity.companions`와 같은 모양). 설정 해시에도 들어간다.
 
 ### 3.1 생성 근거와 원본 청크 인용 규약
