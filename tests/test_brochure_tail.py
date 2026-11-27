@@ -19,11 +19,15 @@ tests/test_brochure_pipeline.py 와 같은 가짜 조각(설명서·가이드·�
 7. 질문 모델이 없는 브로슈어 청크는 꼬리 후보·근거·프롬프트·인용 어디에도 없다(채널마다 k + len(drop) 개를 찾고 뺌).
 8. 7쪽 행 근거가 6쪽 각주를 가져가고, 인용·API evidence 에 7쪽·6쪽이 나간다(근거 번호가 브로슈어 근거를 가리킨다).
 9. API 가 HTTP 200 이고 evidence·retrieved_chunk_ids 에 브로슈어가 나간다. warmup 은 꼬리 색인만 만든다.
-10. 끄면 브로슈어 파일·configs/brochures.yaml·꼬리 색인을 열지 않는다. 켜도 브로슈어로 보내지 않는 질문은 끈 때와 같다.
+10. 끄면 브로슈어 파일·configs/brochures.yaml·꼬리 색인을 열지 않는다(budget·standard profile 모두). 켜도 브로슈어로
+    보내지 않는 질문은 끈 때와 같다.
 11. 설명서 벡터 검색이 실패하면 꼬리는 키워드 채널만 쓴다(임베딩을 다시 부르지 않는다).
+12. 켠 서버의 warmup 기록 brochure_search 와 scripts/run_eval.py 의 data_identity.brochures.search 는 확인한 search 값
+    (question_terms 뺌, JSON)이고, merge·tail_*·asked_model_cells 가 다르면 실행 설정 해시가 다르다. 끄면 두 키가 없다.
 """
 from __future__ import annotations
 
+import json
 import os
 import sys
 import tempfile
@@ -161,11 +165,12 @@ class Settings(unittest.TestCase):
             with self.subTest(search), self.assertRaises(ValueError) as caught:
                 self.settings({**REAL["search"], **search})
             self.assertIn(key, str(caught.exception))
-        # 경계값은 받는다
+        # 경계값은 받는다(asked_model_cells: false 도 파일 값 그대로 돌려준다)
         edge = self.settings({**REAL["search"], "merge": "tail", "tail_k": 1, "tail_contexts": 0,
-                              "tail_mode": "append", "tail_min_words": 0})
+                              "tail_mode": "append", "tail_min_words": 0, "asked_model_cells": False})
         self.assertEqual((edge["merge"], edge["tail_k"], edge["tail_contexts"], edge["tail_mode"], edge["tail_min_words"]),
                          ("tail", 1, 0, "append", 0))
+        self.assertIs(edge["asked_model_cells"], False)
 
     def test_bad_value_stops_server_only_when_on(self):
         from fastapi.testclient import TestClient
@@ -218,7 +223,8 @@ class UnifiedUnchanged(unittest.TestCase):
             with patch.object(op, "_generator", return_value=generator):
                 times = op.warmup()
             self.assertEqual(sorted(key for key in times if key.startswith("brochure")),
-                             ["brochure_bm25_ms", "brochure_chunks", "brochure_routing", "brochure_vector_from_cache"])
+                             ["brochure_bm25_ms", "brochure_chunks", "brochure_routing", "brochure_search",
+                              "brochure_vector_from_cache"])
             self.assertEqual(op._bm25_brochures.cache_info().currsize, 0)
             contexts = [{"chunk_id": "x", "document_type": "product_brochure_pdf"}]
             self.assertIsNone(op._brochure_tail_start(contexts))   # unified 는 끝의 브로슈어 근거도 따로 다루지 않는다
@@ -371,11 +377,15 @@ class Selection(unittest.TestCase):
                 patch.object(op, "_page_index", return_value=self.index), \
                 patch.object(op, "_brochure_drop_ids", return_value=frozenset()), \
                 patch.object(B, "_config", return_value=search_config(**search)):
+            # _spec_row_label_patterns(lru_cache)는 바꿔 끼운 _chunks 로 채워질 수 있으므로 앞뒤로 비운다(가짜 조각의
+            # 행 제목이 다음 테스트로 새지 않게, 2026-11-27)
             B.search_settings.cache_clear()
+            op._spec_row_label_patterns.cache_clear()
             try:
                 yield generator
             finally:
                 B.search_settings.cache_clear()
+                op._spec_row_label_patterns.cache_clear()
 
     def grounded(self, contexts, profile="budget", answer=None, **search):
         with self.patched(profile, answer, **search) as generator:
@@ -628,20 +638,24 @@ class TailOffAndFallback(unittest.TestCase):
 
         guarded = ("_bm25_brochures", "_spec_bm25_brochures", "_vector_brochures", "_brochure_tail",
                    "_generate_with_brochure_tail", "_bm25_all", "_spec_bm25_all", "_vector_all")
-        runs = []
-        for guard in (True, False):
-            with Box(False), ExitStack() as stack:
-                if guard:
-                    stack.enter_context(patch.object(op, "load_chunks", side_effect=load))
-                    stack.enter_context(patch.object(B, "_config", side_effect=no_config))
-                    for name in guarded:
-                        stack.enter_context(patch.object(op, name, side_effect=AssertionError(name)))
-                for question in (Q_T830, Q_BOTH, UNROUTED[0]):
-                    result, trace, requests, queries = run(question)
-                    self.assertFalse([key for key in trace.retrieval if key.startswith("brochure")])
-                    self.assertFalse(any("_bro_" in cid for cid in all_ids(trace)))
-                    runs.append(dumps([result, trace.retrieval, requests, queries]))
-        self.assertEqual(runs[:3], runs[3:])
+        # budget(저장소 기본)와 standard(budget 이 아닌 profile 의 보내기 자리)를 모두 지난다
+        for profile in ("budget", "standard"):
+            runs = []
+            for guard in (True, False):
+                with self.subTest(profile=profile, guard=guard), Box(False), ExitStack() as stack:
+                    stack.enter_context(patch.dict(op.CONFIG["generation"], context_profile=profile))
+                    if guard:
+                        stack.enter_context(patch.object(op, "load_chunks", side_effect=load))
+                        stack.enter_context(patch.object(B, "_config", side_effect=no_config))
+                        for name in guarded:
+                            stack.enter_context(patch.object(op, name, side_effect=AssertionError(name)))
+                    for question in (Q_T830, Q_BOTH, UNROUTED[0]):
+                        result, trace, requests, queries = run(question)
+                        self.assertTrue(requests)
+                        self.assertFalse([key for key in trace.retrieval if key.startswith("brochure")])
+                        self.assertFalse(any("_bro_" in cid for cid in all_ids(trace)))
+                        runs.append(dumps([result, trace.retrieval, requests, queries]))
+            self.assertEqual(runs[:3], runs[3:], profile)
 
     def test_vector_failure_leaves_keyword_tail(self):
         with Box(True, search=TAIL):
@@ -660,6 +674,81 @@ class TailOffAndFallback(unittest.TestCase):
             self.assertEqual(r["brochure_tail_candidates"]["vector_original"], [])
             self.assertTrue(r["brochure_tail_candidates"]["bm25_original"])
             self.assertEqual(encoder.calls, [])   # 질의 임베딩을 다시 부르지 않는다
+
+
+
+# ---------------------------------------------------------------- 12. 설정 기록·해시
+SEARCH_KEYS = ["asked_model_cells", "merge", "routing", "tail_contexts", "tail_k", "tail_min_words", "tail_mode"]
+
+
+class SearchIdentity(unittest.TestCase):
+    def warm(self) -> dict:
+        fake = FakeOpenAI()
+        with patch.dict(sys.modules, {"openai": fake}):
+            generator = op._generator.__wrapped__()
+        with patch.object(op, "_generator", return_value=generator):
+            return op.warmup()
+
+    def identity(self, search: dict | None) -> tuple[dict, str]:
+        """(data_identity, run_config_hash). search=None 이면 브로슈어를 끈다."""
+        from brag.runner import run_config_hash
+        from scripts import run_eval
+
+        with Box(search is not None, search=search):
+            op._vector()
+            if op._use_brochures():
+                op._vector_brochures()
+            identity = run_eval.official_data_identity(op)
+            digest = run_config_hash("brag.official_pipeline:answer", op.CONFIG, {"timeout_s": 60, "max_retries": 1},
+                                     {"data_identity": identity})
+        return identity, digest
+
+    def test_warmup_records_checked_search_values(self):
+        with Box(True, search={"tail_mode": "replace", "asked_model_cells": False}):
+            times = self.warm()
+            settings = B.search_settings()
+        recorded = times["brochure_search"]
+        self.assertEqual(sorted(recorded), SEARCH_KEYS)   # question_terms 는 남기지 않는다
+        self.assertEqual(recorded, {key: settings[key] for key in SEARCH_KEYS})
+        self.assertEqual((recorded["merge"], recorded["tail_mode"], recorded["asked_model_cells"]),
+                         ("tail", "replace", False))
+        self.assertEqual(json.loads(json.dumps(recorded)), recorded)   # JSON 으로 그대로 쓸 수 있다
+        with Box(False):
+            self.assertNotIn("brochure_search", self.warm())
+
+    def test_data_identity_search_changes_config_hash(self):
+        off, off_hash = self.identity(None)
+        self.assertNotIn("brochures", off)
+        on, on_hash = self.identity({})   # 저장소 configs/brochures.yaml 그대로
+        self.assertEqual(on["brochures"]["search"], {key: B.SEARCH_DEFAULTS[key] for key in SEARCH_KEYS})
+        self.assertEqual(json.loads(json.dumps(on)), on)
+        cells, cells_hash = self.identity({"asked_model_cells": False})
+        mode, mode_hash = self.identity({"tail_mode": "replace"})
+        # search 값만 다르고 조각·색인 기록은 같다
+        for other in (cells, mode):
+            self.assertEqual({k: v for k, v in other["brochures"].items() if k != "search"},
+                             {k: v for k, v in on["brochures"].items() if k != "search"})
+        self.assertEqual(len({off_hash, on_hash, cells_hash, mode_hash}), 4)
+        self.assertEqual(self.identity({})[1], on_hash)   # 같은 설정이면 같은 해시
+        self.assertEqual(self.identity(None)[1], off_hash)
+
+    def test_key_missing_from_file_is_recorded_with_its_checked_default(self):
+        # 파일의 search 에 없는 키도 search_settings() 가 확인한 값(SEARCH_DEFAULTS)으로 남긴다. 파일의 search 블록을
+        # 그대로 옮기지 않는다(2026-11-27 리뷰).
+        from scripts import run_eval
+
+        bare = {**REAL, "search": {k: v for k, v in REAL["search"].items() if k != "tail_min_words"}}
+        self.assertNotIn("tail_min_words", bare["search"])
+        box = Box(True)
+        box.patches.append(patch.object(B, "_config", return_value=bare))   # Sandbox 의 _config 패치보다 나중에 시작
+        with box:
+            times = self.warm()
+            identity = run_eval.official_data_identity(op)
+        default = B.SEARCH_DEFAULTS["tail_min_words"]
+        self.assertEqual(times["brochure_search"]["tail_min_words"], default)
+        self.assertEqual(identity["brochures"]["search"]["tail_min_words"], default)
+        self.assertEqual(sorted(identity["brochures"]["search"]), SEARCH_KEYS)
+        self.assertEqual(identity["brochures"]["search"], times["brochure_search"])
 
 
 if __name__ == "__main__":

@@ -57,7 +57,9 @@ def collect_data_identity(chunks_path, index_path):
 
 def official_data_identity(mod) -> dict:
     """공식 경로(brag.official_pipeline) 실행의 데이터 기록: 설명서 청크·색인 해시. 빠른 설정 가이드·제품 브로슈어를 함께
-    검색한 실행은 그 청크·색인도 companions·brochures 로 남긴다(설정 해시에 반영, 브로슈어는 2026-11-26)."""
+    검색한 실행은 그 청크·색인도 companions·brochures 로 남긴다(설정 해시에 반영, 브로슈어는 2026-11-26).
+    브로슈어를 켠 실행은 configs/brochures.yaml 의 search 값(question_terms 뺌)도 brochures.search 로 남긴다(2026-11-27,
+    merge·tail_*·asked_model_cells 를 바꾸면 설정 해시가 바뀐다). 끈 실행에는 brochures 키가 없다(해시가 전과 같다)."""
     data_identity = collect_data_identity(mod.CHUNKS_PATH, mod._vector_cache_path())
     if mod._use_companions():
         data_identity["companions"] = collect_data_identity(
@@ -67,6 +69,7 @@ def official_data_identity(mod) -> dict:
         data_identity["brochures"] = collect_data_identity(
             mod.BROCHURE_CHUNKS_PATH, mod._vector_cache_path(mod.BROCHURE_CHUNKS_PATH)
         )
+        data_identity["brochures"]["search"] = mod.brochure_search_identity()
     return data_identity
 
 
