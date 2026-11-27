@@ -212,9 +212,9 @@ def block(contexts, page: int) -> dict:
 
 # ---------------------------------------------------------------- 1. 설정
 class Config(unittest.TestCase):
-    def test_official_config_is_off_and_valid(self):
+    def test_official_config_is_on_and_valid(self):
         config = yaml.safe_load((ROOT / "configs" / "official.yaml").read_text(encoding="utf-8"))["retrieval"]
-        self.assertIs(config[KEY], False)      # 실제 API 로 재기 전에는 끈 채로 둔다
+        self.assertIs(config[KEY], True)       # 2026-11-27 실제 API 실측(AI_WORKLOG 23:40) 뒤에 켰다
         op._validate_retrieval_config(config)
 
     def test_only_booleans_are_accepted(self):
