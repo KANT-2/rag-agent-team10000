@@ -38,7 +38,8 @@ class QuestionFiles(unittest.TestCase):
                 c = Counter(q["type"] for q in qs)
                 expected = {"spec": .25, "howto": .25, "model_diff": .20, "complex": .20, "no_evidence": .10}
                 for t, r in expected.items():  # 발제문 비공개 100문항 비율 25:25:20:20:10
-                    self.assertAlmostEqual(c[t] / len(qs), r, delta=0.03, msg=f"{name} {t}")
+                    # ±3%p 이내(경계 포함). 1e-9 는 0.28 - 0.25 = 0.030000000000000027 같은 소수 오차만 흡수한다(2026-11-27).
+                    self.assertAlmostEqual(c[t] / len(qs), r, delta=0.03 + 1e-9, msg=f"{name} {t}")
                 targets = set(catalog()["targets"])
                 for q in qs:
                     qid = q["question_id"]
