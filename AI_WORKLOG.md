@@ -2791,3 +2791,10 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
   - 한계: 2회·81문항이라 끔끼리 1·2회도 달라 차이 일부는 편차일 수 있다. 채점은 AI 한 번(사람 확인 전). B26-19(행 자체가 없는 팩스 문항)는 규칙 범위 밖이라 그대로 거부.
 - 미해결: 켤지는 팀 결정(2차 후보). 켜려면 `configs/official.yaml` 의 `brochure_dash_rule: true` 한 줄.
 - 다음: 조영우 확인(블라인드 재채점 포함). 켜면 서버 재시작 필요.
+
+### 2026-11-27 — Claude (장충만 요청) · 화면 DOC_ID 에 빠른 설정 가이드 ID 추가 (조영우 리뷰 제안 반영)
+
+- 브랜치 `fix/1127-screen-qsg-ids`(`4a60af7` 위). PR #57 리뷰(조영우)의 막지 않는 제안을 반영한다. 운영 코드(검색·생성·설정)는 바뀌지 않는다.
+- 변경: `app/screen_b.py` 의 `DOC_ID` 에 `inkjet_qsg_ko → QSG-INKJET-CVT830`, `laser_qsg_ko → QSG-LASER-CVL2480` 두 줄. `tests/test_screen_doc_ids.py`(새 파일): `eval/*.jsonl` 의 정답 문서 ID 가 모두 `DOC_NAME` 의 공식 ID 로 이어지는지 확인.
+- 검증(실측): 새 테스트 통과. 전체 `unittest discover` 553개 중 오류 3개는 모두 이 환경에 `pymupdf` 가 없어 `test_brochure_ingest`·`test_guide_chunks`·`test_ingest` 를 불러오지 못한 것이고 그 밖의 실패는 없다(이 변경과 무관, 다른 환경에서는 미실행). 화면을 브라우저로 띄워 보지는 않았다.
+- 미해결: 없음. 다음: 조영우 리뷰 후 병합. 서버 재시작 필요 없음.
