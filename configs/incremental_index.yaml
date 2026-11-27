@@ -1,0 +1,23 @@
+# 운영 설정을 바꾸지 않는 증분 생성·독립 의미 검색 점검용 설정.
+embedding:
+  model: text-embedding-3-small
+  dimensions: 1536
+  normalization: l2-float32-v1
+  batch_size: 128
+  timeout_s: 12
+cache_dir: indexes
+shards:
+  - {name: manuals, chunks: data/processed/chunks.jsonl, allow_create: false}
+  - {name: guides, chunks: data/processed/companion_chunks.jsonl, allow_create: true}
+  - {name: brochures, chunks: data/processed/brochure_chunks.jsonl, allow_create: true}
+build_report: runs/1127_incremental_index/build.json
+regression:
+  report: runs/1127_incremental_index/vector_check.json
+  query_cache: indexes/query_embeddings_incremental.sqlite3
+  candidates_k: 50
+  hit_k: 5
+  questions:
+    - {path: eval/dev_questions.jsonl, group: existing}
+    - {path: eval/extended_questions.jsonl, group: existing}
+    - {path: eval/fresh30_1125_questions.jsonl, group: existing}
+    - {path: eval/brochure_1126_questions.jsonl, group: brochure}
