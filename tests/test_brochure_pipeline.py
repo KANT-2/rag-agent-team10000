@@ -46,7 +46,8 @@ from brag import brochures as B  # noqa: E402
 from brag import context_builder as cb  # noqa: E402
 from brag import official_pipeline as op  # noqa: E402
 from brag.models import detect_models, official_document_ids  # noqa: E402
-from brag.openai_models import BUDGET_BROCHURE_RULE, BUDGET_COMPLETE_RULE, BUDGET_ITEM_INSTRUCTIONS  # noqa: E402
+from brag.openai_models import (BUDGET_BROCHURE_DASH_RULE, BUDGET_BROCHURE_RULE, BUDGET_COMPLETE_RULE,  # noqa: E402
+                                BUDGET_ITEM_INSTRUCTIONS)
 from brag.retrieval import VectorRetriever  # noqa: E402
 from brag.tracing import Trace  # noqa: E402
 
@@ -684,9 +685,12 @@ class Prompt(unittest.TestCase):
         with Sandbox(True):
             _, _, routed, _ = run_answer("DCP-T830DW 인쇄 속도(ESAT)는 얼마인가요?")
             _, _, plain, _ = run_answer("HL-L2464DW 토너 카트리지 설치 방법")
-        # 규칙은 답 빠짐 규칙 바로 뒤, 항목 형식 지시 앞에 붙는다(generate() 의 system 끝)
+        # 규칙은 답 빠짐 규칙 바로 뒤, 항목 형식 지시 앞에 붙는다(generate() 의 system 끝). '-' 칸 규칙
+        # (generation.budget_prompt.brochure_dash_rule)을 켜면 브로슈어 규칙 바로 뒤에 붙는다(2026-11-27).
+        dash = BUDGET_BROCHURE_DASH_RULE if (op.CONFIG["generation"].get("budget_prompt") or {}).get("brochure_dash_rule") else ""
         self.assertTrue(routed[-1]["instructions"].endswith(
-            BUDGET_COMPLETE_RULE + BUDGET_BROCHURE_RULE + BUDGET_ITEM_INSTRUCTIONS))
+            BUDGET_COMPLETE_RULE + BUDGET_BROCHURE_RULE + dash + BUDGET_ITEM_INSTRUCTIONS))
+        self.assertFalse(any(BUDGET_BROCHURE_DASH_RULE in request["instructions"] for request in plain))
         self.assertTrue(plain[-1]["instructions"].endswith(BUDGET_COMPLETE_RULE + BUDGET_ITEM_INSTRUCTIONS))
         self.assertRegex(routed[-1]["input"], r"\[근거 \d+\] 잉크젯 브로슈어 PDF 7 브로슈어 > 사양표")
         self.assertFalse(any(BUDGET_BROCHURE_RULE in request["instructions"] for request in plain))
