@@ -111,7 +111,8 @@ class Run:
             patch.object(time, "monotonic", return_value=now),
             patch.object(time, "sleep", self.sleep),
             patch.dict(op.CONFIG["embedding"], embedding or {}),
-            patch.dict(op.CONFIG["retrieval"], retrieval or {}),
+            # 질의 임베딩 캐시는 시험이 켤 때만 쓴다(공식 설정이 2026-11-27 켬으로 바뀜. 꺼 두지 않으면 실제 캐시 파일을 읽는다).
+            patch.dict(op.CONFIG["retrieval"], {"query_embedding_cache": False, **(retrieval or {})}),
         ]
 
     def __enter__(self):
