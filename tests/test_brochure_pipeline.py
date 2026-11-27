@@ -19,7 +19,7 @@
 12. 브로슈어 규칙은 브로슈어 근거를 보낼 때만, 머리 이름은 '잉크젯 브로슈어'.
 13. API Literal 과 공식 ID 목록이 같고, 브로슈어 질문이 HTTP 200 이다.
 14. run_eval 의 data_identity.brochures 는 켰을 때만 있다.
-15. 기본 설정은 꺼져 있다.
+15. 기본 설정은 켜져 있다(2026-11-27 실제 API 실측 뒤 include_brochure_documents: true).
 """
 from __future__ import annotations
 
@@ -872,6 +872,20 @@ class BrochureManualEvidenceRegression(unittest.TestCase):
         }))
         trace = Trace()
         trace.retrieval = {}
+        # _chunks 를 가짜로 바꾸는 동안 _spec_row_label_patterns(lru_cache)가 가짜 조각으로 채워질 수 있으므로 앞뒤로 비운다
+        # (다음 테스트로 새지 않게).
+        op._spec_row_label_patterns.cache_clear()
+        try:
+            result, sent = self._actual_budget_generation(contexts, generator, trace)
+        finally:
+            op._spec_row_label_patterns.cache_clear()
+        self.assertFalse(op.is_brochure(sent[0]))
+        self.assertTrue(any(op.is_brochure(c) for c in sent))
+        self.assertEqual(result["used_evidence"], [contexts.index(sent[0]) + 1])
+        self.assertEqual(result["sent_contexts"][result["used_evidence"][0]], sent[0])
+
+    @staticmethod
+    def _actual_budget_generation(contexts, generator, trace):
         with patch.dict(op.CONFIG["generation"], context_profile="budget"), \
                 patch.dict(op.CONFIG["retrieval"], brochure_context_extra=2, context_budget_extra=0,
                            context_prune_from_rank=0, context_match_chars=0, context_group_tail_chars=0,
@@ -887,11 +901,7 @@ class BrochureManualEvidenceRegression(unittest.TestCase):
             # 가짜 청크와 제외 ID를 함께 주입해 운영 companion/brochure 파일에 접근하지 않는다.
             # 한 색인 방식(unified)의 근거 고르기를 본다(2026-11-27부터 저장소 기본값은 tail).
             result = op._generate_grounded("DCP-T830DW 용지 급지 인쇄 방법", contexts, [T830], trace)
-        sent = generator.generate.call_args.args[1]
-        self.assertFalse(op.is_brochure(sent[0]))
-        self.assertTrue(any(op.is_brochure(c) for c in sent))
-        self.assertEqual(result["used_evidence"], [contexts.index(sent[0]) + 1])
-        self.assertEqual(result["sent_contexts"][result["used_evidence"][0]], sent[0])
+        return result, generator.generate.call_args.args[1]
 
     def test_invalid_config_limits_are_rejected(self):
         for value in (-1, 3, "2", True):

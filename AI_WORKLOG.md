@@ -36,6 +36,8 @@ Claude와 Codex는 작업 전에 이 파일과 저장소의 현재 상태, 기�
 
 작업할 때마다 이 절을 최신 상태로 고친다. 세부 내역은 아래 "작업 기록"에 남긴다.
 
+- 2026-11-27 Claude·안중섭: PR #55 브로슈어 켬(tail + append + 질문 모델 칸만)을 실제 API로 쟀다(5차 `79fb038` #55만, 6차 `565037a` #55 + #56, 2회 중 낮은 점수, AI 채점). 6차는 끔 대비 직접 만든 브로슈어 36문항 54.4 → 90.4, 설명서 7세트 평균 81.5 → 81.1, 문항당 토큰 브로슈어 36문항 +16%·설명서 세트 +0.3~4.9%다. 같은 답을 채점 세션만 바꿔 다시 채점하면 7세트 평균이 최대 1.3점 움직인다. 이 기록과 후속 수정(테스트, 브로슈어 search 값을 설정 해시에, 칸 거르기 가드)은 브랜치 `fix/1127-brochure-followups`(13:25 KST에 `main` `e60418d` 위로 옮겨 PR 로 올림, 머지 안 함)에 있고, 오프라인 실측으로 생성 요청은 `565037a` 와 같다. 옮긴 뒤 전체 단위 테스트 625개 통과, 오프라인 생성 요청은 `e60418d` 와 499/499 같다(실측).
+
 - 2026-11-27 11:40 KST Claude·안중섭: 브랜치 `fix/1127-embedding-retry`(13:25 KST에 `main` `e60418d` 위로 옮겨 PR 로 올림, 머지 안 함)는 질의 임베딩이 연결 오류·시간 초과·5xx 로 실패하면 0.5초 뒤 한 번 더 부른다(`embedding.query_retries: 1`, `query_retry_delay_s: 0.5`). 4xx·인증·429 는 다시 부르지 않고, 두 번 다 실패하면 그 전처럼 키워드 검색으로 이어 간다. 첫 호출이 성공하면 요청은 그대로다(오프라인 159문항 생성 요청 159/159 같음, 실측). 리뷰 반영 `7ef8385`: 다시 부른 호출이 API 오류가 아닌 예외(응답 형식 오류 등)로 실패해도 질문 오류로 끝내지 않고 키워드 검색으로 이어 간다. 단위 테스트 632개 통과, `e60418d` 위로 옮긴 뒤 634개 통과(실측). 실제 API 미실행.
 - 2026-11-27 10:20 KST Claude·안중섭: PR #55(`feat/1127-brochure-on`) 리뷰 반영. 브로슈어 켬의 기본 합치기 방식을 `configs/brochures.yaml`의 `search.merge: tail` + `tail_mode: append`로 바꿨다(설명서 검색·순위·근거·근거 고르기는 끈 때와 같고, 브로슈어 근거를 최대 2개 뒤에 붙임). 보내는 브로슈어 표 행에서 질문 모델이 없는 모델 칸을 뺀다(`search.asked_model_cells: true`). 오프라인 실측(API 호출 없음): 스위치를 끈 요청은 main 코드와 같다(869번 질문 실행, 차이 0). 켠 상태의 설명서 정답 쪽 보냄은 530/596으로 끈 때와 같고(빠짐 0), 직접 만든 브로슈어 36문항의 브로슈어 정답 쪽 보냄은 43/44, 입력 글자는 +9.4%(브로슈어로 보내는 질문만 +19.2%)다. 이번 head 의 실제 API는 아직 재지 않았다. 안중섭 요청(10:04)에 따라 문제가 없으면 재리뷰 없이 머지한다. 머지 뒤 PC 공식 서버를 새 `main`으로 다시 켜야 제출 코드와 같아진다.
 - 2026-11-27 Claude·조영우: 브랜치 `perf/1127-token-display-trim`에서 토큰 절약 ①(근거 표시만 줄이는 기존 스위치 4개)을 `configs/official.yaml`에서 켠다. 실제 API 116문항×2회 블라인드 채점에서 토큰 −5.2%, 답변 점수 87.1→88.8(p=0.39, 유의한 차이를 검출하지 못함)이었다. 질문은 개발 평가 116문항(H26-01~10 등 이전 설정 선택에 쓴 문항 포함)이다. 근거 양을 줄인 ②(−10.0%)는 85.8로 내려가 쓰지 않는다. 상세 `reports/1127_token_display_trim.md`.
@@ -2849,6 +2851,102 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
   - `tests/test_retrieval_validation.py`: 스냅샷 생성·덮어쓰기 거부·누락 안내·Windows 경로·검사 예외 기록(이전 성공 latest 교체)·브로슈어 로더 교체 테스트 5개.
 - 검증(실측, 로컬 데이터 복사본, API 호출 0): 스냅샷 없이 `--audit-only` → 안내 문구·`audit_status: error`·코드 1. 스냅샷 생성 62개, 재실행 거부(코드 1). `--audit-only` pass(4,278개, 색인 3개 reused, 보호 파일 변경 0, PDF 대조 49건 pass). 색인 ID 순서를 일부러 바꾸면 `error`(ValueError)로 기록·코드 1, 되돌리면 pass. `OPENAI_API_KEY` 없이 전체 비교: 수정 전 코드는 `OpenAIError`로 비교 실패, 수정 후 `complete`(질의 벡터 누락 0/305, 임베딩 호출 0)·코드 0. 전체 테스트 `Ran 644 tests ... OK`(데이터 있는 사본).
 - 남은 일: 다른 PC에서 실제로 따라 해 보기는 미실행. 비교 수치 자체(보고서의 21/27 등)는 다시 내지 않았다.
+
+### 2026-11-27 10:27–10:44 KST(API 호출 시각) — Claude (안중섭 요청) · 실제 API 5차: PR #55 `79fb038`(꼬리 병합 + 질문 모델 칸, #56 없음) 브로슈어 켬
+
+- 한 일: 클라우드 실행기에서 `79fb038`(PR #55 머지 전 끝 커밋, #56 없음)을 브로슈어 켬으로 8세트 × 2회 돌렸다(답 598개, 실패 0, 채점하지 못한 문항 0). 끔은 새로 돌리지 않고 4차 `8457ee5` 끔 실행(끔 요청이 `79fb038` 끔과 같음, 오프라인 확인)과 4차 unified 켬 실행을 같은 채점 세션에서 함께 다시 채점했다. 실행기 자료: 청크 4,068개(SHA-256 `137ad9fc…`), 가이드 52개(`3ac517e6…`), 브로슈어 158개(`6544de73…`, 실행기에서 다시 만들어 같은 해시).
+- 결과(실측, 실제 API, 문항별 2회 중 낮은 점수, 점수 = 0.7·답변 + 0.3·근거, AI 채점, 한 채점 세션):
+
+  | 세트 | 4차 끔 `8457ee5` | **5차 `79fb038` 켬** | 4차 unified 켬 |
+  |---|---|---|---|
+  | 브로슈어 36문항(직접 만든) | 59.2 | **88.9** | 89.9 |
+  | fresh30 | 89.0 | 90.7 | 88.4 |
+  | probe31 | 99.0 | 94.4 | 98.1 |
+  | reason30 | 77.7 | 77.7 | 76.5 |
+  | reason30b | 73.6 | 74.7 | 73.6 |
+  | max15 | 64.7 | 62.4 | 67.0 |
+  | max15b | 67.9 | 72.6 | 70.2 |
+  | dev112 | 92.7 | 91.4 | 90.3 |
+  | 설명서 7세트 평균(반올림 전 세트 점수의 평균) | 80.6 | 80.5 | 80.6 |
+
+- 토큰(실측, 문항당 평균 1회차, 끔 → 5차): 브로슈어 36문항 +22.1%, 설명서 세트 +5.3~+10.3%(dev112 +10.3%). 4차 unified 켬은 끔과 1% 안이었다.
+- 파일(Git 밖): `/mnt/project-files/rag-agent-team10000/day3/cloud_results/day3_bro5_summary.md`·`day3_bro5_summary.json`·`day3_bro5_prepare.json`·`run_bro5_stdout.log`, 실행 기록 `claude-bro5-1125/`.
+- 원인 메모(다른 세션의 5차 분석, 이 기록을 쓰며 다시 확인하지 않음, 공개 세트만): probe31 T02 는 2회차 거부(같은 토큰, 실행 차이), T08 은 설명서 쪽 대신 브로슈어를 인용, T11 은 값 하나 빠짐. fresh30 F25-08·dev112 ext-no_evidence-005 는 브로슈어 전 정답표('근거 없음') 때문에 0점. 토큰 증가는 브로슈어로 보내는 질문마다 브로슈어 근거를 최대 2개 붙이기 때문이다(`tail_min_words: 1`).
+- 미해결: 5차는 #56 없이 잰 값이다(아래 6차가 측정 당시 `main`).
+
+### 2026-11-27 10:49–11:05 KST(API 호출 시각) — Claude (안중섭 요청) · 실제 API 6차: `main` `565037a`(#55 + #56) 브로슈어 켬
+
+- 한 일: 클라우드 실행기(키트 `cloudkit/day16`)에서 `565037a`(#55 머지 뒤 GitHub `main`)를 브로슈어 켬으로 8세트 × 2회 돌렸다(답 598개, 채점하지 못한 문항 0). 같은 채점 세션에서 5차 `79fb038`, 4차 끔, 4차 unified 켬 실행을 함께 다시 채점했다. 결과 파일 제목 줄이 '5차'로 나오는 것은 같은 스크립트를 썼기 때문이다(내용은 6차).
+- 결과(실측, 5차와 같은 셈법):
+
+  | 세트 | 4차 끔 `8457ee5` | 5차 `79fb038`(#55만) | **6차 `565037a`(#55 + #56)** | 4차 unified 켬 |
+  |---|---|---|---|---|
+  | 브로슈어 36문항(직접 만든) | 54.4 | 90.4 | **90.4** | 88.4 |
+  | fresh30 | 90.7 | 90.1 | 91.9 | 88.4 |
+  | probe31 | 100.0 | 96.3 | 99.5 | 99.5 |
+  | reason30 | 80.0 | 80.6 | 77.1 | 79.4 |
+  | reason30b | 74.7 | 75.3 | 73.5 | 73.5 |
+  | max15 | 66.8 | 68.1 | 66.8 | 66.8 |
+  | max15b | 66.5 | 70.1 | 66.5 | 66.5 |
+  | dev112 | 92.1 | 92.2 | 92.1 | 90.2 |
+  | 설명서 7세트 평균(반올림 전 세트 점수의 평균) | 81.5 | 81.8 | 81.1 | 80.6 |
+
+- 토큰(실측, 문항당 평균 1회차): 끔 → 6차 브로슈어 36문항 +16.3%, 설명서 세트 +0.3~+4.9%(dev112 +4.9%). 5차 → 6차(#56 토큰 절약 ①) −4.5~−5.5%. 끔은 #56 없이 돈 4차 실행이다.
+- 채점 흔들림(실측, 같은 답을 5차·6차 두 채점 세션에서 채점한 차이): `79fb038` −2.5~+5.7점, 4차 끔 −4.8~+2.3점, 4차 unified −3.8~+2.9점. 30문항 이상 세트는 최대 2.9점, 15문항 세트 최대 5.7점, 브로슈어 36문항 최대 4.8점, 7세트 평균 +0.0~+1.3점이다. 세트 하나의 1~3점 차이는 채점 세션만 바꿔도 생긴다.
+- 실행 오류(실측, 실패·재시도 기록): 비공개 max15 한 문항의 2회차에서 질의 임베딩 호출 1번이 `APIConnectionError`로 실패했다(`claude-bro6-1125/usage_calls.jsonl` 에 usage 를 받지 못한 `text-embedding-3-small` 호출 1건). 재시도는 없었고(클라이언트 `max_retries=0`, 같은 요청의 2회차 임베딩 기록은 그 1건뿐) 약 2초 뒤 생성 호출이 이어졌다(실측, `usage_calls.jsonl` 시각은 초 단위라 1~3초 사이). 코드상 임베딩 연결 오류는 `RetryableError` → 벡터 후보 없이 키워드 채널만으로 검색(`vector_fallback`)이므로 그 문항은 벡터 없이 검색한 것으로 본다(그 문항의 검색 기록은 비공개 세트라 열지 않았다). 답은 나왔고 실패로 세지 않았다. 5차 `usage_calls.jsonl` 에는 이런 호출이 없었다(실측).
+- 판단(당시): 안중섭 님에게 11:1x KST 에 'Day-5 개장 뒤 8004 확인 → 8003 교체 → `565037a` 제출' 판단을 전했다. 5차·6차 기록은 제출용 `main` HEAD 를 `565037a` 로 두려고 `main` 에 커밋하지 않았고, 아래 후속 브랜치에 남긴다. 그 뒤 #57(11:41 KST)·#58·#59 가 `main` 에 머지돼 `main` HEAD 는 더 이상 `565037a` 가 아니다(로컬 `origin/main` `80d5503`, #59 는 기본 꺼짐 스위치 `brochure_dash_rule` 을 더함).
+- 파일(Git 밖): `/mnt/project-files/rag-agent-team10000/day3/cloud_results/day3_bro6_summary.md`·`day3_bro6_summary.json`·`day3_bro6_prepare.json`·`run_bro6_stdout.log`, 실행 기록 `claude-bro6-1125/`.
+- 다음(제안): 질의 임베딩 연결 오류는 한 번 다시 시도하고, 벡터 없이 검색한 문항은 기록에 표시해 채점 때 구분한다(코드 미변경, 실제 API 미측정).
+
+### 2026-11-27 — Claude (안중섭 요청) · PR #55 후속: 질문 모델 칸 거르기 호출 자리 테스트, 브로슈어 search 값을 설정 해시에, 머리 없는 조각 가드 (브랜치 `fix/1127-brochure-followups`, `565037a` 위, Day-5 제출 전에는 머지하지 않음)
+
+- 한 일(커밋 4개 + 이 기록, 작성자 Claude):
+  1. `9893c84` 테스트(리뷰 T1~T5, F1, F7, CELLS-4): `tests/test_brochure_cells.py` `CallSites` 4개 — `_brochure_send_contexts` 를 부르는 네 자리(tail + budget = 저장소 기본 서비스 경로, tail + standard, unified + budget, unified + standard)마다 가짜 조각으로 `answer()` 를 돌려 생성 요청을 본다. 질문 모델 칸은 가고 다른 모델 칸은 가지 않는다. `configs/brochures.yaml` 경로로 `asked_model_cells: false` 면 그 칸이 간다. 설명서 근거 글은 브로슈어 끔·칸 거르기 끔과 같고, 근거 번호·used_evidence·인용은 칸 거르기 끔과 같다. 묶음 칸의 두 번째 모델·비교 짝 테스트, `search_settings` 경계값에 `asked_model_cells: false`, 끈 상태 파일 열기 가드를 standard 에서도, `_spec_row_label_patterns` 캐시가 다음 테스트로 새지 않게 함(565037a 에서는 그 테스트 뒤 캐시에 빈 패턴이 남았음, 실측), 설명 15번(기본값 켬), 가짜 값에 가짜 청크 ID.
+  2. `71656d1` 설정 해시(F2): 켠 서버의 warmup 기록 `brochure_search` 와 `scripts/run_eval.py` 의 `data_identity.brochures.search` 에 확인한 search 값(`question_terms` 뺌)을 남긴다(`official_pipeline.brochure_search_identity`). 끄면 두 키가 없다. `docs/data_contract.md` 에 적음.
+  3. `82d9bb1` CELLS-1 가드: `_asked_cells_line` 에서 모델 칸 뒤에 머리 없는 조각(값 안의 ' | ')이 오면 줄을 그대로 둔다. 첫 모델 칸 앞의 머리 없는 칸은 지금처럼 남긴다.
+  4. `5a007c2` 문서: README·`docs/data_contract.md`·`configs/brochures.yaml` 주석의 '5차 진행 중/#56 과 함께 미측정'을 위 5차·6차 실측으로 바꿈(값 그대로).
+- 바꾼 파일: `src/brag/official_pipeline.py`, `src/brag/context_builder.py`, `scripts/run_eval.py`, `tests/test_brochure_cells.py`, `tests/test_brochure_tail.py`, `tests/test_brochure_pipeline.py`, `configs/brochures.yaml`(주석만), `README.md`, `docs/data_contract.md`, `AI_WORKLOG.md`.
+- 검증(실측, API 호출 없음, 결과는 Claude 세션 임시 폴더 `bro26/fu/`, 커밋 안 함):
+  - 전체 단위 테스트 `python -B -m unittest discover -s tests`: `565037a` 611 OK → 커밋마다 616 / 618 / 619 / 619 OK.
+  - 돌연변이(각각 git archive 복사본 + 자료 링크, 전체 테스트, 실패 수. S1~S4·B4·C3·S6 은 `9893c84`, 2단계 기록 빼기는 `71656d1`, 가드 빼기는 `82d9bb1` 복사본 기준): S1~S4(네 자리를 하나씩 '각주만 붙이기'로 되돌림) 각 1(그 자리의 `CallSites` 테스트), 넷 모두 4, B4(`search_settings` 가 `asked_model_cells` 를 늘 true) 5, C3(묶음 칸의 첫 모델만 읽음) 1, S6(unified standard 보내기 자리의 `_use_brochures()` 조건 없앰) 1개 테스트(실패 2건: 하위 테스트 + 끝 비교), 2단계 기록 빼기 2종 각 1~2, 가드 빼기 1. 고치지 않은 `9893c84` 복사본은 616 OK. 같은 B4 를 `d22f7c1` 복사본에 넣으면 7개가 실패한다(2단계의 `SearchIdentity` 2개가 더 잡음, 리뷰 때 실측).
+  - 설정 해시(실제 `run_config_hash`·`official_data_identity`, 저장소 설정·조각 파일, 벡터 저장본 자리만 같은 가짜 파일): 끔 `565037a` = 이번 `5032d13a017e`(같음). 켬 `565037a` 는 기본·`asked_model_cells: false`·`tail_mode: replace` 가 모두 `a9be138d6fee`(구분 못 함), 이번은 `4667a96dd304`·`fe5e8733fce5`·`863c0fc14bdf`(모두 다름).
+  - 요청 같음(`bro26/tail/census/run_census.sh`, BM25만 + 가짜 생성기, 허용 세트만): 켬 가드 전(`71656d1`) vs 가드 뒤(`82d9bb1`) 499번 실행 차이 0(프롬프트·요청·순위·인용·보낸 근거 해시 등 모든 필드, 보낸 프롬프트 파일도 바이트까지 같음). 켬 `565037a` vs `82d9bb1` 499번 차이 0. 끔(`include_brochure_documents: false`) `565037a` vs 이 브랜치의 코드 끝 `5a007c2`(이 기록 커밋은 `AI_WORKLOG.md` 만 바꿈) 905번(공개 4세트 실제 API 로그 순서 r1·r2 + 자연 순서, 직접 만든 브로슈어 36문항 포함) 차이 0.
+  - warmup·data_identity 를 읽는 곳: `app/team_agent_api.py`(시작 때 부르고 값은 버림, `/health` 는 고정 값), `scripts/build_official_index.py`(출력만), `scripts/run_eval.py`(출력·`run_meta.json`), `scripts/compare_runs.py`·`metrics.py`(설정 해시만 읽음). 새 키로 깨지는 곳 없음. `runs/portal_rollout/start.py` 는 이 작업 트리에 없어(무시 폴더) 확인하지 못했다.
+- 미해결(이 PR 에 넣지 않음):
+  - F4: `tail_min_words` 를 칸 거르기 전 글로 센다(다른 모델 칸의 낱말로 브로슈어 근거가 뽑힐 수 있음). 고치면 요청이 바뀌므로 실제 API 측정이 필요하다(제안).
+  - F5: 근거 대조 검사(`grounding.check`, 기본 끔)는 거르기 전 청크 글을 읽는다.
+  - F6: `scripts/build_official_index.py` 가 꼬리 병합에서 쓰지 않는 `_vector_all` 을 만든다(저장본은 같음).
+  - CELLS-2: 질문 모델이 하나인 비교 질문은 다른 모델 칸이 빠진다(제안 단계, 측정 안 함).
+  - `question_terms` 는 설정 해시에 넣지 않았다(작업 지시대로).
+  - F25-08·ext-no_evidence-005 정답표 갱신은 장충만 님 확인이 필요하다.
+- 다음: 리뷰 뒤 Day-5 제출이 끝나면 머지한다. 머지해도 지금 자료에서는 생성 요청이 같다(위 실측). F4·임베딩 재시도는 실제 API 로 잰 뒤 따로 PR.
+
+### 2026-11-27 — Claude (안중섭 요청) · PR #55 후속 브랜치 리뷰 반영 (`fix/1127-brochure-followups`, `d22f7c1` 위 커밋 3개 + 이 기록)
+
+- 한 일(작성자 Claude):
+  1. `e55a89d` 테스트 순서 의존 없애기·빠진 경우 더하기. `tests/test_lexical_bm25.py` `SpecLabelChannel` 이 `_spec_row_label_patterns` 를 테스트 안에서 정한다(빈 패턴 → `spec_label_default_weight`, '주소록' 패턴 → `spec_label_row_match_weight`). 실측: `d22f7c1` 에서 이 모듈만 돌리면 실패했다(2.0 != 1.0, 실제 청크에 '주소록' 행 제목이 있음). 전체 실행을 거꾸로·섞은 순서(seed 1)로 돌려도 이 테스트 하나만 실패했다. 기본 순서에서는 앞선 테스트가 남긴 가짜 패턴 캐시 덕에 통과했다(`565037a` 부터 있던 문제). `tests/test_brochure_tail.py` `Selection` 은 그 캐시를 앞뒤로 비운다. `SearchIdentity` 에 파일의 `search` 에 없는 키(`tail_min_words`)도 확인한 기본값으로 warmup 기록·`data_identity.brochures.search` 에 남는지 보는 테스트를 더했다.
+  2. `7902ac7` 머리 없는 조각 가드(`82d9bb1`)의 범위를 줄였다. 빈 칸(줄 끝 ' | ' 뒤, 가운데 빈 칸)은 조각으로 보지 않고 `565037a` 처럼 남긴 채 다른 모델 칸을 뺀다. 값 안의 ' | ' 조각과 모델 칸 사이·뒤의 주석 칸이 있는 줄은 지금처럼 그대로 둔다(테스트 2개로 고정). `docs/data_contract.md` 2.2절 '질문 모델 칸만 남기기'에 이 규칙을 적었다.
+  3. `da78cf6` 문서 숫자. 5차 설명서 7세트 평균을 반올림 전 세트 점수의 평균으로 80.7 → 80.6 에서 80.6 → 80.5 로 고쳤다(README, `docs/data_contract.md`, `configs/brochures.yaml` 주석, 위 5차 표). 채점 흔들림의 7세트 평균 최대는 1.2 → 1.3점, 4차 unified 최저는 −3.7 → −3.8점, 토큰은 5차 브로슈어 36문항 +22.2 → +22.1%, 6차 설명서 세트 +0.3~4.8 → +0.3~4.9%다. README 의 '지금 `main`'은 '측정 당시 `main`'으로 바꿨다. 위 5차·6차 기록의 제목 시각은 API 호출 시각으로 고쳤다. '2.0초 뒤'는 '약 2초 뒤'로 고치고, 돌연변이 실패 수에는 기준 커밋을 적었다. 현재 상태 스냅샷에 한 줄을 더했고, YAML 주석에는 두 회차의 끔 점수가 같은 4차 끔 답을 다시 채점한 값이라고 적었다.
+- 바꾼 파일: `tests/test_lexical_bm25.py`, `tests/test_brochure_tail.py`, `tests/test_brochure_cells.py`, `src/brag/context_builder.py`, `docs/data_contract.md`, `README.md`, `configs/brochures.yaml`(주석만), `AI_WORKLOG.md`.
+- 검증(실측, API 호출 없음, 결과는 Claude 세션 임시 폴더 `bro26/fu/`, 커밋 안 함):
+  - 전체 단위 테스트 `python -B -m unittest discover -s tests`: `e55a89d` 621 OK, `7902ac7` 623 OK, `da78cf6` 623 OK. 같은 묶음을 기본 순서·거꾸로·섞은 순서(seed 1·2·3)로 돌린 결과: `e55a89d`·`da78cf6` 는 다섯 순서 모두 OK였다. `d22f7c1` 은 거꾸로와 seed 1 에서 `SpecLabelChannel` 1개가 실패했다. `test_lexical_bm25` 만 따로 돌려도 OK다.
+  - 캐시가 새는 테스트(테스트가 끝난 뒤 `_spec_row_label_patterns` 캐시가 실제 청크로 만든 패턴과 다르면 그 테스트로 세고 비움, 기본 순서): `d22f7c1` 7개(`Selection` 6 + `test_context_builder.OfficialAnswerWithPageContexts` 1), `da78cf6` 1개(뒤의 것, 이 브랜치가 고치지 않은 파일).
+  - 돌연변이(각 커밋의 git archive 복사본, 전체 테스트, 실패 수): 리뷰의 W6(`brochure_search_identity` 가 파일의 search 블록을 그대로 돌려줌)는 `e55a89d` 에서 1개 실패했다(전에는 619 OK). G1(빈 칸도 조각으로 봄, `d22f7c1` 가드)은 `7902ac7` 에서 1개, G2(가드 없앰)는 3개가 실패했다. B4 는 `d22f7c1` 에서 7개가 실패했다.
+  - 칸 거르기 경계 탐침(리뷰의 가짜 줄 27개 × 질문 모델 8가지, `565037a` 와 비교): 끝 ' | '(E02)와 가운데 빈 칸(E10)의 결과가 `565037a` 와 같아졌다. 값 안 조각·주석 칸 4종(E08·E09·E20·E26)은 줄을 그대로 둔다. 질문 모델 칸을 뺀 경우는 0이다.
+  - 요청 같음(`bro26/tail/census/run_census.sh`, BM25만 + 가짜 생성기, 허용 세트만, 결과 `bro26/fu/fu_final_census_{off,on}_{565037a,da78cf6}`): 끔(`include_brochure_documents: false`)에서 `565037a` 와 `da78cf6` 을 905번 실행(공개 4세트 실제 API 기록 순서 r1·r2 406번 + 자연 순서 499번)으로 비교했고 차이는 0이었다. 켬 자연 순서 499번도 차이 0이었고, 보낸 프롬프트 파일 10개가 바이트까지 같았다. 오류 0, 막힌 네트워크 시도 0, 임베딩 호출 0이다. 이 기록 커밋은 `AI_WORKLOG.md` 만 바꾼다.
+  - 설정 해시(`run_config_hash`·`official_data_identity`, 벡터 저장본 자리만 같은 가짜 파일): 끔은 `565037a` 와 `da78cf6` 이 모두 `5032d13a017e` 로 같다. 켬은 `565037a` 가 기본·`asked_model_cells: false`·`tail_mode: replace` 모두 `a9be138d6fee` 이고, `da78cf6` 은 차례로 `4667a96dd304`·`fe5e8733fce5`·`863c0fc14bdf` 이다(`d22f7c1` 과 같음, YAML 주석은 해시에 들어가지 않는다).
+  - 숫자 근거(`day3_bro5_summary.json`·`day3_bro6_summary.json` 의 반올림 전 `base_min`, 문항당 1회차 토큰): 5차 7세트 평균은 끔 80.645, `79fb038` 80.545, unified 80.593이다. 6차는 차례로 81.542, 81.809, 81.052, 80.625다. 7세트 평균의 채점 흔들림은 `79fb038` +1.264, 4차 끔 +0.897, unified +0.032다. 토큰은 5차 브로슈어 36문항 +22.149%, 6차 dev112 +4.867%, max15b +0.335%다. `usage_calls.jsonl` 시각은 초 단위다(소수 0건). 범위는 5차 01:27:47–01:44:06 UTC, 6차 01:49:45–02:05:38 UTC다.
+- 하지 않은 것:
+  - `origin/main` 으로 rebase 하지 않았다. 로컬 `origin/main` 은 `80d5503`(#57·#58·#59)이고 #59 는 `configs/official.yaml`·`src/brag/openai_models.py` 를 바꾼다(기본 꺼짐 `brochure_dash_rule`). 지금 합치면 끔 설정 해시가 `565037a` 와 달라지고, 위 비교의 기준이 바뀌며, rebase 는 위 커밋 해시를 모두 바꾼다. `git merge-tree` 로 보면 겹치는 곳은 `AI_WORKLOG.md` 끝부분뿐이다(실측). Day-5 제출 뒤 머지할 때 두 기록을 시간 순으로 함께 남긴다.
+  - 캐시가 새는 나머지 테스트(`test_context_builder.OfficialAnswerWithPageContexts`)는 이 브랜치가 고치는 파일이 아니라 두었다. `SpecLabelChannel` 이 더는 캐시에 기대지 않아, 위 다섯 순서에서 결과가 바뀐 테스트는 없다.
+- 다음: 위 기록의 '다음'과 같다(Day-5 제출 뒤 머지, F4·임베딩 재시도는 실제 API 로 잰 뒤 따로).
+
+### 2026-11-27 13:25 KST — Claude (안중섭 요청) · `fix/1127-brochure-followups` 를 `main` `e60418d` 위로 옮김
+
+- 내용: 그 사이 `main` 에 #57~#63 이 머지돼 브랜치를 두 번 다시 올렸다(rebase: 13:05 `80d5503`, 13:25 `e60418d`). 손으로 맞춘 곳은 `AI_WORKLOG.md` 끝부분뿐이고 양쪽 기록을 모두 남겼다. `tests/test_brochure_pipeline.py` 는 `main` 의 '-' 칸 규칙 테스트 변경과 자동으로 합쳐졌고, 나머지 코드·테스트·설정·문서 파일 9개는 옮기기 전과 같다(파일별 비교, 실측). 커밋 꼬리말의 작성 도구 표기를 지금 세션 표기로 맞췄다.
+- 검증(실측): 전체 단위 테스트 `python -B -m unittest discover -s tests` 625개 통과(`main` `e60418d` 613개 + 이 브랜치 12개). 오프라인 요청 비교(BM25만, 가짜 생성기, 브로슈어 켬, 허용 10묶음 499번 실행): `e60418d` 와 차이 0. #63 으로 켜진 `brochure_dash_rule: true` 는 `main` 그대로다.
+- 미실행: 실제 API. 브로슈어 끔 상태의 요청 비교는 옮긴 뒤 다시 돌리지 않았다(옮기기 전 `565037a` 기준 905번 실행 차이 0).
+- 다음: 조영우·장충만·양성용 리뷰. 머지 여부와 시점은 안중섭 결정. 머지하면 PC 공식 서버를 새 커밋으로 다시 켜야 한다.
 
 ### 2026-11-27 11:40 KST — Claude (안중섭 요청) · 질의 임베딩이 연결 오류일 때 한 번 다시 부르기 (브랜치 `fix/1127-embedding-retry`, `565037a` 위, 푸시·PR 안 함)
 
