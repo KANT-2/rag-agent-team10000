@@ -8,7 +8,8 @@
 2. 여러 모델이 같은 값을 쓰는 칸('DCP-T830DW / MFC-T930DW: 128MB')은 질문 모델이 하나라도 있으면 남긴다.
 3. 비교 질문(질문 모델 둘)·모델 없는 질문·설명서 근거·질문 모델 칸이 없는 행·모델 칸이 하나뿐인 줄·각주 줄은 바꾸지 않는다.
    바꾼 근거가 없으면 같은 목록을 돌려준다.
-4. 모델 이름으로 시작하지 않는 칸은 남긴다. 모델 이름은 대소문자를 가리지 않는다.
+4. 첫 모델 칸 앞의 모델 이름으로 시작하지 않는 칸은 남긴다. 모델 칸 뒤에 머리 없는 조각(값 안의 ' | ')이 오면 줄을
+   그대로 둔다. 모델 이름은 대소문자를 가리지 않는다.
 5. _brochure_send_contexts: 각주를 붙인 뒤 칸을 거른다. asked_model_cells: false 면 각주만 붙인다.
 6. 묶음 칸('A / B: 값')은 묶음의 두 번째 모델만 묻는 질문, 두 번째 모델과 묶음 밖 모델을 비교하는 질문에서도 남는다.
 7. answer() 경로(2026-11-27 후속): _brochure_send_contexts 를 부르는 네 자리(tail + budget = 저장소 기본 서비스 경로,
@@ -107,6 +108,21 @@ class Cells(unittest.TestCase):
         context = bro(HEAD, "용지 크기 | A4 | DCP-T830DW: A4, LTR | MFC-T930DW: A4, LTR, LGL")
         self.assertEqual(cb.keep_asked_model_cells([context], ["dcp-t830dw"])[0]["text"],
                          f"{HEAD}\n용지 크기 | A4 | DCP-T830DW: A4, LTR")
+
+    def test_inner_bar_fragment_keeps_the_row(self):
+        # 값 안의 ' | ' 로 모델 칸 뒤에 머리 없는 조각이 생긴 줄: 조각이 어느 모델 값인지 모르므로 거르지 않는다
+        row = "인터페이스 | DCP-T830DW: USB 2.0 | 무선 LAN | MFC-T930DW: USB 2.0 | 무선 LAN | 유선 LAN"
+        for models in (["MFC-T930DW"], ["DCP-T830DW"]):
+            contexts = [bro(HEAD, row)]
+            self.assertIs(cb.keep_asked_model_cells(contexts, models), contexts, models)
+        self.assertEqual(cb._asked_cells_line("항목 | DCP-T830DW: a | b | MFC-T930DW: c", {"DCP-T830DW"}),
+                         "항목 | DCP-T830DW: a | b | MFC-T930DW: c")
+        # 첫 모델 칸 앞의 머리 없는 칸(행 이름 뒤 공통 값)은 지금처럼 남기고 거른다
+        self.assertEqual(cb._asked_cells_line("용지 크기 | A4 | DCP-T830DW: A4, LTR | MFC-T930DW: A4, LTR, LGL",
+                                              {"MFC-T930DW"}),
+                         "용지 크기 | A4 | MFC-T930DW: A4, LTR, LGL")
+        self.assertEqual(cb._asked_cells_line("항목 | 공통 | 값 | DCP-T830DW: a | MFC-T930DW: c", {"DCP-T830DW"}),
+                         "항목 | 공통 | 값 | DCP-T830DW: a")
 
     def test_only_brochure_contexts_change(self):
         contexts = [manual("사양", DISPLAY), bro(HEAD, DISPLAY)]

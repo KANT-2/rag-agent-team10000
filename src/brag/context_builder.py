@@ -1258,12 +1258,18 @@ def _asked_cells_line(line: str, asked: set[str]) -> str:
     """한 줄이 브로슈어 표 행이면 질문 모델(asked)이 없는 모델 칸을 뺀 줄. 그 밖에는 그대로.
     - 모델 이름으로 시작하는 칸이 둘 이상인 행만 다룬다(행 이름 | 칸 | 칸 …).
     - 여러 모델이 같은 값을 쓰는 칸('DCP-T830DW / MFC-T930DW: 128MB')은 질문 모델이 하나라도 있으면 남긴다.
-    - 모델 이름으로 시작하지 않는 칸은 늘 남긴다. 질문 모델 칸이 하나도 남지 않으면 행을 그대로 둔다."""
+    - 첫 모델 칸 앞의 모델 이름으로 시작하지 않는 칸(행 이름 뒤 공통 값 등)은 늘 남긴다. 질문 모델 칸이 하나도 남지 않으면
+      행을 그대로 둔다.
+    - 모델 칸 뒤에 모델 이름으로 시작하지 않는 조각이 오면(값 안에 ' | ' 가 있어 칸이 갈라진 줄) 그 조각이 어느 모델의 값인지
+      알 수 없으므로 행을 그대로 둔다(2026-11-27, 지금 조각 파일에는 이런 줄이 없다)."""
     if " | " not in line:
         return line
     label, *cells = line.split(" | ")
     groups = [_cell_models(cell) for cell in cells]
     if sum(g is not None for g in groups) < 2:
+        return line
+    first = next(i for i, g in enumerate(groups) if g is not None)
+    if any(g is None for g in groups[first:]):
         return line
     kept = [cell for cell, g in zip(cells, groups) if g is None or g & asked]
     if len(kept) == len(cells) or not any(g and g & asked for g in groups):
