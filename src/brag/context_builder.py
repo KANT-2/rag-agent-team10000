@@ -43,6 +43,8 @@ from .generate import EXPLICIT_MODEL_SOURCES
 from .models import primary_document
 
 NO_TARGET = "대상 모델 없음(범위 밖 모델 전용)"
+# 브로슈어 범위 표시 줄의 머리(_brochure_tag). 꼬리 병합의 낱말 확인(official_pipeline._brochure_tail_picks)이 이 줄을 뺀다.
+BROCHURE_TAG_HEAD = "[브로슈어 기재 모델: "
 # 표 머리의 적용 범위 안내문. 표가 다음 쪽으로 이어지면 그 쪽 행에도 적용된다.
 SCOPE_NOTE_RE = re.compile(r"모델에서 사용할 수 있습니다|모델만 해당|관련 모델")
 # 표 아래 각주 조각('주1) …'). 값·조건·모델 제한이 각주에만 있는 경우가 있어 근거 줄이기에서 빼지 않는다.
@@ -278,7 +280,7 @@ def _brochure_tag(c: dict) -> str:
     models = ", ".join(_models(c)) or NO_TARGET
     if c.get("brochure_models_source") == "unresolved":
         models += " (모델 범위 미확정)"
-    return f"[브로슈어 기재 모델: {models}; 다른 모델 미지원 근거 아님]"
+    return f"{BROCHURE_TAG_HEAD}{models}; 다른 모델 미지원 근거 아님]"
 
 
 def _settings_section_scope(c: dict) -> bool:
