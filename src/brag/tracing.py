@@ -17,6 +17,7 @@
 
 오류는 예외로 알린다.
 - 네트워크 오류·HTTP 5xx  → RetryableError   (실행기가 시간이 남아 있으면 1회 재시도)
+- 임베딩 요청 한도 초과(429) → RateLimitedError (RetryableError 의 하위 클래스. 실행기는 답 전체를 다시 하지 않는다)
 - 검색 단계에서 실패       → RetrievalError
 - 생성 단계에서 실패       → GenerationError
 - 그 밖의 예외             → 실행기가 status "pipeline_error"로 기록 (원인 확인 필요)
@@ -34,11 +35,23 @@ class RetryableError(Exception):
     """네트워크 오류 또는 HTTP 5xx. 발제문 기준으로 1회만 재시도한다.
 
     stage 는 "retrieval" 또는 "generation". 재시도 후에도 실패하면 "<stage>_error" 상태가 된다.
+    공식 경로의 질의 임베딩은 요청 한도 초과(429)를 아래 RateLimitedError(이 예외의 하위 클래스)로 올린다(2026-11-27,
+    openai_models.OpenAIEmbedder). 생성 호출의 429 는 GenerationError 그대로다.
     """
 
     def __init__(self, message: str = "", stage: str = "generation"):
         super().__init__(message)
         self.stage = stage
+
+
+class RateLimitedError(RetryableError):
+    """질의 임베딩의 요청 한도 초과(HTTP 429, 2026-11-27).
+
+    검색 안에서는 RetryableError 와 같게 다룬다(질의 임베딩 한 번 다시 부르기, 그래도 실패하면 키워드 검색으로 이어 감).
+    평가 실행기(runner.run_one)는 이 예외로는 답 전체를 다시 하지 않는다. 발제문 조건(네트워크·5xx 오류만 1회 재시도)을
+    429 로 넓히지 않기 위해서다. 상태는 "<stage>_error" 이고, 429 만 있었던 질문의 attempts 는 1 이다(429 를 RetrievalError 로
+    올리던 때와 같다).
+    """
 
 
 class RetrievalError(Exception):

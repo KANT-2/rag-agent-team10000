@@ -38,7 +38,7 @@ from .context_evidence import build_page_contexts_with_brochure_hits, supplement
 from .retrieval import BM25Retriever, VectorRetriever, load_chunks, rrf_fuse
 from .support_scope import apply_family_scope_notes, apply_feature_note_scope, supported_scope_exclusion
 from .textproc import hangul_words, query_tokens, query_words, quoted_terms, tokenize
-from .tracing import RetrievalError, RetryableError, Trace
+from .tracing import RateLimitedError, RetrievalError, RetryableError, Trace
 
 ROOT = Path(__file__).resolve().parents[2]
 CONFIG = yaml.safe_load((ROOT / "configs" / "official.yaml").read_text(encoding="utf-8"))
@@ -657,12 +657,32 @@ def _query_retry_settings() -> tuple[int, float]:
     return cfg.get("query_retries", 0), float(cfg.get("query_retry_delay_s", 0))
 
 
+# OpenAIEmbedder 가 상태 코드만 넣어 만드는 오류 글(openai_models.OpenAIEmbedder). 이 꼴이 아닌 글은 오류 글에 옮겨 적지 않는다.
+_STATUS_ONLY_EMBEDDING_ERROR = re.compile(r"OpenAI 임베딩 (?:API 오류|요청 한도 초과|서버 오류) \d{3}")
+
+
+def _retry_failure_label(exc: Exception) -> str:
+    """다시 부른 질의 임베딩 호출이 실패한 까닭을 오류 글에 적을 때 쓰는 말(2026-11-27 PR #69 리뷰).
+
+    이 오류 글은 키워드 검색 결과도 없으면 그대로 올라가 평가 기록(runner.run_one 의 error.message)에 남는다. 그래서
+    OpenAIEmbedder 가 상태 코드만 넣어 만든 글('OpenAI 임베딩 요청 한도 초과 429', 'OpenAI 임베딩 API 오류 401' 꼴)만
+    그대로 쓰고, 그 밖의 예외(깨진 응답을 읽다 난 오류 등)는 글에 응답 본문·키 같은 것이 들어 있을 수 있어 종류 이름만
+    쓴다. 시도마다의 까닭은 trace.embedding_calls 의 reason 에 따로 남는다."""
+    text = str(exc)
+    if isinstance(exc, (RetryableError, RetrievalError)) and _STATUS_ONLY_EMBEDDING_ERROR.fullmatch(text):
+        return text
+    return type(exc).__name__
+
+
 class _RetryQueryEncode:
-    """질의 임베딩이 연결 오류·시간 초과·HTTP 5xx(OpenAIEmbedder 가 올리는 RetryableError)로 실패하면 한 번만 다시 부른다
-    (embedding.query_retries: 1, 2026-11-27).
+    """질의 임베딩이 연결 오류·시간 초과·HTTP 5xx·요청 한도 초과(429)(OpenAIEmbedder 가 올리는 RetryableError)로 실패하면
+    한 번만 다시 부른다(embedding.query_retries: 1, 2026-11-27).
 
     - 첫 호출은 받은 인자 그대로 부른다. 첫 호출이 성공하면 요청·벡터·기록이 이 래퍼가 없을 때와 같다.
-    - 첫 호출의 4xx·인증 실패·한도 초과(429)는 OpenAIEmbedder 가 RetrievalError 로 올리므로 다시 부르지 않는다(그대로 올라간다).
+    - 429 는 2026-11-27 공식 1차 제출 2회차(30문항 모두 질의 임베딩 429 → HTTP 500) 뒤 5xx 와 같게 다룬다: 한 번 다시
+      부르고, 그래도 실패하면 retrieve() 가 키워드 검색으로 이어 간다. 기록 사유는 'HTTP 429 (rate_limit_exceeded)' 꼴이다.
+    - 첫 호출의 그 밖의 4xx(400·401·403·404 등 잘못된 요청·인증 실패)는 OpenAIEmbedder 가 RetrievalError 로 올리므로 다시
+      부르지 않는다(그대로 올라간다. 키워드 검색으로 넘어가지도 않는다).
     - delay_s 초 쉰 뒤 다시 부른다. 질문 시간 예산(trace.deadline)이 있으면, 쉰 뒤 남은 시간이 query_timeout_s 의 두 배
       이상일 때만 다시 부른다(다시 부른 호출이 제 한도를 다 써도 생성에 query_timeout_s 이상 남게). 다시 부를 때의 시간 한도는
       그때의 남은 시간으로 새로 잰다.
@@ -693,12 +713,19 @@ class _RetryQueryEncode:
         time.sleep(self.delay_s)
         if "timeout" in kwargs:
             kwargs = {**kwargs, "timeout": self.trace.call_timeout(CONFIG["embedding"]["query_timeout_s"])}
+        # 올리는 오류의 종류(평가 실행기가 답 전체를 다시 할지를 가른다, tracing.RateLimitedError): 두 시도 가운데 연결 오류·
+        # 시간 초과·5xx 가 하나라도 있으면 RetryableError, 429 만 있었으면(429 뒤 4xx·예상 밖 오류 포함) RateLimitedError.
+        rate_limited = isinstance(first, RateLimitedError)
         try:
             return self.encode(texts, **kwargs)
-        except RetryableError:
-            raise
+        except RetryableError as exc:
+            if rate_limited or not isinstance(exc, RateLimitedError):
+                raise
+            # 첫 호출이 연결 오류·5xx, 다시 부른 호출이 429: 첫 오류의 종류로 올린다(429 가 RetrievalError 이던 때와 같다)
+            raise RetryableError(f"{first} (다시 부른 호출: {_retry_failure_label(exc)})", stage="retrieval") from exc
         except Exception as exc:  # noqa: BLE001 - 다시 부른 호출의 4xx(RetrievalError)와 예상 밖 오류(응답 형식 등)
-            raise RetryableError(f"{first} (다시 부른 호출: {exc})", stage="retrieval") from exc
+            error = RateLimitedError if rate_limited else RetryableError
+            raise error(f"{first} (다시 부른 호출: {_retry_failure_label(exc)})", stage="retrieval") from exc
 
 
 class _EncodeOnce:
@@ -1459,7 +1486,7 @@ def retrieve(question: str, found: dict, trace: Trace, *, manual_chunk: dict | N
         encode_kwargs["trace"] = trace
         retries, delay_s = _query_retry_settings()
         if retries:
-            # 연결 오류·시간 초과·5xx 면 한 번 더 부른다(2026-11-27). 첫 호출의 인자는 그대로라 성공하면 요청이 같다.
+            # 연결 오류·시간 초과·5xx·요청 한도 초과(429)면 한 번 더 부른다(2026-11-27). 첫 호출의 인자는 그대로라 성공하면 요청이 같다.
             retry_encode = provider = _RetryQueryEncode(vector.encode, trace, delay_s)
         if cfg.get("query_embedding_cache"):
             path = ROOT / CONFIG["embedding"]["cache_dir"] / "query_embeddings.sqlite3"
@@ -1659,7 +1686,9 @@ def retrieve(question: str, found: dict, trace: Trace, *, manual_chunk: dict | N
         "final_ranking": ranking,
         "final_context_ids": [item["chunk_id"] for item in ranking],
     }
-    if not final and vector_error is not None:
+    # 벡터 검색이 실패했고 보낼 근거가 하나도 없을 때만 오류로 끝낸다. 설명서 키워드 결과가 없어도 꼬리 병합으로 찾은
+    # 브로슈어 근거가 있으면(ranking) 그것으로 이어 간다(2026-11-27, 그 전에는 설명서 목록 final 만 보았다).
+    if not ranking and vector_error is not None:
         raise vector_error
     return ranking
 

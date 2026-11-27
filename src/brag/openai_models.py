@@ -17,10 +17,28 @@ from .generate import (
 from .request_budget import request_timeout_kwargs
 from .models import document_for, primary_document
 from .support_scope import LABEL_MARKS_RE, explicit_feature_scope
-from .tracing import GenerationError, RetrievalError, RetryableError, Trace
+from .tracing import GenerationError, RateLimitedError, RetrievalError, RetryableError, Trace
 
 
 RETRYABLE_HTTP_STATUS = {500, 502, 503, 504}
+# 질의 임베딩만(2026-11-27): 요청 한도 초과(429)도 5xx 처럼 일시 장애로 본다. OpenAIEmbedder 가 RetryableError 로 올려
+# retrieve() 가 한 번 다시 부르고, 그래도 실패하면 키워드 검색으로 이어 간다. 생성은 위 집합 그대로다(429 는 GenerationError).
+EMBEDDING_RETRYABLE_HTTP_STATUS = RETRYABLE_HTTP_STATUS | {429}
+ERROR_CODE = re.compile(r"[a-z0-9_]{1,40}")
+
+
+def http_error_reason(exc) -> str:
+    """HTTP 오류로 실패한 호출의 기록 사유(trace·logs/usage_calls.jsonl 의 reason). 'HTTP <상태 코드>' 이고, 429 일 때만
+    SDK 예외의 짧은 기계 코드(exc.code, 예: rate_limit_exceeded·insufficient_quota)를 괄호로 붙인다:
+    'HTTP 429 (rate_limit_exceeded)'. 코드는 소문자·숫자·밑줄 1~40자일 때만 쓴다. 오류 메시지 본문과 헤더는 키나 조직 ID 가
+    섞일 수 있어 기록하지 않는다."""
+    reason = f"HTTP {exc.status_code}"
+    code = getattr(exc, "code", None)
+    if exc.status_code == 429 and isinstance(code, str) and ERROR_CODE.fullmatch(code):
+        reason += f" ({code})"
+    return reason
+
+
 TRAILING_REFERENCE = re.compile(
     r"[ \t]*(?:\[근거\s+\d+(?:\s*[,·]\s*\d+)*\]|\(근거\s+\d+(?:\s*[,·]\s*\d+)*\)|【\d+】)"
     r"(?=[ \t]*(?:[.,!?。]|$))", re.MULTILINE,
@@ -286,8 +304,13 @@ class OpenAIEmbedder:
             except self.sdk.APIStatusError as exc:
                 if trace is not None:
                     trace.add_embedding_call(self.model, None, None, getattr(exc, "request_id", None),
-                                             reason=f"HTTP {exc.status_code}")
-                if exc.status_code in RETRYABLE_HTTP_STATUS:
+                                             reason=http_error_reason(exc))
+                if exc.status_code in EMBEDDING_RETRYABLE_HTTP_STATUS:
+                    # 5xx 와 요청 한도 초과(429)는 일시 장애로 올린다. 그 밖의 4xx(잘못된 키·요청)는 RetrievalError 그대로다.
+                    # 429 는 RetryableError 의 하위 클래스 RateLimitedError 다: 검색 안에서는 같게 다루고, 평가 실행기만
+                    # 답 전체를 다시 하지 않는다(tracing.RateLimitedError).
+                    if exc.status_code == 429:
+                        raise RateLimitedError(f"OpenAI 임베딩 요청 한도 초과 {exc.status_code}", stage="retrieval") from exc
                     raise RetryableError(f"OpenAI 임베딩 서버 오류 {exc.status_code}", stage="retrieval") from exc
                 raise RetrievalError(f"OpenAI 임베딩 API 오류 {exc.status_code}") from exc
             if trace is not None:
@@ -383,7 +406,8 @@ class OpenAIResponseGenerator:
             trace.add_failed_call(self.model, f"연결·시간 초과: {type(exc).__name__}")
             raise RetryableError(f"OpenAI 생성 연결 오류: {exc}", stage="generation") from exc
         except self.sdk.APIStatusError as exc:
-            trace.add_failed_call(self.model, f"HTTP {exc.status_code}", getattr(exc, "request_id", None))
+            # 기록 사유만 429 에 짧은 코드를 붙인다(2026-11-27). 오류 종류는 그대로다(429 는 아래 GenerationError).
+            trace.add_failed_call(self.model, http_error_reason(exc), getattr(exc, "request_id", None))
             if exc.status_code in RETRYABLE_HTTP_STATUS:
                 raise RetryableError(f"OpenAI 생성 서버 오류 {exc.status_code}", stage="generation") from exc
             raise GenerationError(f"OpenAI 생성 API 오류 {exc.status_code}") from exc
