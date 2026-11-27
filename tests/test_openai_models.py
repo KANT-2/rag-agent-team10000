@@ -236,6 +236,30 @@ class BudgetPromptScopeRule(unittest.TestCase):
         self.assertIn("no_evidence는 질문 주제를 다룬 근거 자체가 없을 때만", BUDGET_SYSTEM_PROMPT)
 
 
+class BrochureDashRule(unittest.TestCase):
+    """'-' 칸 규칙(brochure_dash_rule)은 켜졌고 브로슈어 근거가 있을 때만 붙는다. 기본(꺼짐)은 글자가 그대로다."""
+
+    def _instructions(self, options, document_type):
+        from brag.openai_models import BUDGET_BROCHURE_DASH_RULE  # noqa: F401
+        payload = {"items": [{"topic": "t", "status": "answered", "answer": "a [근거 1]", "used_evidence": [1]}]}
+        response = SimpleNamespace(status="completed", model="m", output_text=json.dumps(payload, ensure_ascii=False),
+                                   usage=SimpleNamespace(input_tokens=1, output_tokens=1))
+        seen = []
+        client = SimpleNamespace(responses=SimpleNamespace(create=lambda **kw: seen.append(kw) or response))
+        context = [{"title": "x", "page_pdf": 1, "page_label": "1", "section_path": [], "applicable_models": [],
+                    "models_source": "document_default", "text": "팩스 -", "document_type": document_type}]
+        OpenAIResponseGenerator("m", client=client, sdk=SDK, budget_context=True, prompt_options=options
+                                ).generate("q", context, [], Trace())
+        return seen[0]["instructions"]
+
+    def test_only_when_on_and_brochure(self):
+        from brag.brochures import BROCHURE_TYPE
+        from brag.openai_models import BUDGET_BROCHURE_DASH_RULE
+        self.assertIn(BUDGET_BROCHURE_DASH_RULE, self._instructions({"brochure_dash_rule": True}, BROCHURE_TYPE))
+        self.assertNotIn(BUDGET_BROCHURE_DASH_RULE, self._instructions({}, BROCHURE_TYPE))
+        self.assertNotIn(BUDGET_BROCHURE_DASH_RULE, self._instructions({"brochure_dash_rule": True}, "manual"))
+
+
 class CrossManualScopeSummary(unittest.TestCase):
     """잉크젯 절의 적용 모델 목록에 레이저 모델이 없다고 '미지원'으로 표시하지 않는다 (2026-11-25 PC-FAX 오답)."""
 
