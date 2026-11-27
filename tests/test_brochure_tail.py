@@ -19,7 +19,8 @@ tests/test_brochure_pipeline.py 와 같은 가짜 조각(설명서·가이드·�
 7. 질문 모델이 없는 브로슈어 청크는 꼬리 후보·근거·프롬프트·인용 어디에도 없다(채널마다 k + len(drop) 개를 찾고 뺌).
 8. 7쪽 행 근거가 6쪽 각주를 가져가고, 인용·API evidence 에 7쪽·6쪽이 나간다(근거 번호가 브로슈어 근거를 가리킨다).
 9. API 가 HTTP 200 이고 evidence·retrieved_chunk_ids 에 브로슈어가 나간다. warmup 은 꼬리 색인만 만든다.
-10. 끄면 브로슈어 파일·configs/brochures.yaml·꼬리 색인을 열지 않는다. 켜도 브로슈어로 보내지 않는 질문은 끈 때와 같다.
+10. 끄면 브로슈어 파일·configs/brochures.yaml·꼬리 색인을 열지 않는다(budget·standard profile 모두). 켜도 브로슈어로
+    보내지 않는 질문은 끈 때와 같다.
 11. 설명서 벡터 검색이 실패하면 꼬리는 키워드 채널만 쓴다(임베딩을 다시 부르지 않는다).
 """
 from __future__ import annotations
@@ -159,11 +160,12 @@ class Settings(unittest.TestCase):
             with self.subTest(search), self.assertRaises(ValueError) as caught:
                 self.settings({**REAL["search"], **search})
             self.assertIn(key, str(caught.exception))
-        # 경계값은 받는다
+        # 경계값은 받는다(asked_model_cells: false 도 파일 값 그대로 돌려준다)
         edge = self.settings({**REAL["search"], "merge": "tail", "tail_k": 1, "tail_contexts": 0,
-                              "tail_mode": "append", "tail_min_words": 0})
+                              "tail_mode": "append", "tail_min_words": 0, "asked_model_cells": False})
         self.assertEqual((edge["merge"], edge["tail_k"], edge["tail_contexts"], edge["tail_mode"], edge["tail_min_words"]),
                          ("tail", 1, 0, "append", 0))
+        self.assertIs(edge["asked_model_cells"], False)
 
     def test_bad_value_stops_server_only_when_on(self):
         from fastapi.testclient import TestClient
@@ -626,20 +628,24 @@ class TailOffAndFallback(unittest.TestCase):
 
         guarded = ("_bm25_brochures", "_spec_bm25_brochures", "_vector_brochures", "_brochure_tail",
                    "_generate_with_brochure_tail", "_bm25_all", "_spec_bm25_all", "_vector_all")
-        runs = []
-        for guard in (True, False):
-            with Box(False), ExitStack() as stack:
-                if guard:
-                    stack.enter_context(patch.object(op, "load_chunks", side_effect=load))
-                    stack.enter_context(patch.object(B, "_config", side_effect=no_config))
-                    for name in guarded:
-                        stack.enter_context(patch.object(op, name, side_effect=AssertionError(name)))
-                for question in (Q_T830, Q_BOTH, UNROUTED[0]):
-                    result, trace, requests, queries = run(question)
-                    self.assertFalse([key for key in trace.retrieval if key.startswith("brochure")])
-                    self.assertFalse(any("_bro_" in cid for cid in all_ids(trace)))
-                    runs.append(dumps([result, trace.retrieval, requests, queries]))
-        self.assertEqual(runs[:3], runs[3:])
+        # budget(저장소 기본)와 standard(budget 이 아닌 profile 의 보내기 자리)를 모두 지난다
+        for profile in ("budget", "standard"):
+            runs = []
+            for guard in (True, False):
+                with self.subTest(profile=profile, guard=guard), Box(False), ExitStack() as stack:
+                    stack.enter_context(patch.dict(op.CONFIG["generation"], context_profile=profile))
+                    if guard:
+                        stack.enter_context(patch.object(op, "load_chunks", side_effect=load))
+                        stack.enter_context(patch.object(B, "_config", side_effect=no_config))
+                        for name in guarded:
+                            stack.enter_context(patch.object(op, name, side_effect=AssertionError(name)))
+                    for question in (Q_T830, Q_BOTH, UNROUTED[0]):
+                        result, trace, requests, queries = run(question)
+                        self.assertTrue(requests)
+                        self.assertFalse([key for key in trace.retrieval if key.startswith("brochure")])
+                        self.assertFalse(any("_bro_" in cid for cid in all_ids(trace)))
+                        runs.append(dumps([result, trace.retrieval, requests, queries]))
+            self.assertEqual(runs[:3], runs[3:], profile)
 
     def test_vector_failure_leaves_keyword_tail(self):
         with Box(True, search=TAIL):
