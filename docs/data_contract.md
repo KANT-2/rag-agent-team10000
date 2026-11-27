@@ -317,7 +317,7 @@ PDF 101쪽의 표를 설명하기 위해 PDF 100쪽의 모델 적용 범위 안�
   - `timeout`: 60초 초과
 - 재시도는 네트워크·5xx 오류(`RetryableError`)에 한해 1회. 재시도 시간·토큰·비용도 합산한다.
 - `cost`는 파이프라인이 준 값이 없으면 `configs/eval.yaml`의 단가로 계산한다. 단가가 없으면 `null`(미산정)이다.
-- `embedding_calls`(2026-11-26 추가)는 질의 임베딩 호출(`Trace.add_embedding_call`)이다. `tokens`·`cost`·`calls`에는 넣지 않는다(공식 usage는 생성 호출만 합산). 실패한 호출은 `reason`이 있고 토큰은 `null`이다. 질문 임베딩 캐시가 적중해 호출하지 않았으면 빈 목록이다. 지표(`metrics.json`의 `usage`)에는 `embedding_calls`·`embedding_input_tokens`·`embedding_calls_without_usage`로 센다. 이 필드가 없는 이전 실행은 0이 아니라 `null`(미기록)로 둔다.
+- `embedding_calls`(2026-11-26 추가)는 질의 임베딩 호출(`Trace.add_embedding_call`)이다. `tokens`·`cost`·`calls`에는 넣지 않는다(공식 usage는 생성 호출만 합산). 실패한 호출은 `reason`이 있고 토큰은 `null`이다. 질의 임베딩을 한 번 더 부른 질문(2026-11-27, 6절)은 시도마다 한 항목이다. 질문 임베딩 캐시가 적중해 호출하지 않았으면 빈 목록이다. 지표(`metrics.json`의 `usage`)에는 `embedding_calls`·`embedding_input_tokens`·`embedding_calls_without_usage`로 센다. 이 필드가 없는 이전 실행은 0이 아니라 `null`(미기록)로 둔다.
 - `failed_calls`(2026-11-26 추가)는 usage를 받지 못한 생성 호출(연결 오류·시간 초과·HTTP 오류·usage 누락, `Trace.add_failed_call`)이다. `reason`에 사유를 남기고 `tokens`·`cost`·`calls`에는 넣지 않는다(공지 11/25: 0으로 보지 않고 누락 사유를 기록). 재시도 전 실패도 남는다. 지표 `usage`에는 `failed_generation_calls`·`questions_with_failed_calls`로 세고, 이 필드가 없는 이전 실행은 `null`(미기록)이다.
 - 지표 계산(`scripts/score_run.py`)은 이 파일과 `retrieval.jsonl`을 읽는다. Hit@k는 `retrieval.jsonl`의 순위 목록을 쓴다. 우선순위는 `reranked` → `fused` → `vector` → `bm25`이며, chunk_id의 쪽 번호를 정답 근거 쪽과 비교한다.
 
@@ -341,6 +341,7 @@ RAG League 공지 #725·#727(2026-11-25)의 "호출별 공급자 요청 ID·호�
   - `kind: "generation"`, `usage_received: true` — 생성 모델(gpt-6-luna) 호출. Agent API `usage` 합계에 들어가는 호출이다.
   - `kind: "generation"`, `usage_received: false` — usage 를 받지 못한 생성 호출(연결 오류·시간 초과·HTTP 오류·usage 누락). `reason`에 사유. 합계에 넣지 않는다.
   - `kind: "embedding"` — 질의 임베딩 호출(text-embedding-3-small, 과금). Agent API `usage`는 생성 모델만 받으므로 합계에 넣지 않고 로그에만 남긴다. 실패하면 `usage_received: false`와 `reason`.
+    연결 오류·시간 초과·5xx 로 실패해 한 번 더 부르면(`embedding.query_retries`, 2026-11-27) 두 시도가 각각 한 줄이다(`embedding_index` 1 = 실패, 2 = 다시 부른 호출). 실패한 시도는 지우지 않는다. 그 질문의 검색 기록(`Trace.retrieval`, 평가 실행기는 `retrieval.jsonl`)에는 `vector_retries: 1`이 남고, 다시 부른 호출도 실패해 키워드 검색만 썼으면 `vector_fallback: true`다.
   - `retrieval.query_embedding_cache`를 켜면 질의 벡터는 Git에서 제외한 `indexes/query_embeddings.sqlite3`에 저장된다. 키는 임베딩 입력 원문·모델·벡터 차원·출력 정규화 버전을 해시하며 질의 원문은 DB에 저장하지 않는다. 캐시 적중으로 생략한 호출은 공급자 호출 로그에 추가하지 않는다. 생성 호출 및 응답의 답변 캐시 표시(`cache_hit`)는 기존 방식으로 기록한다.
   - 서버 시작 때 청크 색인을 만드는 임베딩(`build_official_index.py`, `warmup`)은 평가 요청이 아니라서 범위 밖이다.
 - **필드**

@@ -37,6 +37,12 @@ embedding:
   batch_size: 128
   cache_dir: indexes
   query_timeout_s: 12
+  # 질의 임베딩이 연결 오류·시간 초과·5xx 로 실패하면 query_retry_delay_s 초 뒤 한 번 더 부른다(2026-11-27, 0 = 다시 부르지
+  # 않음 = 그 전과 같음). 4xx·인증·한도 초과(429)는 다시 부르지 않는다. 남은 질문 시간이 query_timeout_s 의 두 배보다 적으면
+  # 다시 부르지 않는다. 시도마다 usage 로그에 한 줄씩 남고, 두 번 다 실패하면 지금처럼 키워드 검색만으로 이어 간다.
+  # 첫 호출이 성공하면 요청은 바뀌지 않는다. 6차 실제 API(565037a)에서 연결 오류 1건이 벡터 없이 답한 일이 계기다.
+  query_retries: 1
+  query_retry_delay_s: 0.5
 retrieval:
   # true이면 실제 질의 입력별 벡터를 indexes/query_embeddings.sqlite3에 보관한다. 생성 호출은 매번 수행한다.
   query_embedding_cache: false
