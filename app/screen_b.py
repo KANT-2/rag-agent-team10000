@@ -40,7 +40,8 @@ DOC_NAME = {
     "BRO-INKJET-T830": "잉크젯 제품 브로슈어",          # 제품 브로슈어(공지 #735, include_brochure_documents 를 켰을 때)
     "BRO-LASER-L2805": "흑백 레이저 제품 브로슈어",
 }
-DOC_ID = {"inkjet_ko": "MAN-INKJET-CVT830", "laser_ko": "MAN-LASER-CVL2508"}
+DOC_ID = {"inkjet_ko": "MAN-INKJET-CVT830", "laser_ko": "MAN-LASER-CVL2508",
+          "inkjet_bro_ko": "BRO-INKJET-T830", "laser_bro_ko": "BRO-LASER-L2805"}   # 문항 파일의 내부 ID → 공식 ID
 EXAMPLES = {
     "정답형 · 사양 조회": "HL-L2464DW의 기본 메모리 용량은 얼마인가요?",
     "미지원 기능 질문": "MFC-L2805DW에 NFC(카드 인증) 기능이 있나요?",
@@ -53,6 +54,7 @@ QUESTION_SETS = {
     "공개 개발 10": "eval/dev_questions.jsonl",
     "연습용 50": "eval/extended_questions.jsonl",
     "시험용 40": "eval/heldout_questions.jsonl",
+    "브로슈어 20": "eval/brochure_1126_questions.jsonl",   # 브로슈어(Day-5)를 켠 서버에서 쓴다
 }
 
 
