@@ -232,8 +232,14 @@ BUDGET_BROCHURE_RULE = (
     "지정하지 않았는데 설명서와 브로슈어 값이 다르면 설명서 값을 먼저 쓰고 '브로슈어 표기: …'를 덧붙이세요(같으면 한 번만). "
     "값에 붙은 '최대'·'약'·'~까지'와 각주의 측정 조건은 빼거나 바꾸지 말고 함께 쓰세요. 표의 모델 열 값이 소개 문구보다 "
     "우선합니다. 브로슈어 표에 모델이 없다는 것만으로 미지원이라고 하지 마세요.")
+# '-' 칸 규칙(2026-11-27, generation.budget_prompt.brochure_dash_rule, 기본 꺼짐, 시험 중): 브로슈어 사양표의 칸이 '-'이면
+# 그 모델에 그 기능이 없다고 답하게 한다. 표에 행 자체가 없는 경우는 단정하지 않는다(기존 규칙 그대로).
+BUDGET_BROCHURE_DASH_RULE = (
+    "\n브로슈어 사양표에서 질문 모델의 칸 값이 '-'이면 그 모델에는 그 기능이 없다는 뜻이므로 "
+    "'해당 기능 없음(표에 -)'이라고 쓰세요. 표에 그 항목의 행 자체가 없으면 이 규칙을 쓰지 마세요.")
 # generation.budget_prompt 의 키(모두 false 면 지금과 같은 글자를 보낸다).
-BUDGET_PROMPT_OPTIONS = ("short_headers", "minimal_no_context", "complete_answers", "scope_crossref")
+BUDGET_PROMPT_OPTIONS = ("short_headers", "minimal_no_context", "complete_answers", "scope_crossref",
+                         "brochure_dash_rule")
 
 
 class OpenAIEmbedder:
@@ -345,6 +351,8 @@ class OpenAIResponseGenerator:
                 system += BUDGET_COMPLETE_RULE   # 근거 없는 거부 호출에는 붙이지 않는다(출력을 쓰지 않음)
             if self.budget_context and any(is_brochure(context) for context in contexts):
                 system += BUDGET_BROCHURE_RULE   # 브로슈어 근거를 보낼 때만(2026-11-26)
+                if self.prompt_options.get("brochure_dash_rule"):
+                    system += BUDGET_BROCHURE_DASH_RULE
             items = BUDGET_ITEM_INSTRUCTIONS if self.budget_context else ANSWER_ITEMS_INSTRUCTIONS
             instructions = system + (items if item_output else "")
             if not contexts and self.prompt_options.get("minimal_no_context"):
