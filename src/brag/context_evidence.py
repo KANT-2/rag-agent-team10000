@@ -58,6 +58,17 @@ def build_page_contexts_with_brochure_hits(
     return result
 
 
+def _merge_in_document_order(existing: list[str], added: list[str], pos: dict) -> list[str]:
+    """기존 ID 순서는 그대로 두고, 더할 ID 를 문서 위치(pos) 순서에 맞는 자리에 끼워 넣는다.
+    render_page_context 는 받은 ID 순서대로 글을 이으므로, 뒤에 붙이기만 하면 이미 있던 2·3단계 뒤에
+    1단계가 오는 식으로 절차가 뒤섞인다(2026-11-27 PR #67 리뷰). 위치를 모르는 기존 ID 는 그 자리에 둔다."""
+    result = list(existing)
+    for cid in sorted((c for c in dict.fromkeys(added) if c not in result), key=pos.__getitem__):
+        at = next((i for i, other in enumerate(result) if pos.get(other, -1) > pos[cid]), len(result))
+        result.insert(at, cid)
+    return result
+
+
 def supplement_same_page_procedure(
     contexts: list[dict], by_id: dict, index: PageIndex, model: str,
     limit_chars: int, render: RenderOptions,
@@ -101,7 +112,7 @@ def supplement_same_page_procedure(
         missing = [c for c in candidates if c["chunk_id"] not in have]
         if not missing or sum(len(c["text"]) for c in missing) > limit_chars:
             continue
-        ids = list(dict.fromkeys([*context["context_chunk_ids"], *(c["chunk_id"] for c in missing)]))
+        ids = _merge_in_document_order(context["context_chunk_ids"], [c["chunk_id"] for c in missing], index.pos)
         updated = {**context, "context_chunk_ids": ids,
                    "citation_chunk_ids": list(dict.fromkeys(
                        [*(context.get("citation_chunk_ids") or [context["chunk_id"]]), *ids]))}

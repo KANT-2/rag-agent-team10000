@@ -47,6 +47,17 @@ class ProcedureEvidence(unittest.TestCase):
         self.assertEqual(self.context, original)
         self.assertEqual(self.supplement(contexts=result), result)
 
+    def test_missing_earlier_step_is_inserted_in_document_order(self):
+        # 앞선 줄이기·맞는 청크 더하기로 2·3단계만 남고 1단계가 빠진 묶음: 1단계를 뒤가 아니라 제자리에 넣는다.
+        steps = [chunk("s1", "표제\n1. 시험 덮개를 여십시오."), chunk("s2", "표제\n2. 시험 원본을 넣으십시오."),
+                 chunk("s3", "표제\n3. 시험 덮개를 닫으십시오.")]
+        context = {**self.row, "context_chunk_ids": ["row", "s2", "s3"], "citation_chunk_ids": ["row", "s2", "s3"]}
+        result = self.supplement([self.row, *steps], [context])
+        self.assertEqual(result[0]["context_chunk_ids"], ["row", "s1", "s2", "s3"])
+        text = result[0]["text"]
+        self.assertLess(text.index("1. 시험 덮개를 여십시오."), text.index("2. 시험 원본을 넣으십시오."))
+        self.assertLess(text.index("2. 시험 원본을 넣으십시오."), text.index("3. 시험 덮개를 닫으십시오."))
+
     def test_keeps_existing_footnote_sources_and_context_numbers(self):
         note = chunk("note", "표제\n주1) 시험 주의사항")
         context = {**self.context, "citation_chunk_ids": ["row", "note"], "footnote_chunk_ids": ["note"]}
