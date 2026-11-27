@@ -1,0 +1,6 @@
+# 공식 기본 설정은 유지하고 이 후보의 두 값만 바꿔 검증한다.
+validation_config: configs/retrieval_validation.yaml
+output_dir: runs/1127_mixed_evidence
+retrieval:
+  context_brochure_min_hits: 3
+  context_same_page_procedure_chars: 600
