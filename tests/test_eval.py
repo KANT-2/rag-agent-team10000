@@ -152,6 +152,48 @@ class ComputeDenominators(unittest.TestCase):
 class Runner(unittest.TestCase):
     Q = {"question_id": "r1", "question": "테스트", "type": "spec", "target_models": ["DCP-T530DW"]}
 
+    def test_embedding_calls_recorded_apart_from_generation_usage(self):
+        def fn(question, trace):
+            trace.add_embedding_call("emb", 7, 7, "req_emb")
+            trace.add_embedding_call("emb", None, None, reason="연결·시간 초과: Timeout")
+            trace.add_call("m", 10, 2, cost_usd=0.001)
+            return {"status": "answered", "answer": "ok", "citations": []}
+        a, _ = run_one(fn, self.Q, timeout_s=5)
+        self.assertEqual([c["request_id"] for c in a["embedding_calls"]], ["req_emb", None])
+        self.assertEqual((a["tokens"]["total"], len(a["calls"])), (12, 1))  # 임베딩은 공식 usage 합계에 넣지 않음
+        u = M.usage_stats([a])
+        self.assertEqual((u["embedding_calls"], u["embedding_input_tokens"], u["embedding_calls_without_usage"]), (2, 7, 1))
+        self.assertEqual(u["total_tokens"], 12)
+
+    def test_failed_generation_call_recorded_with_reason_and_not_counted(self):
+        state = {"n": 0}
+
+        def fn(question, trace):
+            state["n"] += 1
+            if state["n"] == 1:
+                trace.add_failed_call("m", "HTTP 503", "req_fail")
+                raise RetryableError("503")
+            trace.add_call("m", 10, 2, cost_usd=0.001)
+            return {"status": "answered", "answer": "ok", "citations": []}
+        a, _ = run_one(fn, self.Q, timeout_s=5, max_retries=1)
+        self.assertEqual((a["status"], a["attempts"]), ("answered", 2))
+        self.assertEqual([(c["reason"], c["request_id"]) for c in a["failed_calls"]], [("HTTP 503", "req_fail")])
+        self.assertEqual((a["tokens"]["total"], len(a["calls"])), (12, 1))  # 실패 호출은 토큰 합계에 넣지 않음
+        ok, _ = run_one(lambda q, t: {"status": "answered", "answer": "ok", "citations": []}, dict(self.Q, question_id="r2"),
+                        timeout_s=5)
+        u = M.usage_stats([a, ok])
+        self.assertEqual((u["failed_generation_calls"], u["questions_with_failed_calls"]), (1, ["r1"]))
+        self.assertIsNone(M.usage_stats([a, ans("o1")])["failed_generation_calls"])  # 옛 기록이 섞이면 미기록
+
+    def test_no_embedding_call_is_zero_but_old_run_is_unrecorded(self):
+        a, _ = run_one(lambda q, t: {"status": "answered", "answer": "ok", "citations": []}, self.Q, timeout_s=5)
+        self.assertEqual(a["embedding_calls"], [])
+        self.assertEqual(M.usage_stats([a])["embedding_calls"], 0)
+        old = ans("o1")  # embedding_calls 필드가 없는 옛 기록
+        self.assertIsNone(M.usage_stats([old])["embedding_calls"])
+        self.assertIsNone(M.usage_stats([a, old])["embedding_calls"])
+        self.assertIsNone(M.usage_stats([])["embedding_calls"])
+
     def test_success(self):
         def fn(question, trace):
             trace.add_call("m", 10, 2, cost_usd=0.001)
