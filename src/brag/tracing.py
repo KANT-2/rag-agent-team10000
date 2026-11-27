@@ -34,6 +34,8 @@ class RetryableError(Exception):
     """네트워크 오류 또는 HTTP 5xx. 발제문 기준으로 1회만 재시도한다.
 
     stage 는 "retrieval" 또는 "generation". 재시도 후에도 실패하면 "<stage>_error" 상태가 된다.
+    공식 경로의 질의 임베딩은 요청 한도 초과(429)도 이 예외로 올린다(2026-11-27, openai_models.OpenAIEmbedder).
+    생성 호출의 429 는 GenerationError 그대로다.
     """
 
     def __init__(self, message: str = "", stage: str = "generation"):

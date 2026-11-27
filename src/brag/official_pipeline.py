@@ -658,11 +658,14 @@ def _query_retry_settings() -> tuple[int, float]:
 
 
 class _RetryQueryEncode:
-    """질의 임베딩이 연결 오류·시간 초과·HTTP 5xx(OpenAIEmbedder 가 올리는 RetryableError)로 실패하면 한 번만 다시 부른다
-    (embedding.query_retries: 1, 2026-11-27).
+    """질의 임베딩이 연결 오류·시간 초과·HTTP 5xx·요청 한도 초과(429)(OpenAIEmbedder 가 올리는 RetryableError)로 실패하면
+    한 번만 다시 부른다(embedding.query_retries: 1, 2026-11-27).
 
     - 첫 호출은 받은 인자 그대로 부른다. 첫 호출이 성공하면 요청·벡터·기록이 이 래퍼가 없을 때와 같다.
-    - 첫 호출의 4xx·인증 실패·한도 초과(429)는 OpenAIEmbedder 가 RetrievalError 로 올리므로 다시 부르지 않는다(그대로 올라간다).
+    - 429 는 2026-11-27 공식 1차 제출 2회차(30문항 모두 질의 임베딩 429 → HTTP 500) 뒤 5xx 와 같게 다룬다: 한 번 다시
+      부르고, 그래도 실패하면 retrieve() 가 키워드 검색으로 이어 간다. 기록 사유는 'HTTP 429 (rate_limit_exceeded)' 꼴이다.
+    - 첫 호출의 그 밖의 4xx(400·401·403·404 등 잘못된 요청·인증 실패)는 OpenAIEmbedder 가 RetrievalError 로 올리므로 다시
+      부르지 않는다(그대로 올라간다. 키워드 검색으로 넘어가지도 않는다).
     - delay_s 초 쉰 뒤 다시 부른다. 질문 시간 예산(trace.deadline)이 있으면, 쉰 뒤 남은 시간이 query_timeout_s 의 두 배
       이상일 때만 다시 부른다(다시 부른 호출이 제 한도를 다 써도 생성에 query_timeout_s 이상 남게). 다시 부를 때의 시간 한도는
       그때의 남은 시간으로 새로 잰다.
@@ -1459,7 +1462,7 @@ def retrieve(question: str, found: dict, trace: Trace, *, manual_chunk: dict | N
         encode_kwargs["trace"] = trace
         retries, delay_s = _query_retry_settings()
         if retries:
-            # 연결 오류·시간 초과·5xx 면 한 번 더 부른다(2026-11-27). 첫 호출의 인자는 그대로라 성공하면 요청이 같다.
+            # 연결 오류·시간 초과·5xx·요청 한도 초과(429)면 한 번 더 부른다(2026-11-27). 첫 호출의 인자는 그대로라 성공하면 요청이 같다.
             retry_encode = provider = _RetryQueryEncode(vector.encode, trace, delay_s)
         if cfg.get("query_embedding_cache"):
             path = ROOT / CONFIG["embedding"]["cache_dir"] / "query_embeddings.sqlite3"

@@ -3021,3 +3021,36 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
 - 검증(실측, 저장 벡터·가짜 생성기): 전체 테스트 `Ran 693 tests ... OK`, eval 428문항 오류 0. 1차 커밋 `a4f1a66` 대비 요청이 바뀐 문항 177개, 요청 글자 −3.35%(#66 감소 + #67 증가).
 - 이날 2차 후보로 시험하고 버린 것(실측, 136문항×2, 블라인드): 결론 규칙(+0.4, 9문항 하락), 브로슈어 기능 행 규칙(+1.1, 브로슈어 문항 변화 없음), 지시문 줄이기(±0, 토큰 −0.6%). 코드는 로컬 브랜치 `exp/1127-conclude-rule`, `exp/1127-2nd-prompt-tweaks`에만 있다.
 - 다음: 서버 PC를 새 main으로 재시작(브로슈어 조각·색인 확인, `BRAG_OFFICIAL_*` 비우기) → 사전 테스트 → 2차 제출(22:00 전). 2차 결과에서 False Answer를 함께 본다.
+
+### 2026-11-27 16:58 KST — Claude (요청: 안중섭) · 질의 임베딩 429(요청 한도 초과)도 한 번 다시 부르고 키워드 검색으로 이어 감 (브랜치 `fix/1127-embedding-retry`, PR #65, `ab1ee56` 위, 푸시 안 함)
+
+- 무슨 일이 있었나(출처: 공식 서버의 `logs/usage_calls.jsonl`. 요청자가 전해 준 내용을 옮겼고, 이 작업에서 그 로그 파일을 다시 열지는 않았다): 오늘 공식 1차 제출(서버 `main` `a4f1a66`)의 2회차 30문항이 모두 실패했다. 14:30:00~14:30:10 KST 사이 30문항 전부에서 질의 임베딩(text-embedding-3-small) 호출이 HTTP 429(요청 한도 초과)로 거절됐고, 서버는 문항마다 HTTP 500 으로 답했다. 포털이 문항마다 곧바로 한 번 다시 보냈지만 또 429 였다. 생성 호출은 한 번도 하지 않았다. 두 시간 뒤 시험은 정상이었다. 공용 키의 일시적인 요청 한도로 보인다(추정, 원인은 확인하지 못함).
+- 왜 질문이 통째로 실패했나(코드 확인, `ab1ee56`): `OpenAIEmbedder`(`src/brag/openai_models.py`)는 연결 오류·시간 초과·HTTP 500/502/503/504 만 `RetryableError` 로 올리고, 429 를 포함한 나머지 HTTP 오류는 `RetrievalError` 로 올렸다. `retrieve()`(`src/brag/official_pipeline.py`)는 `RetryableError` 만 잡아 키워드 검색(BM25)으로 이어 간다. 그래서 429 는 키워드 검색으로 넘어가지 못하고 질문이 오류로 끝났다. PR #65 의 한 번 다시 부르기도 `RetryableError` 만 대상이라 429 에는 듣지 않았다.
+- 바꾼 것(정해진 동작대로, 새 설계 없음):
+  - `src/brag/openai_models.py`: 질의 임베딩의 429 를 5xx 처럼 `RetryableError(stage="retrieval")` 로 올린다(`EMBEDDING_RETRYABLE_HTTP_STATUS` = 기존 5xx + 429). 그래서 `embedding.query_retries: 1` 이면 0.5초 뒤 한 번 다시 부르고(남은 시간 조건은 그대로), 또 실패하면 키워드 검색으로 이어 간다(`vector_fallback: true`). `query_retries: 0` 이면 바로 키워드 검색으로 간다. 그 밖의 4xx(400·401·403·404·422)는 그대로 `RetrievalError` 다(다시 부르지 않고 키워드 검색으로도 가지 않는다). 생성 쪽 집합 `RETRYABLE_HTTP_STATUS` 는 건드리지 않았다.
+  - 같은 파일 `http_error_reason()`: 실패 기록의 사유. 429 이고 SDK 예외에 짧은 코드(`exc.code`, 소문자·숫자·밑줄 1~40자)가 있으면 `HTTP 429 (rate_limit_exceeded)` 처럼 괄호로 붙인다. 코드가 없거나 형식이 다르면 `HTTP 429` 만 남긴다. 오류 메시지 본문·헤더는 남기지 않는다. 임베딩과 생성의 실패 기록 두 곳에서 쓴다(생성은 기록 사유만 바뀌고 동작은 그대로다).
+  - `src/brag/official_pipeline.py`(`_RetryQueryEncode` 설명·주석만), `src/brag/tracing.py`(`RetryableError` 설명 두 줄), `configs/official.yaml`(주석만, 값은 그대로), `docs/data_contract.md`(4절 재시도 설명, 6절 reason 형식 표), `docs/team_agent_api_v2.md`.
+  - `tests/test_query_embedding_retry.py`: 21개 → 45개. "429 는 다시 부르지 않는다"던 시험을 새 규칙으로 바꾸고, 나머지 4xx 는 다시 부르지 않고 키워드 검색으로도 가지 않는다는 것을 더 엄하게 확인한다.
+- 동작(실측, 오프라인. 실제 `OpenAIEmbedder`·`retrieve()`·공식 API 에 가짜 클라이언트. 앞은 `ab1ee56` 사본, 뒤는 이 변경):
+  - 임베딩 429 한 번 뒤 성공: `RetrievalError`(질문 실패, 호출 1번) → 한 번 다시 불러 벡터 사용(호출 2번, 기록 2줄, 순위는 첫 호출 성공과 같음).
+  - 임베딩이 내내 429, `query_retries: 1`: `RetrievalError`, 공식 API HTTP 500 → 키워드 검색으로 답함, 공식 API HTTP 200(임베딩 호출 2번, 기록 2줄 모두 `HTTP 429 (rate_limit_exceeded)`, `vector_fallback: true`, `vector_retries: 1`).
+  - 임베딩이 내내 429, `query_retries: 0`: `RetrievalError` → 호출 1번 뒤 키워드 검색.
+  - 브로슈어 꼬리 병합(`_EncodeOnce`): 설명서 검색이 키워드 검색으로 넘어간 뒤 브로슈어 검색은 임베딩을 다시 부르지 않는다(키워드 채널만). 질문당 임베딩 호출은 `query_retries: 1` 이면 2번, `0` 이면 1번. 오류 없이 끝나고 `vector_fallback: true` 가 남는다.
+  - 400·401·403·404·422: 앞뒤 모두 `RetrievalError`, 호출 1번, 키워드 검색 안 함(변화 없음).
+  - 생성 429: 앞뒤 모두 `GenerationError`, 다시 부르지 않음, 공식 API HTTP 500, 평가 실행기 `generation_error`(시도 1번). 기록 사유만 `HTTP 429` → `HTTP 429 (rate_limit_exceeded)`.
+  - 키워드 검색 결과도 없는 질문의 429: `RetrievalError` → `RetryableError`(검색 단계, 오류 글에 본문 없음). 평가 실행기는 앞에서는 답을 다시 하지 않았고(`retrieval_error`, 시도 1번), 이제는 답 전체를 한 번 다시 한 뒤 `retrieval_error` 로 끝난다(시도 2번, 임베딩 호출 4번). 공식 API 는 어떤 예외든 HTTP 500 으로 답하므로 이 경우는 앞뒤 같다(코드 확인, 이 경우만 따로 돌리지는 않음).
+- `OpenAIEmbedder` 의 다른 호출자(실측, 내내 429 인 가짜 클라이언트): 조각 색인 만들기(`VectorRetriever` 생성자 = `warmup()`·`scripts/build_official_index.py`), `build_shard`(`scripts/build_incremental_index.py`), 질의 캐시(`scripts/check_vector_incremental.py`·`scripts/validate_retrieval.py`) 모두 앞뒤 똑같이 1번 부르고 멈추며 파일을 남기지 않는다. 바뀐 것은 오류 이름(`RetrievalError` → `RetryableError`)과 기록 사유뿐이다. 다시 부르기는 `retrieve()` 안에만 있어서 색인 만들기는 다시 부르지 않는다. 세 스크립트는 `except Exception` 으로 잡아 보고서의 `error_type` 글자만 달라진다.
+- 검증과 실제 결과(실측):
+  - 전체 단위 테스트 `python -B -m unittest discover -s tests`: `ab1ee56` 665개 OK → 689개 OK.
+  - 새 시험 파일을 `ab1ee56` 코드 사본에 돌리면 45개 중 21개가 실패한다(하위 시험까지 세는 unittest 표시로는 실패 11·오류 27. 예: 공식 API `500 != 200`, `RetrievalError: OpenAI 임베딩 API 오류 429`). 즉 시험이 예전 동작을 잡는다.
+  - 변이 9개(임베딩 429 를 집합에서 뺌, 401 도 다시 부름, 모든 상태 코드에 코드 붙임, 코드 형식 검사를 부분 일치로, 길이 제한 없앰, 생성 429 도 `RetryableError`, 생성 사유에 코드 안 붙임, 키워드 검색으로 넘어간 뒤 브로슈어 검색이 임베딩을 부름, 오류 본문을 사유에 넣음)를 새 시험이 모두 잡았다.
+  - 첫 임베딩 호출이 성공할 때: `ab1ee56` 사본과 이 변경에서 임베딩 요청·벡터·순위·생성 요청(프롬프트)·Trace·사용량 로그 줄을 찍어 비교했다(`called_at` 만 뺌). 가짜 조각으로 만든 11개 경우(`retrieve()` 2, 벡터 2, 브로슈어 꼬리 병합을 켠 `answer()` 7문항) 88,889바이트가 바이트 단위로 같다. 실제 조각·실제 질문으로는 돌리지 않았다.
+  - `configs/official.yaml` 을 읽은 값은 `ab1ee56` 과 같다(주석만 바뀜).
+  - 실제 API: 미실행(네트워크·키 사용 없음). 실제 SDK 의 429 예외에 `code` 가 어떤 값으로 오는지는 설치된 SDK 코드(`openai` 2.54.0 의 `APIError.code`)로만 확인했다.
+- 미해결:
+  - 요청 한도에 걸린 원인은 모른다(같은 공용 키를 누가 썼는지 확인 못 함).
+  - 생성 호출의 429 는 다시 부르지 않는다(팀 결정: 생성 다시 부르기는 평가 실행기의 일). 요청 한도가 생성까지 막으면 그 질문은 지금도 HTTP 500 이다.
+  - 오늘처럼 429 가 10초 넘게 이어지면 0.5초 뒤 다시 불러도 또 429 일 가능성이 크다(추정). 그때는 키워드 검색만으로 답하므로 질문은 살지만 벡터 검색 없이 찾은 근거라 검색 품질은 내려갈 수 있다(얼마나 내려가는지는 이번에 재지 않음).
+  - `insufficient_quota`(잔액 부족)도 429 라 똑같이 키워드 검색으로 조용히 넘어간다. 사용량 로그의 `HTTP 429 (insufficient_quota)` 와 `vector_fallback: true` 로만 보인다.
+  - 위 "현재 상태 스냅샷"의 11:40 줄은 아직 "429 는 다시 부르지 않는다"고 적혀 있다. 앞 기록을 고치지 말라는 요청에 따라 그대로 두었다.
+- 다음: 팀 리뷰 → 안중섭이 정하면 머지 → PC 공식 서버를 새 커밋으로 다시 켜기. 제출 중에는 공용 키로 다른 API 호출(실험·평가)을 하지 않는다.
