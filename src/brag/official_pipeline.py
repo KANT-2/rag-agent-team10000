@@ -158,8 +158,19 @@ def _validate_budget_prompt(cfg: dict) -> None:
             f"generation.budget_prompt 는 {', '.join(BUDGET_PROMPT_OPTIONS)} 의 boolean 만 가질 수 있습니다: {options!r}")
 
 
+def _validate_embedding_config(cfg: dict) -> None:
+    """embedding.query_retries(질의 임베딩 다시 부르기, 2026-11-27)의 타입 혼동과 범위를 운영 시작 전에 차단한다."""
+    value = cfg.get("query_retries", 0)
+    if type(value) is not int or not 0 <= value <= 1:
+        raise ValueError(f"embedding.query_retries 는 0 또는 1 이어야 합니다: {value!r}")
+    value = cfg.get("query_retry_delay_s", 0)
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 1:
+        raise ValueError(f"embedding.query_retry_delay_s 는 0~1 숫자여야 합니다: {value!r}")
+
+
 _validate_retrieval_config(CONFIG["retrieval"])
 _validate_budget_prompt(CONFIG["generation"])
+_validate_embedding_config(CONFIG["embedding"])
 if CONFIG["generation"].get("context_profile", "standard") not in {"standard", "adaptive", "budget"}:
     raise ValueError("generation.context_profile은 standard, adaptive, budget 중 하나여야 합니다.")
 CHUNKS_PATH = ROOT / "data" / "processed" / "chunks.jsonl"
@@ -202,6 +213,14 @@ def _use_companions() -> bool:
 
 def _use_brochures() -> bool:
     return bool(CONFIG["retrieval"].get("include_brochure_documents", False))
+
+
+def brochure_search_identity() -> dict:
+    """configs/brochures.yaml 의 search 값(search_settings, 확인을 마친 값)에서 question_terms 를 뺀 dict(JSON 으로 쓸 수 있다,
+    2026-11-27). 브로슈어를 켠 서버의 warmup 기록(brochure_search)과 scripts/run_eval.py 의 data_identity.brochures.search 에
+    남겨, merge·tail_mode·tail_k·tail_contexts·tail_min_words·asked_model_cells 를 바꾸면 실행 설정 해시가 바뀌게 한다.
+    브로슈어를 켰을 때만 부른다(끄면 configs/brochures.yaml 을 열지 않는다)."""
+    return {key: value for key, value in search_settings().items() if key != "question_terms"}
 
 
 @lru_cache(maxsize=1)
@@ -632,6 +651,56 @@ def _vector_brochures():
     return VectorRetriever(_brochure_chunks(), _embedder(), _vector_cache_path(BROCHURE_CHUNKS_PATH))
 
 
+def _query_retry_settings() -> tuple[int, float]:
+    """embedding.query_retries(0 또는 1)·query_retry_delay_s(0~1초). 키가 없으면 다시 부르지 않는다(2026-11-27 전과 같음)."""
+    cfg = CONFIG["embedding"]
+    return cfg.get("query_retries", 0), float(cfg.get("query_retry_delay_s", 0))
+
+
+class _RetryQueryEncode:
+    """질의 임베딩이 연결 오류·시간 초과·HTTP 5xx(OpenAIEmbedder 가 올리는 RetryableError)로 실패하면 한 번만 다시 부른다
+    (embedding.query_retries: 1, 2026-11-27).
+
+    - 첫 호출은 받은 인자 그대로 부른다. 첫 호출이 성공하면 요청·벡터·기록이 이 래퍼가 없을 때와 같다.
+    - 첫 호출의 4xx·인증 실패·한도 초과(429)는 OpenAIEmbedder 가 RetrievalError 로 올리므로 다시 부르지 않는다(그대로 올라간다).
+    - delay_s 초 쉰 뒤 다시 부른다. 질문 시간 예산(trace.deadline)이 있으면, 쉰 뒤 남은 시간이 query_timeout_s 의 두 배
+      이상일 때만 다시 부른다(다시 부른 호출이 제 한도를 다 써도 생성에 query_timeout_s 이상 남게). 다시 부를 때의 시간 한도는
+      그때의 남은 시간으로 새로 잰다.
+    - 시도마다 OpenAIEmbedder 가 trace.embedding_calls 에 한 줄씩 남긴다(실패한 시도도 지우지 않는다). retried 는 다시 부른
+      횟수(0 또는 1)다.
+    - 다시 부른 호출도 실패하면(4xx 같은 API 오류든, 깨진 응답 본문을 읽다 난 예외 같은 예상 밖 오류든) RetryableError 를
+      올린다. retrieve() 는 다시 부르지 않았을 때처럼 키워드 검색으로 이어 간다(vector_fallback). 다시 부른 호출만 실패해도
+      질문이 검색 오류·파이프라인 오류로 바뀌지 않게 하려는 것이다(첫 호출의 예상 밖 오류는 그 전처럼 그대로 올라간다)."""
+
+    def __init__(self, encode, trace: Trace, delay_s: float):
+        self.encode, self.trace, self.delay_s = encode, trace, delay_s
+        self.retried = 0
+
+    def _time_left(self) -> bool:
+        if self.trace.deadline is None:
+            return True
+        remaining = self.trace.deadline - time.monotonic() - self.delay_s
+        return remaining >= 2 * float(CONFIG["embedding"]["query_timeout_s"])
+
+    def __call__(self, texts, **kwargs):
+        try:
+            return self.encode(texts, **kwargs)
+        except RetryableError as exc:
+            if not self._time_left():
+                raise
+            first = exc
+        self.retried += 1
+        time.sleep(self.delay_s)
+        if "timeout" in kwargs:
+            kwargs = {**kwargs, "timeout": self.trace.call_timeout(CONFIG["embedding"]["query_timeout_s"])}
+        try:
+            return self.encode(texts, **kwargs)
+        except RetryableError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - 다시 부른 호출의 4xx(RetrievalError)와 예상 밖 오류(응답 형식 등)
+            raise RetryableError(f"{first} (다시 부른 호출: {exc})", stage="retrieval") from exc
+
+
 class _EncodeOnce:
     """질의 임베딩을 한 번만 만든다(꼬리 병합: 설명서 검색과 브로슈어 검색이 같은 질의 목록의 벡터를 쓴다). 같은 질의
     목록으로 다시 부르면 처음 만든 벡터를 돌려준다. 처음 호출이 실패하면 아무것도 기억하지 않는다."""
@@ -713,6 +782,7 @@ def warmup() -> dict:
         times["brochure_chunks"] = len(_brochure_chunks())
         settings = search_settings()
         times["brochure_routing"] = settings["routing"]
+        times["brochure_search"] = brochure_search_identity()   # 확인한 search 값(question_terms 뺌, 2026-11-27)
         if settings["merge"] == "tail":
             # 꼬리 병합(2026-11-26): 설명서 쪽은 위의 색인을 그대로 쓰고, 브로슈어만의 색인을 따로 만든다.
             times["brochure_merge"] = "tail"
@@ -1382,15 +1452,21 @@ def retrieve(question: str, found: dict, trace: Trace, *, manual_chunk: dict | N
     encode_kwargs = {}
     if trace.deadline is not None:
         encode_kwargs["timeout"] = trace.call_timeout(CONFIG["embedding"]["query_timeout_s"])
-    if isinstance(getattr(vector, "encode", None), OpenAIEmbedder):
+    provider = getattr(vector, "encode", None)
+    retry_encode = None
+    if isinstance(provider, OpenAIEmbedder):
         # 질의 임베딩도 과금 호출이라 요청 ID·사용량을 Trace 로그에 남긴다(공식 usage 합계에는 넣지 않음).
         encode_kwargs["trace"] = trace
+        retries, delay_s = _query_retry_settings()
+        if retries:
+            # 연결 오류·시간 초과·5xx 면 한 번 더 부른다(2026-11-27). 첫 호출의 인자는 그대로라 성공하면 요청이 같다.
+            retry_encode = provider = _RetryQueryEncode(vector.encode, trace, delay_s)
         if cfg.get("query_embedding_cache"):
             path = ROOT / CONFIG["embedding"]["cache_dir"] / "query_embeddings.sqlite3"
             cache = QueryEmbeddingCache(path, vector.encode.model, vector.matrix.shape[1], vector.encode.normalization)
-            vector_options["encode_queries"] = partial(cache.encode, provider=vector.encode, **encode_kwargs)
+            vector_options["encode_queries"] = partial(cache.encode, provider=provider, **encode_kwargs)
     if encode_kwargs and "encode_queries" not in vector_options:
-        vector_options["encode_queries"] = partial(vector.encode, **encode_kwargs)
+        vector_options["encode_queries"] = partial(retry_encode or vector.encode, **encode_kwargs)
     encode_once = None
     if tail_docs:
         # 꼬리 병합: 브로슈어 검색도 이 질의 벡터를 쓴다(임베딩 호출 한 번, 설명서 검색 결과는 그대로).
@@ -1576,6 +1652,8 @@ def retrieve(question: str, found: dict, trace: Trace, *, manual_chunk: dict | N
         "related_procedure_ids": [procedure["chunk_id"] for procedure in procedures],
         "alternative_scope_pair": scope_pair,
         "vector_fallback": vector_error is not None,
+        # 질의 임베딩을 다시 부른 질문만(2026-11-27): 다시 부른 횟수. 시도마다 embedding_calls 에 한 줄씩 남는다.
+        **({"vector_retries": retry_encode.retried} if retry_encode is not None and retry_encode.retried else {}),
         "max_chunks_per_page": cfg.get("max_chunks_per_page", 0),
         "candidates": rankings | {"fused": fused},
         "final_ranking": ranking,
