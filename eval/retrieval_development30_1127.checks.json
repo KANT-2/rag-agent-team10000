@@ -1,0 +1,391 @@
+{
+  "V27-01": [
+    {
+      "chunk_id": "inkjet_bro_ko:p0006:014",
+      "terms": [
+        "1,200",
+        "2,400"
+      ]
+    }
+  ],
+  "V27-02": [
+    {
+      "chunk_id": "inkjet_bro_ko:p0007:022",
+      "terms": [
+        "14.4kbps"
+      ]
+    },
+    {
+      "chunk_id": "inkjet_bro_ko:p0007:025",
+      "terms": [
+        "6개"
+      ]
+    }
+  ],
+  "V27-03": [
+    {
+      "chunk_id": "laser_bro_ko:p0005:003",
+      "terms": [
+        "1,200"
+      ]
+    },
+    {
+      "chunk_id": "laser_bro_ko:p0005:007",
+      "terms": [
+        "600"
+      ]
+    }
+  ],
+  "V27-04": [
+    {
+      "chunk_id": "inkjet_bro_ko:p0007:015",
+      "terms": [
+        "25%",
+        "400%",
+        "1%"
+      ]
+    }
+  ],
+  "V27-05": [
+    {
+      "chunk_id": "laser_bro_ko:p0005:016",
+      "terms": [
+        "400",
+        "ITU-T",
+        "JBIG"
+      ]
+    }
+  ],
+  "V27-06": [
+    {
+      "chunk_id": "inkjet_bro_ko:p0006:031",
+      "terms": [
+        "64-220"
+      ]
+    },
+    {
+      "chunk_id": "inkjet_bro_ko:p0006:032",
+      "terms": [
+        "64-300"
+      ]
+    }
+  ],
+  "V27-07": [
+    {
+      "chunk_id": "inkjet_ko:p0053:002",
+      "terms": [
+        "GeneralSetup",
+        "TraySetting",
+        "PaperType",
+        "Glossy"
+      ]
+    },
+    {
+      "chunk_id": "inkjet_bro_ko:p0007:034",
+      "terms": [
+        "20매",
+        "80매",
+        "80g"
+      ]
+    }
+  ],
+  "V27-08": [
+    {
+      "chunk_id": "inkjet_ko:p0053:003",
+      "terms": [
+        "용지함설정",
+        "용지종류",
+        "기타광택"
+      ]
+    },
+    {
+      "chunk_id": "inkjet_bro_ko:p0007:033",
+      "terms": [
+        "150매",
+        "80g"
+      ]
+    }
+  ],
+  "V27-09": [
+    {
+      "chunk_id": "inkjet_ko:p0064:008",
+      "terms": [
+        "아래",
+        "상단가장자리"
+      ]
+    },
+    {
+      "chunk_id": "inkjet_bro_ko:p0006:028",
+      "terms": [
+        "20매",
+        "80g"
+      ]
+    }
+  ],
+  "V27-10": [
+    {
+      "chunk_id": "laser_ko:p0052:006",
+      "terms": [
+        "인쇄면이위로",
+        "위쪽가장자리"
+      ]
+    },
+    {
+      "chunk_id": "laser_bro_ko:p0005:026",
+      "terms": [
+        "50매"
+      ]
+    }
+  ],
+  "V27-11": [
+    {
+      "chunk_id": "laser_ko:p0221:001",
+      "terms": [
+        "200",
+        "001",
+        "지금등록"
+      ]
+    },
+    {
+      "chunk_id": "laser_bro_ko:p0005:017",
+      "terms": [
+        "200개"
+      ]
+    }
+  ],
+  "V27-12": [
+    {
+      "chunk_id": "inkjet_ko:p0192:001",
+      "terms": [
+        "40",
+        "단축다이얼설정"
+      ]
+    },
+    {
+      "chunk_id": "inkjet_bro_ko:p0007:024",
+      "terms": [
+        "40"
+      ]
+    }
+  ],
+  "V27-13": [
+    {
+      "chunk_id": "inkjet_ko:p0075:001",
+      "terms": [
+        "기본탭",
+        "양면인쇄/소책자"
+      ]
+    },
+    {
+      "chunk_id": "inkjet_bro_ko:p0007:009",
+      "terms": [
+        "A4/LTR"
+      ]
+    }
+  ],
+  "V27-14": [
+    {
+      "chunk_id": "laser_ko:p0510:001",
+      "terms": [
+        "제품이켜져",
+        "전면커버"
+      ]
+    },
+    {
+      "chunk_id": "laser_bro_ko:p0005:040",
+      "terms": [
+        "TN2560XL",
+        "3,000"
+      ]
+    }
+  ],
+  "V27-15": [
+    {
+      "chunk_id": "inkjet_bro_ko:p0006:026",
+      "terms": [
+        "1매"
+      ]
+    },
+    {
+      "chunk_id": "inkjet_bro_ko:p0007:034",
+      "terms": [
+        "20매",
+        "80매",
+        "80g"
+      ]
+    }
+  ],
+  "V27-16": [
+    {
+      "chunk_id": "inkjet_bro_ko:p0007:020",
+      "terms": [
+        "USB메모리"
+      ]
+    }
+  ],
+  "V27-17": [
+    {
+      "chunk_id": "inkjet_bro_ko:p0006:006",
+      "terms": [
+        "27.0",
+        "23.0"
+      ]
+    },
+    {
+      "chunk_id": "inkjet_bro_ko:p0007:006",
+      "terms": [
+        "30.0",
+        "26.0"
+      ]
+    }
+  ],
+  "V27-18": [
+    {
+      "chunk_id": "inkjet_bro_ko:p0006:028",
+      "terms": [
+        "20매",
+        "80g"
+      ]
+    },
+    {
+      "chunk_id": "laser_bro_ko:p0005:026",
+      "terms": [
+        "50매"
+      ]
+    }
+  ],
+  "V27-19": [
+    {
+      "chunk_id": "inkjet_bro_ko:p0006:014",
+      "terms": [
+        "1,200",
+        "2,400"
+      ]
+    },
+    {
+      "chunk_id": "inkjet_bro_ko:p0007:014",
+      "terms": [
+        "1,200",
+        "2,400"
+      ]
+    }
+  ],
+  "V27-20": [
+    {
+      "chunk_id": "inkjet_bro_ko:p0007:012",
+      "terms": [
+        "13.0",
+        "10.5"
+      ]
+    },
+    {
+      "chunk_id": "inkjet_bro_ko:p0006:040",
+      "terms": [
+        "24735"
+      ]
+    }
+  ],
+  "V27-21": [
+    {
+      "chunk_id": "inkjet_bro_ko:p0006:013",
+      "terms": [
+        "13.0",
+        "25.0"
+      ]
+    },
+    {
+      "chunk_id": "inkjet_bro_ko:p0006:041",
+      "terms": [
+        "24735",
+        "부록D"
+      ]
+    }
+  ],
+  "V27-22": [
+    {
+      "chunk_id": "inkjet_bro_ko:p0007:043",
+      "terms": [
+        "BTD100",
+        "7,500",
+        "5,000"
+      ]
+    },
+    {
+      "chunk_id": "inkjet_bro_ko:p0006:047",
+      "terms": [
+        "24712",
+        "추정"
+      ]
+    }
+  ],
+  "V27-23": [
+    {
+      "chunk_id": "inkjet_bro_ko:p0006:018",
+      "terms": [
+        "19,200",
+        "TWAIN",
+        "Windows10/11"
+      ]
+    }
+  ],
+  "V27-24": [
+    {
+      "chunk_id": "inkjet_bro_ko:p0007:026",
+      "terms": [
+        "전송및수신"
+      ]
+    },
+    {
+      "chunk_id": "inkjet_bro_ko:p0006:043",
+      "terms": [
+        "수신은Windows"
+      ]
+    }
+  ],
+  "V27-25": [
+    {
+      "chunk_id": "inkjet_ko:p0456:004",
+      "terms": [
+        "128MB"
+      ]
+    },
+    {
+      "chunk_id": "inkjet_bro_ko:p0006:002",
+      "terms": [
+        "128MB"
+      ]
+    }
+  ],
+  "V27-26": [
+    {
+      "chunk_id": "inkjet_ko:p0458:002",
+      "terms": [
+        "9.7kg"
+      ]
+    },
+    {
+      "chunk_id": "inkjet_bro_ko:p0007:044",
+      "terms": [
+        "9.7kg"
+      ]
+    }
+  ],
+  "V27-27": [
+    {
+      "chunk_id": "inkjet_ko:p0462:004",
+      "terms": [
+        "현지Brother웹사이트"
+      ]
+    },
+    {
+      "chunk_id": "inkjet_bro_ko:p0007:005",
+      "terms": [
+        "17.0",
+        "16.5"
+      ]
+    }
+  ],
+  "V27-28": [],
+  "V27-29": [],
+  "V27-30": []
+}
