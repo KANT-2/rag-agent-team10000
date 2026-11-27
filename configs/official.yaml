@@ -161,8 +161,18 @@ retrieval:
   #   MFC-L2805DW) 질문에서 함께 검색한다(2026-11-26). 어떤 질문에서 찾을지는 configs/brochures.yaml 의 search(켰을 때만 읽음).
   # true = data/processed/brochure_chunks.jsonl 이 있어야 한다(없으면 서버가 시작할 때 멈춘다:
   #   python scripts/build_brochure_chunks.py --download).
-  # false = 브로슈어 파일을 읽지 않는다(브로슈어 추가 전 a3a23e3 와 같은 요청). 실제 API 측정 전이라 기본값은 false(제안).
-  include_brochure_documents: false
+  # false = 브로슈어 파일을 읽지 않는다(브로슈어 추가 전 a3a23e3 와 같은 요청).
+  # 2026-11-27 실측(실제 API, 8457ee5 끔/켬 각 2회, 문항별 낮은 점수, AI 채점, 끔·켬 같은 채점 세션): 직접 만든 브로슈어
+  #   36문항 54.4 → 88.0(답할 수 있는 문항 거부 8 → 0, Hit@5 21/32 → 32/32). 설명서 6세트는 평균 −0.5(우연 범위 안),
+  #   문항당 토큰 차이 1% 안. 그래서 기본값을 true 로 둔다.
+  #   위 실측은 search.merge: unified 다. 2026-11-27(PR #55 리뷰)부터 합치는 방식은 configs/brochures.yaml 의
+  #   search.merge: tail + tail_mode: append(설명서 쪽은 끈 때와 같게 두고 브로슈어만 뒤에 붙임)다.
+  include_brochure_documents: true
+  # 브로슈어의 기존 설명서 근거 밀림 방지: 검색 상위 5위는 유지하고, 생성 근거는 설명서를
+  # 먼저 선택한 뒤 관련 브로슈어를 최대 2쪽 추가한다(명시적으로 브로슈어를 물으면 예외).
+  # 0이면 일반 질문의 생성 근거에 설명서만 넣는다.
+  # search.merge: unified 일 때만 쓴다(tail 은 브로슈어 근거 수를 configs/brochures.yaml 의 tail_contexts 로 정한다).
+  brochure_context_extra: 2
   strip_models: true
   # 사양 질문에서는 긴 모델 목록보다 표의 행 제목(인쇄 방법, 소비 전력, LAN 등)을
   # 별도 BM25 신호로 사용한다. 사용법 질문에는 적용하지 않는다.

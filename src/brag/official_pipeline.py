@@ -19,8 +19,10 @@ import yaml
 
 from .brochures import (BROCHURE_TYPE, brochure_family, brochure_official_ids, brochures_for, is_brochure,
                         mentions_brochure, search_settings)
-from .context_builder import (DEFAULT_RENDER, MATCH_TIEBREAKS, TABLE_CELLS, TAG_RUNS, PageIndex, RenderOptions,
+from .context_builder import (BROCHURE_TAG_HEAD, DEFAULT_RENDER, MATCH_TIEBREAKS, TABLE_CELLS, TAG_RUNS, PageIndex,
+                              RenderOptions,
                               alternative_table_rows, attach_brochure_notes, build_page_contexts, diversify_pages,
+                              keep_asked_model_cells,
                               group_tail_chunks,
                               matching_page_chunks, named_table_rows, page_hits, page_of, parallel_table_rows,
                               prune_page_context, render_page_context, rewrites_rows, scoped_table_rows,
@@ -88,6 +90,9 @@ def _validate_retrieval_config(cfg: dict) -> None:
     if not isinstance(cfg.get("include_brochure_documents", False), bool):
         raise ValueError(
             f"retrieval.include_brochure_documents 는 boolean 이어야 합니다: {cfg['include_brochure_documents']!r}")
+    extra = cfg.get("brochure_context_extra", 2)
+    if type(extra) is not int or not 0 <= extra <= 2:
+        raise ValueError(f"retrieval.brochure_context_extra 는 0~2 정수여야 합니다: {extra!r}")
     if not isinstance(cfg.get("context_scope_source_names", True), bool):
         raise ValueError(
             f"retrieval.context_scope_source_names 는 boolean 이어야 합니다: {cfg['context_scope_source_names']!r}")
@@ -568,6 +573,22 @@ def _spec_bm25_all():
 
 
 @lru_cache(maxsize=1)
+def _bm25_brochures():
+    """브로슈어만의 BM25(꼬리 병합 search.merge: tail, 2026-11-26). IDF·평균 길이·질의 어휘를 브로슈어 청크에서만 센다.
+    설명서와 함께 센 _bm25_all 과 달리, 모든 브로슈어 청크의 첫 줄(절 경로 '브로슈어 > …')에 있는 낱말은 여기서 흔한 말이라
+    가중치가 거의 0 이다(브로슈어끼리의 순위를 질문 내용 낱말로 정한다)."""
+    cfg = CONFIG["retrieval"]
+    chunks = _brochure_chunks()
+    return BM25Retriever(chunks, cfg["bm25_k1"], cfg["bm25_b"], **_bm25_kwargs(chunks))
+
+
+@lru_cache(maxsize=1)
+def _spec_bm25_brochures():
+    """브로슈어만의 사양 행 제목 BM25(꼬리 병합, 2026-11-26)."""
+    return _spec_label_index(_brochure_chunks())
+
+
+@lru_cache(maxsize=1)
 def _embedder():
     cfg = CONFIG["embedding"]
     return OpenAIEmbedder(cfg["model"], batch_size=cfg["batch_size"])
@@ -600,6 +621,28 @@ def _vector_all():
         return _vector()
     extra = VectorRetriever(brochures, _embedder(), _vector_cache_path(BROCHURE_CHUNKS_PATH))
     return VectorRetriever.merged([_vector(), extra])
+
+
+@lru_cache(maxsize=1)
+def _vector_brochures():
+    """브로슈어만의 벡터 색인(꼬리 병합, 2026-11-26). _vector_all() 이 설명서 뒤에 잇는 것과 같은 저장본(브로슈어 조각 파일
+    해시)이다. 질의 벡터는 설명서 검색에서 만든 것을 다시 쓴다(_EncodeOnce, 임베딩 호출은 그대로 한 번)."""
+    return VectorRetriever(_brochure_chunks(), _embedder(), _vector_cache_path(BROCHURE_CHUNKS_PATH))
+
+
+class _EncodeOnce:
+    """질의 임베딩을 한 번만 만든다(꼬리 병합: 설명서 검색과 브로슈어 검색이 같은 질의 목록의 벡터를 쓴다). 같은 질의
+    목록으로 다시 부르면 처음 만든 벡터를 돌려준다. 처음 호출이 실패하면 아무것도 기억하지 않는다."""
+
+    def __init__(self, encode):
+        self.encode, self.queries, self.vectors = encode, None, None
+
+    def __call__(self, queries):
+        queries = list(queries)
+        if queries != self.queries:
+            self.vectors = self.encode(queries)
+            self.queries = queries
+        return self.vectors
 
 
 @lru_cache(maxsize=64)
@@ -666,12 +709,22 @@ def warmup() -> dict:
         # 제품 브로슈어(2026-11-26): 켜면 조각 파일과 검색 설정(configs/brochures.yaml 의 search)을 여기서 확인한다.
         # 파일이 없거나 옛것이면 서버가 요청을 받기 전에 멈춘다. 끄면 이 키들이 없다(지금과 같은 기록).
         times["brochure_chunks"] = len(_brochure_chunks())
-        times["brochure_routing"] = search_settings()["routing"]
-        start = time.perf_counter()
-        _bm25_all()
-        _spec_bm25_all()
-        times["brochure_bm25_ms"] = round((time.perf_counter() - start) * 1000)
-        times["brochure_vector_from_cache"] = _vector_all().from_cache
+        settings = search_settings()
+        times["brochure_routing"] = settings["routing"]
+        if settings["merge"] == "tail":
+            # 꼬리 병합(2026-11-26): 설명서 쪽은 위의 색인을 그대로 쓰고, 브로슈어만의 색인을 따로 만든다.
+            times["brochure_merge"] = "tail"
+            start = time.perf_counter()
+            _bm25_brochures()
+            _spec_bm25_brochures()
+            times["brochure_bm25_ms"] = round((time.perf_counter() - start) * 1000)
+            times["brochure_vector_from_cache"] = _vector_brochures().from_cache
+        else:
+            start = time.perf_counter()
+            _bm25_all()
+            _spec_bm25_all()
+            times["brochure_bm25_ms"] = round((time.perf_counter() - start) * 1000)
+            times["brochure_vector_from_cache"] = _vector_all().from_cache
     _generator()
     return times
 
@@ -1190,6 +1243,94 @@ def _spec_row_match(question: str, model: str, contexts: list[dict]) -> tuple[in
     return None
 
 
+def _preserve_manual_ranking(ranked: list[dict], by_id: dict[str, dict], limit: int) -> list[dict]:
+    """브로슈어 검색의 상위 5위는 그대로 두고 뒤쪽에 설명서·가이드 근거 자리를 보호한다.
+
+    브로슈어가 상위 후보를 채워 설명서 페이지가 생성 후보에서 빠지는 문제를 막는다.
+    원래 순위 목록의 청크는 하나도 버리지 않으며, 질문이 브로슈어를 명시하면 이 함수를 호출하지 않는다.
+    """
+    head = ranked[:min(5, limit)]
+    tail = ranked[len(head):]
+    brochures = [item for item in tail if is_brochure(by_id[item["chunk_id"]])]
+    if not brochures or len(head) >= limit:
+        return ranked
+    manuals = [item for item in tail if not is_brochure(by_id[item["chunk_id"]])]
+    early = sum(is_brochure(by_id[item["chunk_id"]]) for item in head)
+    slots = min(len(brochures), max(0, CONFIG["retrieval"].get("brochure_context_extra", 2) - early),
+                limit - len(head))
+    manual_slots = max(0, limit - len(head) - slots)
+    return [*head, *manuals[:manual_slots], *brochures[:slots],
+            *manuals[manual_slots:], *brochures[slots:]]
+
+
+def _brochure_tail(documents: list[str], targets: list[str], queries: dict[str, str], spec_query: str | None,
+                   parts: list[str], weights: dict[str, float], encode, start: int) -> tuple[list[dict], dict]:
+    """꼬리 병합(configs/brochures.yaml 의 search.merge: tail, 2026-11-26)의 브로슈어 검색.
+
+    설명서 검색과 같은 질의(원문·모델명 뺀 질의·넓힌 질의 = queries), 사양 행 제목 질의(spec_query, 설명서 검색이 그 채널을
+    쓸 때만), 항목 질의(parts)로 브로슈어(documents)만 찾는다. 색인은 브로슈어만의 BM25·사양 행 제목 BM25·벡터
+    (_bm25_brochures·_spec_bm25_brochures·_vector_brochures)다. 질문 모델(targets)이 하나도 없는 브로슈어 청크는 채널마다
+    k + len(drop) 개를 찾은 뒤 뺀다(_drop_hits). 설명서와 같은 rrf_k·채널 가중치(weights)로 합친 뒤 쪽마다 첫 청크 하나만
+    남기고(page_hits = 그 쪽에서 함께 걸린 청크), 두 제품군 브로슈어를 함께 찾으면 제품군마다 자리를 남겨(balance_documents)
+    앞의 tail_k 쪽을 돌려준다. 질문 색인·절 제목 색인 채널은 설명서 전용이라 쓰지 않는다. encode(질의 벡터 함수)가 None 이면
+    (설명서 벡터 검색이 실패했거나 질의 벡터를 만들 수 없으면) 벡터 채널 없이 찾는다.
+
+    돌려주는 값: (꼬리 항목, trace.retrieval 에 더할 기록). 꼬리 항목은 brochure_tail=True, rank 는 start + 1 부터(설명서 순위
+    뒤), rank_before 는 브로슈어만 합친 RRF 순위다. 설명서 항목에 쓰는 같은 쪽 보강(표 행 이름 맞추기·절차·값 찾기)은 하지 않는다."""
+    cfg = CONFIG["retrieval"]
+    try:
+        _, by_id = _chunks()
+        bm25 = _bm25_brochures()
+        spec_index = _spec_bm25_brochures() if spec_query else None
+        vector = _vector_brochures() if encode is not None else None
+    except FileNotFoundError as exc:
+        raise RetrievalError(str(exc)) from exc
+    drop = _brochure_drop_ids(tuple(targets))
+    per_k = cfg["per_retriever_k"]
+    fetch_k = per_k + len(drop)
+    rankings: dict[str, list[dict]] = {}
+    vector_hits = (vector.search_many(list(queries.values()), k=fetch_k, doc_ids=documents, encode_queries=encode)
+                   if vector is not None else [[] for _ in queries])
+    for (suffix, query), hits in zip(queries.items(), vector_hits):
+        rankings[f"bm25_{suffix}"] = _drop_hits(bm25.search(query, k=fetch_k, doc_ids=documents), drop, per_k)
+        rankings[f"vector_{suffix}"] = _drop_hits(hits, drop, per_k)
+    if spec_index is not None:
+        rankings["bm25_spec_labels"] = _drop_hits(spec_index.search(spec_query, k=fetch_k, doc_ids=documents),
+                                                  drop, per_k)
+    part_rankings = []
+    for index, part in enumerate(parts):
+        key = f"bm25_part_{index + 1}"
+        rankings[key] = _drop_hits(bm25.search(part, k=fetch_k, doc_ids=documents), drop, per_k)
+        part_rankings.append(rankings[key])
+    fused = rrf_fuse(rankings, k=cfg["rrf_k"], weights=weights)
+    hits = page_hits(fused, by_id, cfg.get("context_hit_depth", 50))
+    if part_rankings:   # 설명서 검색과 같이, 같은 쪽 안에서도 질문의 각 항목에 직접 맞는 행을 앞에 남긴다
+        part_page_hits = [page_hits(items, by_id, per_k) for items in part_rankings]
+        for page, candidates in hits.items():
+            first_for_each_part = [pages[page][0] for pages in part_page_hits if page in pages]
+            hits[page] = list(dict.fromkeys(first_for_each_part + candidates))
+    firsts, seen = [], set()
+    for row in fused:
+        page = page_of(by_id[row["chunk_id"]])
+        if page not in seen:
+            seen.add(page)
+            firsts.append(row)
+    k = search_settings()["tail_k"]
+    families = list(dict.fromkeys(brochure_family()[doc] for doc in documents))
+    ranked = balance_documents(firsts, by_id, families, k)
+    ranked = balance_models(ranked, by_id, list(targets), k, int(cfg.get("model_balance_min", 0) or 0))
+    items = []
+    for n, row in enumerate(ranked[:k], 1):
+        chunk = by_id[row["chunk_id"]]
+        items.append({**row, "rank_before": row["rank"], "rank": start + n, "brochure_tail": True,
+                      "page_pdf": chunk["page_pdf"], "page_pdf_end": chunk.get("page_pdf_end", chunk["page_pdf"]),
+                      "page_hits": hits.get(page_of(chunk), [row["chunk_id"]])})
+    record = {"brochure_documents": list(documents), "brochure_dropped": len(drop), "brochure_merge": "tail",
+              "brochure_tail_ids": [item["chunk_id"] for item in items], "brochure_tail_pages": len(firsts),
+              "brochure_tail_candidates": rankings | {"fused": fused}}
+    return items, record
+
+
 def retrieve(question: str, found: dict, trace: Trace, *, manual_chunk: dict | None = None) -> list[dict]:
     cfg = CONFIG["retrieval"]
     try:
@@ -1206,10 +1347,14 @@ def retrieve(question: str, found: dict, trace: Trace, *, manual_chunk: dict | N
     # 없는 브로슈어 청크(drop)는 채널마다 k + len(drop) 개를 찾은 뒤 뺀다(_drop_hits, 처음부터 뺀 것과 같은 후보).
     # 브로슈어로 보내지 않는 질문은 끈 때와 같은 색인·k·문서 목록이다.
     brochure_docs = brochures_for(found["targets"], question) if _use_brochures() else []
+    # 꼬리 병합(search.merge: tail, 2026-11-26): 설명서 쪽은 브로슈어로 보내지 않는 질문과 같은 색인·k·문서 목록으로 찾고
+    # (아래 unified_docs 가 빈다), 브로슈어는 _brochure_tail 이 따로 찾아 설명서 순위 뒤에 붙인다.
+    tail_docs = brochure_docs if brochure_docs and search_settings()["merge"] == "tail" else []
+    unified_docs = [] if tail_docs else brochure_docs
     drop = frozenset()
-    if brochure_docs:
+    if unified_docs:
         if search_documents:   # 빈 목록은 이미 '전체 문서'(브로슈어 포함)다
-            search_documents = list(dict.fromkeys([*search_documents, *brochure_docs]))
+            search_documents = list(dict.fromkeys([*search_documents, *unified_docs]))
         try:
             bm25, vector = _bm25_all(), _vector_all()
         except FileNotFoundError as exc:
@@ -1244,6 +1389,12 @@ def retrieve(question: str, found: dict, trace: Trace, *, manual_chunk: dict | N
             vector_options["encode_queries"] = partial(cache.encode, provider=vector.encode, **encode_kwargs)
     if encode_kwargs and "encode_queries" not in vector_options:
         vector_options["encode_queries"] = partial(vector.encode, **encode_kwargs)
+    encode_once = None
+    if tail_docs:
+        # 꼬리 병합: 브로슈어 검색도 이 질의 벡터를 쓴다(임베딩 호출 한 번, 설명서 검색 결과는 그대로).
+        encode = vector_options.get("encode_queries") or getattr(vector, "encode", None)
+        if callable(encode):
+            encode_once = vector_options["encode_queries"] = _EncodeOnce(encode)
     vector_error = None
     try:
         vector_hits = vector.search_many(list(queries.values()), k=fetch_k, doc_ids=search_documents,
@@ -1257,7 +1408,7 @@ def retrieve(question: str, found: dict, trace: Trace, *, manual_chunk: dict | N
     spec_intent = _is_spec_question(question)
     spec_weight = _spec_label_weight(question)
     if spec_weight > 0:
-        spec_index = _spec_bm25_all() if brochure_docs else _spec_bm25()
+        spec_index = _spec_bm25_all() if unified_docs else _spec_bm25()
         rankings["bm25_spec_labels"] = _drop_hits(spec_index.search(
             rewritten or question, k=fetch_k, doc_ids=search_documents
         ), drop, per_k)
@@ -1339,6 +1490,8 @@ def retrieve(question: str, found: dict, trace: Trace, *, manual_chunk: dict | N
     # 두 PDF의 모델을 비교하는 질문은 문서마다 근거 자리를 남긴다(한쪽 PDF 근거가 통째로 빠지는 일 방지).
     ranked = balance_documents(ranked, by_id, documents, cfg["final_k"])
     ranked = balance_models(ranked, by_id, found["targets"], cfg["final_k"], int(cfg.get("model_balance_min", 0) or 0))
+    if unified_docs and not mentions_brochure(question):
+        ranked = _preserve_manual_ranking(ranked, by_id, cfg["final_k"])
     final = [dict(item) for item in ranked[:cfg["final_k"]]]
     single_model = found["targets"][0] if len(found["targets"]) == 1 else None
     procedure_model = single_model if _is_procedure_question(question) else None
@@ -1397,14 +1550,24 @@ def retrieve(question: str, found: dict, trace: Trace, *, manual_chunk: dict | N
             if item.get("context_anchor_id") in drop:
                 del item["context_anchor_id"]
 
+    tail, tail_record = [], {}
+    if tail_docs:
+        # 꼬리 병합: 위 설명서 순위(final)는 그대로 두고 브로슈어만 찾은 쪽(tail_k 개까지)을 그 뒤에 붙인다.
+        tail, tail_record = _brochure_tail(tail_docs, found["targets"], queries,
+                                           (rewritten or question) if spec_weight > 0 else None, parts, weights,
+                                           encode_once if vector_error is None else None, len(final))
+    ranking = final + tail if tail else final
     trace.retrieval = {
         "retriever": "official_hybrid_openai+route" if documents else "official_hybrid_openai",
         "detected_models": found,
         "documents": documents,
-        # 가이드·브로슈어 포함 검색일 때만 기록
-        **({"search_documents": search_documents} if _use_companions() or brochure_docs else {}),
+        # 가이드·브로슈어 포함 검색일 때만 기록(꼬리 병합의 설명서 검색은 브로슈어를 끈 때와 같은 문서 목록이다)
+        **({"search_documents": search_documents} if _use_companions() or unified_docs else {}),
         # 브로슈어로 보낸 질문만: 함께 찾은 브로슈어(내부 ID)와 질문 모델이 없어 뺀 브로슈어 청크 수(2026-11-26)
-        **({"brochure_documents": brochure_docs, "brochure_dropped": len(drop)} if brochure_docs else {}),
+        **({"brochure_documents": unified_docs, "brochure_dropped": len(drop)} if unified_docs else {}),
+        # 꼬리 병합으로 브로슈어를 따로 찾은 질문만: 위 두 키와 brochure_merge("tail")·brochure_tail_ids(붙인 순서)·
+        # brochure_tail_pages(브로슈어만 찾아 걸린 쪽 수)·brochure_tail_candidates(채널별 순위와 fused)
+        **tail_record,
         "query_rewrite": {"original": question, "rewritten": rewritten} if rewritten else None,
         "spec_intent": spec_intent,
         "spec_label_weight": spec_weight,
@@ -1413,24 +1576,27 @@ def retrieve(question: str, found: dict, trace: Trace, *, manual_chunk: dict | N
         "vector_fallback": vector_error is not None,
         "max_chunks_per_page": cfg.get("max_chunks_per_page", 0),
         "candidates": rankings | {"fused": fused},
-        "final_ranking": final,
-        "final_context_ids": [item["chunk_id"] for item in final],
+        "final_ranking": ranking,
+        "final_context_ids": [item["chunk_id"] for item in ranking],
     }
     if not final and vector_error is not None:
         raise vector_error
-    return final
+    return ranking
 
 
 def _contexts(final: list[dict], by_id: dict, targets: list[str] | tuple = ()) -> list[dict]:
     """생성 모델에 줄 근거. context_mode=page 이면 final 의 쪽마다 근거 1개(같은 쪽 행·안내문·각주를
     context_page_chars 글자까지), chunk 이면 예전처럼 청크 그대로. page 묶음의 공식 evidence는
-    묶음에 포함된 원본 청크의 위치를 보존한다. targets(질문 모델)는 빠른 설정 가이드의 모델 묶음 고르기에만 쓴다."""
+    묶음에 포함된 원본 청크의 위치를 보존한다. targets(질문 모델)는 빠른 설정 가이드의 모델 묶음 고르기에만 쓴다.
+    꼬리 병합(2026-11-26)으로 붙인 브로슈어 항목(brochure_tail)은 설명서 근거(브로슈어를 끈 때와 같은 묶음) 뒤에 같은
+    방식으로 따로 묶어 붙인다(context_k 에 세지 않고, 상위 쪽 깊게 읽기 context_top_pages 는 쓰지 않는다)."""
     cfg = CONFIG["retrieval"]
+    tail = [item for item in final if item.get("brochure_tail")]
+    if tail:
+        final = [item for item in final if not item.get("brochure_tail")]
     selected = final[:cfg["context_k"]]
     if cfg.get("context_mode", "chunk") == "page":
-        return build_page_contexts(
-            [dict(item, chunk_id=item.get("context_anchor_id", item["chunk_id"])) for item in selected],
-            by_id, _page_index(),
+        options = dict(
             page_chars=cfg.get("context_page_chars", 800),
             max_hits_per_page=cfg.get("context_hits_per_page", 3),
             carry_scope_notes=cfg.get("context_carry_scope_notes", True),
@@ -1442,7 +1608,15 @@ def _contexts(final: list[dict], by_id: dict, targets: list[str] | tuple = ()) -
             # 질문 모델이 없는 브로슈어 청크는 브로슈어 쪽 채움에서도 뺀다(2026-11-26, 끄면 넘기지 않는다).
             **({"drop_ids": drop} if (drop := _brochure_drop_ids(tuple(targets))) else {}),
         )
-    return [by_id[item["chunk_id"]] for item in selected]
+        contexts = build_page_contexts(
+            [dict(item, chunk_id=item.get("context_anchor_id", item["chunk_id"])) for item in selected],
+            by_id, _page_index(), **options,
+        )
+        if tail:
+            contexts += build_page_contexts([dict(item) for item in tail], by_id, _page_index(),
+                                            **{**options, "top_pages": 0})
+        return contexts
+    return [by_id[item["chunk_id"]] for item in selected] + [by_id[item["chunk_id"]] for item in tail]
 
 
 def _generation_context_count(question: str, contexts: list[dict], models: list[str]) -> int:
@@ -1643,8 +1817,11 @@ def _budget_extra_indices(question: str, contexts: list[dict], selected: list[in
     return added
 
 
-def _budget_context_indices(question: str, contexts: list[dict], models: list[str]) -> list[int]:
-    """Keep the strongest retrieval results and fill remaining slots with question-matched pages."""
+def _budget_context_indices(question: str, contexts: list[dict], models: list[str],
+                            fill: list[int] | None = None) -> list[int]:
+    """Keep the strongest retrieval results and fill remaining slots with question-matched pages.
+    fill(빈 목록)을 주면 맨 끝의 낱말 채움이 고른 번호를 고른 순서대로 그 목록에 더한다(앞 세 근거·모델 근거·비교 짝·
+    참조·모델 절은 넣지 않는다). 꼬리 병합의 tail_mode: replace 가 쓴다(2026-11-26). 돌려주는 값은 fill 과 상관없이 같다."""
     if len(models) != 1 or _compound_parts(question) or COMPOUND_CONTEXT_HINT.search(question):
         limit = 8
     elif _is_procedure_question(question):
@@ -1698,7 +1875,40 @@ def _budget_context_indices(question: str, contexts: list[dict], models: list[st
         ))
         selected.append(index)
         pool.remove(index)
+        if fill is not None:
+            fill.append(index)
     return sorted(selected)
+
+
+def _brochure_safe_budget_indices(question: str, contexts: list[dict], models: list[str]) -> list[int]:
+    """일반 질문의 설명서·가이드 근거를 먼저 선정하고 관련 브로슈어를 후순위로 추가한다.
+
+    브로슈어가 생성 budget 상위 세 자리를 차지해 설명서 근거가 빠지는 회귀를 방지한다.
+    브로슈어를 직접 요청한 질문은 원래 선택을 보존한다.
+    선택 결과는 원본 contexts의 인덱스이므로 인용 번호 역변환은 유지된다.
+    """
+    baseline = _budget_context_indices(question, contexts, models)
+    brochures = [i for i, c in enumerate(contexts) if is_brochure(c)]
+    if not brochures or mentions_brochure(question):
+        return baseline
+    manual_positions = [i for i, c in enumerate(contexts) if not is_brochure(c)]
+    if not manual_positions:
+        return baseline
+    manual_selected = _budget_context_indices(question, [contexts[i] for i in manual_positions], models)
+    chosen = [manual_positions[i] for i in manual_selected]
+    cap = CONFIG["retrieval"].get("brochure_context_extra", 2)
+    if not cap:
+        return chosen
+    title_matches, body_matches, _ = _budget_fill_signals(question, contexts)
+    relevant = [i for i in brochures if title_matches[i] or body_matches[i]]
+    distinct, seen_docs = [], set()
+    for i in relevant:
+        doc = contexts[i].get("document_id")
+        if doc not in seen_docs:
+            distinct.append(i)
+            seen_docs.add(doc)
+    extra = (distinct + [i for i in relevant if i not in distinct])[:cap]
+    return [*chosen, *extra]
 
 
 def _render_options(procedure: bool = False) -> RenderOptions:
@@ -1728,56 +1938,187 @@ def _sent_context_ids(number: int, context: dict) -> dict:
             "footnote_chunk_ids": list(notes)}
 
 
+def _budget_selected(question: str, contexts: list[dict], indices: list[int], base_count: int,
+                     models: list[str]) -> list[dict]:
+    """budget 경로에서 고른 근거(contexts 의 indices, 앞의 base_count 개는 근거 고르기, 나머지는 근거 수 늘리기)를 보낼 모양으로
+    만든다(줄이기·더하기·짧게 보내기·마지막 표시, 보낼 순서 그대로). 브로슈어 각주는 붙이지 않는다(부르는 쪽에서 마지막에)."""
+    selected = [contexts[i] for i in indices]
+    keep_full = int(CONFIG["retrieval"].get("context_prune_from_rank", 0) or 0)
+    match_chars = int(CONFIG["retrieval"].get("context_match_chars", 0) or 0)
+    # 더한 근거는 이 글자 수 안에서 중심 청크·범위 안내·질문과 맞는 청크만 짧게 보낸다(context_budget_extra_chars, 0 = 그대로).
+    thin_chars = int(CONFIG["retrieval"].get("context_budget_extra_chars", 0) or 0) if len(indices) > base_count else 0
+    procedure = _is_procedure_question(question)
+    # 절차 질문의 첫 근거에서 모델 묶음 절차의 뒷부분을 이 글자 수까지 더한다(2026-11-26, context_group_tail_chars).
+    tail_chars = int(CONFIG["retrieval"].get("context_group_tail_chars", 0) or 0) if procedure else 0
+    if keep_full > 0 or match_chars > 0 or tail_chars > 0 or thin_chars > 0:
+        # 상위 keep_full 개 근거는 그대로, 그 아래는 질문과 겹치는 청크만 남긴다(토큰 절약 실험).
+        # match_chars > 0 이면 각 근거 쪽에서 빠져 있던, 질문과 맞는 청크를 그만큼 더 넣는다(정확도 실험).
+        words = query_words(strip_models(question))
+        by_id = _chunks()[1]
+        index = _page_index()
+        # 질문이 대괄호·따옴표로 묶은 이름은 조사를 떼지 않고 통째로 맞춘다(2026-11-26, context_match_literals).
+        literals = quoted_terms(strip_models(question)) if CONFIG["retrieval"].get("context_match_literals") else ()
+        tiebreak = CONFIG["retrieval"].get("context_match_tiebreak", "position")
+
+        def extras(context: dict, n: int) -> list[dict]:
+            if is_brochure(context):   # 브로슈어 쪽은 더 채우지 않는다(다른 모델 열 행이 들어오지 않게, 각주는 아래에서)
+                return []
+            found = (matching_page_chunks(context, index, words, match_chars, literals, tiebreak)
+                     if match_chars > 0 else [])
+            if n == 0 and tail_chars > 0:   # 첫 근거에만, 질문과 맞는 청크와 겹치지 않게
+                seen = {c["chunk_id"] for c in found}
+                found += [c for c in group_tail_chunks(context, index, models, tail_chars)
+                          if c["chunk_id"] not in seen]
+            return found
+        selected = [trim_page_context(c, by_id, words, thin_chars) if thin_chars > 0 and n >= base_count else
+                    prune_page_context(c, by_id, words, extra=extras(c, n), prune=keep_full > 0 and n >= keep_full)
+                    for n, c in enumerate(selected)]
+    render = _render_options(procedure)
+    if render != DEFAULT_RENDER:
+        # 토큰 절약 A안·표 칸(2026-11-26): 고르기·줄이기가 끝난 근거의 표시와 표 행 줄만 다시 쓴다
+        # (보내는 청크·순서는 그대로. 같은 쪽 다른 청크에서 더한 각주 줄의 출처만 footnote_chunk_ids·인용 뒤에 붙는다).
+        by_id = _chunks()[1]
+        selected = [render_page_context(c, by_id, render, _page_index()) for c in selected]
+    return selected
+
+
+def _brochure_tail_start(contexts: list[dict]) -> int | None:
+    """꼬리 병합(search.merge: tail, 2026-11-26)으로 붙인 브로슈어 근거가 시작하는 번호(0부터). 브로슈어를 껐거나
+    merge: unified 이거나 끝에 브로슈어 근거가 없으면 None 이다(그때 생성은 지금과 같다). 꼬리 병합에서 설명서 검색은
+    브로슈어 색인을 쓰지 않으므로 근거 목록의 브로슈어 근거는 모두 끝에 붙인 것이다."""
+    if not _use_brochures() or search_settings()["merge"] != "tail":
+        return None
+    start = len(contexts)
+    while start and is_brochure(contexts[start - 1]):
+        start -= 1
+    return start if start < len(contexts) else None
+
+
+def _brochure_tail_picks(question: str, contexts: list[dict]) -> tuple[list[int], list[int]]:
+    """꼬리 병합에서 생성에 보낼 브로슈어 근거(contexts = 붙인 브로슈어 근거만, 검색 순서). 앞에서부터 질문 토큰을
+    tail_min_words 개 이상 담은 근거를 tail_contexts 개까지 고른다. 질문 토큰은 낱말 채움(_budget_fill_signals)과 같이
+    모델명을 뺀 질문의 query_tokens 이고, 근거의 절 제목·글 토큰과 맞춘다. 브로슈어를 가리키는 말(search.question_terms,
+    질문에 있을 때)의 토큰과 브로슈어 범위 표시 줄(BROCHURE_TAG_HEAD)은 모든 브로슈어 근거에 맞으므로 세지 않는다.
+    돌려주는 값: (고른 번호, 토큰이 모자라 건너뛴 번호). 번호는 contexts 안의 0부터다."""
+    settings = search_settings()
+    cap, need = settings["tail_contexts"], settings["tail_min_words"]
+    terms = set(query_tokens(strip_models(question)))
+    folded = (question or "").casefold()
+    for term in settings["question_terms"]:
+        if term.casefold() in folded:
+            terms -= set(tokenize(term))
+    picks, skipped = [], []
+    for j, context in enumerate(contexts):
+        if len(picks) >= cap:
+            break
+        text = "\n".join(line for line in (context.get("text") or "").split("\n")
+                         if not line.startswith(BROCHURE_TAG_HEAD))
+        matched = terms.intersection(tokenize(context.get("section_title") or "")) | terms.intersection(tokenize(text))
+        (picks if len(matched) >= need else skipped).append(j)
+    return picks, skipped
+
+
+def _brochure_send_contexts(items: list[dict], models: list[str]) -> list[dict]:
+    """브로슈어 근거를 생성에 보내기 직전의 마지막 손질(브로슈어를 켰을 때만 부른다).
+    1. 각주 붙이기(attach_brochure_notes, 2026-11-26): 행이 가리키는 다른 쪽 각주 글을 붙인다.
+    2. 질문 모델 칸만 남기기(search.asked_model_cells, 2026-11-27): 표 행에서 질문 모델이 없는 모델 칸을 뺀다
+       (keep_asked_model_cells). 청크·인용 ID 는 그대로다.
+    바뀐 것이 없으면 items 를 그대로(같은 목록) 돌려준다."""
+    noted = attach_brochure_notes(items, _chunks()[1], _brochure_drop_ids(tuple(models)))
+    return keep_asked_model_cells(noted, models) if search_settings()["asked_model_cells"] else noted
+
+
+def _generate_with_brochure_tail(question: str, contexts: list[dict], start: int, models: list[str],
+                                 trace: Trace) -> dict:
+    """꼬리 병합(search.merge: tail, 2026-11-26)의 생성. contexts[:start] 는 설명서·가이드 근거(브로슈어를 끈 때와 같은
+    묶음), contexts[start:] 는 브로슈어만 찾은 근거(검색 순서)다.
+    - 설명서 근거는 끈 때와 똑같이 고르고 만든다(budget: 근거 고르기·근거 수 늘리기·줄이기·더하기·표시. adaptive: 같은
+      앞부분, 다시 보낼 때는 전부. 그 밖: 전부).
+    - 브로슈어 근거는 _brochure_tail_picks 가 고른 것(tail_contexts 개까지, tail_min_words)만 표시만 다시 써서(budget 의
+      마지막 표시) 설명서 근거 뒤에 둔다. 줄이기·더하기·짧게 보내기는 하지 않고, 각주(attach_brochure_notes)는 마지막에 붙인다.
+    - budget + tail_mode=replace: 보낼 브로슈어 근거 수만큼, 낱말 채움이 가장 나중에 고른 설명서 근거부터 뺀다(앞 세 근거·
+      모델 근거·비교 짝·참조·모델 절·근거 수 늘리기로 고른 근거는 빼지 않는다). 뺄 낱말 채움 근거가 모자라면 나머지는 더한다.
+      tail_mode=append 와 다른 profile 은 늘 더한다.
+    보낸 근거의 번호는 contexts 안의 원래 번호다(used_evidence·generation_context_chunk_ids·sent_contexts)."""
+    generator = _generator()
+    profile = CONFIG["generation"].get("context_profile")
+    settings = search_settings()
+    manual, brochures = contexts[:start], contexts[start:]
+    picks, skipped = _brochure_tail_picks(question, brochures)
+    by_id = _chunks()[1]
+
+    def record(numbers: list[int], replaced: list[int]) -> None:
+        if trace.retrieval is not None:
+            trace.retrieval["brochure_tail_selection"] = {
+                "mode": settings["tail_mode"] if profile == "budget" else "append",
+                "sent": [n + 1 for n in numbers if n >= start],
+                "skipped_min_words": [start + j + 1 for j in skipped],
+                "replaced": [i + 1 for i in replaced],
+            }
+
+    def finish(result: dict, numbers: list[int], sent: list[dict]) -> dict:
+        result["used_evidence"] = [numbers[i - 1] + 1 for i in result["used_evidence"]]
+        result["sent_contexts"] = {n + 1: context for n, context in zip(numbers, sent)}
+        return result
+
+    if profile == "budget":
+        fill: list[int] = []
+        indices = _budget_context_indices(question, manual, models, fill)
+        base_count = len(indices)
+        indices = indices + _budget_extra_indices(question, manual, indices, models)
+        selected = _budget_selected(question, manual, indices, base_count, models)
+        replaced = fill[len(fill) - min(len(picks), len(fill)):] if settings["tail_mode"] == "replace" else []
+        if replaced:
+            kept = [(i, c) for i, c in zip(indices, selected) if i not in replaced]
+            indices, selected = [i for i, _ in kept], [c for _, c in kept]
+        render = _render_options(_is_procedure_question(question))
+        added = [brochures[j] for j in picks]
+        if render != DEFAULT_RENDER:
+            added = [render_page_context(c, by_id, render, _page_index()) for c in added]
+        numbers = indices + [start + j for j in picks]
+        selected = _brochure_send_contexts(selected + added, models)
+        record(numbers, replaced)
+        if trace.retrieval is not None:
+            trace.retrieval.setdefault("generation_context_chunk_ids", []).append(
+                [_sent_context_ids(n + 1, c) for n, c in zip(numbers, selected)])
+        return finish(generator.generate(question, selected, models, trace), numbers, selected)
+
+    def send(count: int) -> dict:
+        numbers = list(range(count)) + [start + j for j in picks]
+        noted = _brochure_send_contexts([contexts[n] for n in numbers], models)
+        return finish(generator.generate(question, noted, models, trace), numbers, noted)
+
+    record(list(range(len(manual))) + [start + j for j in picks], [])
+    if profile != "adaptive":
+        return send(len(manual))
+    count = _generation_context_count(question, manual, models)
+    result = send(count)
+    if count < len(manual) and (
+        result.get("status") != "answered" or result.get("unavailable_items")
+        or result.get("issues") or not result.get("used_evidence")
+    ):
+        return send(len(manual))
+    return result
+
+
 def _generate_grounded(question: str, contexts: list[dict], models: list[str], trace: Trace) -> dict:
     generator = _generator()
     profile = CONFIG["generation"].get("context_profile")
+    tail_start = _brochure_tail_start(contexts)
+    if tail_start is not None:
+        # 꼬리 병합(2026-11-26): 설명서 근거는 아래와 같이 고르고, 고른 브로슈어 근거를 그 뒤에 둔다.
+        return _generate_with_brochure_tail(question, contexts, tail_start, models, trace)
     if profile == "budget":
-        indices = _budget_context_indices(question, contexts, models)
+        indices = _brochure_safe_budget_indices(question, contexts, models)
         # 근거 수 늘리기(2026-11-26, context_budget_extra): 긴 질문이면 한도 때문에 남긴 후보를 낱말 채움 순서로 몇 개 더
         # 보낸다(질문 모델을 빼는 원문 명시 범위의 후보는 건너뜀). 고른 근거는 번호·순서 그대로 두고 그 뒤에 붙인다.
         # 끄면(0) 빈 목록이다.
         base_count = len(indices)
         indices = indices + _budget_extra_indices(question, contexts, indices, models)
-        selected = [contexts[i] for i in indices]
-        keep_full = int(CONFIG["retrieval"].get("context_prune_from_rank", 0) or 0)
-        match_chars = int(CONFIG["retrieval"].get("context_match_chars", 0) or 0)
-        # 더한 근거는 이 글자 수 안에서 중심 청크·범위 안내·질문과 맞는 청크만 짧게 보낸다(context_budget_extra_chars, 0 = 그대로).
-        thin_chars = int(CONFIG["retrieval"].get("context_budget_extra_chars", 0) or 0) if len(indices) > base_count else 0
-        procedure = _is_procedure_question(question)
-        # 절차 질문의 첫 근거에서 모델 묶음 절차의 뒷부분을 이 글자 수까지 더한다(2026-11-26, context_group_tail_chars).
-        tail_chars = int(CONFIG["retrieval"].get("context_group_tail_chars", 0) or 0) if procedure else 0
-        if keep_full > 0 or match_chars > 0 or tail_chars > 0 or thin_chars > 0:
-            # 상위 keep_full 개 근거는 그대로, 그 아래는 질문과 겹치는 청크만 남긴다(토큰 절약 실험).
-            # match_chars > 0 이면 각 근거 쪽에서 빠져 있던, 질문과 맞는 청크를 그만큼 더 넣는다(정확도 실험).
-            words = query_words(strip_models(question))
-            by_id = _chunks()[1]
-            index = _page_index()
-            # 질문이 대괄호·따옴표로 묶은 이름은 조사를 떼지 않고 통째로 맞춘다(2026-11-26, context_match_literals).
-            literals = quoted_terms(strip_models(question)) if CONFIG["retrieval"].get("context_match_literals") else ()
-            tiebreak = CONFIG["retrieval"].get("context_match_tiebreak", "position")
-
-            def extras(context: dict, n: int) -> list[dict]:
-                if is_brochure(context):   # 브로슈어 쪽은 더 채우지 않는다(다른 모델 열 행이 들어오지 않게, 각주는 아래에서)
-                    return []
-                found = (matching_page_chunks(context, index, words, match_chars, literals, tiebreak)
-                         if match_chars > 0 else [])
-                if n == 0 and tail_chars > 0:   # 첫 근거에만, 질문과 맞는 청크와 겹치지 않게
-                    seen = {c["chunk_id"] for c in found}
-                    found += [c for c in group_tail_chunks(context, index, models, tail_chars)
-                              if c["chunk_id"] not in seen]
-                return found
-            selected = [trim_page_context(c, by_id, words, thin_chars) if thin_chars > 0 and n >= base_count else
-                        prune_page_context(c, by_id, words, extra=extras(c, n), prune=keep_full > 0 and n >= keep_full)
-                        for n, c in enumerate(selected)]
-        render = _render_options(procedure)
-        if render != DEFAULT_RENDER:
-            # 토큰 절약 A안·표 칸(2026-11-26): 고르기·줄이기가 끝난 근거의 표시와 표 행 줄만 다시 쓴다
-            # (보내는 청크·순서는 그대로. 같은 쪽 다른 청크에서 더한 각주 줄의 출처만 footnote_chunk_ids·인용 뒤에 붙는다).
-            by_id = _chunks()[1]
-            selected = [render_page_context(c, by_id, render, _page_index()) for c in selected]
+        selected = _budget_selected(question, contexts, indices, base_count, models)
         if _use_brochures():
             # 브로슈어 각주(2026-11-26): 마지막 표시 뒤에 행이 가리키는 각주 글을 붙인다(보낸 근거 기록·인용에도 들어간다).
-            selected = attach_brochure_notes(selected, _chunks()[1], _brochure_drop_ids(tuple(models)))
+            selected = _brochure_send_contexts(selected, models)
         if trace.retrieval is not None:
             # 생성 호출에 실제로 보낸 근거의 청크 ID(줄이기·더하기 뒤). 원래 묶음은 context_chunk_ids 에 남는다.
             # 표 행 뒤에 같은 쪽 다른 청크의 각주 줄을 더한 근거는 그 출처 청크도 넣는다(_sent_context_ids).
@@ -1790,8 +2131,7 @@ def _generate_grounded(question: str, contexts: list[dict], models: list[str], t
 
     def send(items: list[dict]) -> dict:
         # 브로슈어 각주(2026-11-26)를 붙였으면 인용이 붙인 묶음에서 나오도록 sent_contexts 로 돌려준다(끄면 그대로 보낸다).
-        noted = (attach_brochure_notes(items, _chunks()[1], _brochure_drop_ids(tuple(models)))
-                 if _use_brochures() else items)
+        noted = _brochure_send_contexts(items, models) if _use_brochures() else items
         result = generator.generate(question, noted, models, trace)
         if noted is not items:
             result["sent_contexts"] = dict(enumerate(noted, 1))

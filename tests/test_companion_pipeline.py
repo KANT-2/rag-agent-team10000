@@ -28,8 +28,9 @@ from brag import official_pipeline as op  # noqa: E402
 from brag.models import detect_models  # noqa: E402
 from brag.tracing import Trace  # noqa: E402
 
-CACHED = ("_main_chunks", "_companion_chunks", "_chunks", "_bm25", "_vector", "_page_index", "_spec_bm25",
-          "_section_bm25", "_question_bm25", "_procedure_index", "_spec_row_label_patterns", "_embedder")
+CACHED = ("_main_chunks", "_companion_chunks", "_brochure_chunks", "_chunks", "_bm25", "_bm25_all", "_vector",
+          "_vector_all", "_page_index", "_spec_bm25", "_spec_bm25_all", "_section_bm25", "_question_bm25",
+          "_procedure_index", "_spec_row_label_patterns", "_brochure_drop_ids", "_embedder")
 
 
 def clear():
@@ -83,7 +84,8 @@ class Sandbox:
             patch.object(op, "ROOT", self.root),
             patch.object(op, "CHUNKS_PATH", self.chunks),
             patch.object(op, "COMPANION_CHUNKS_PATH", self.companion),
-            patch.dict(op.CONFIG["retrieval"], include_companion_documents=companions),
+            # 가이드 스위치만 본다. 브로슈어(2026-11-27부터 기본 켬)는 tests/test_brochure_pipeline.py 에서 따로 시험한다.
+            patch.dict(op.CONFIG["retrieval"], include_companion_documents=companions, include_brochure_documents=False),
             patch.object(op, "_embedder", return_value=fake_encode),
         ]
 
