@@ -20,6 +20,11 @@
   '0. (절차 전) …'으로 다시 쓰는 방식(prereq_step, 2026-11-26, 절차 질문만)도 여기서 쓴다.
 - parallel_table_rows()·group_tail_chunks()·matching_page_chunks(tiebreak=...)(2026-11-26): 조건별로 나뉜 표의
   같은 이름 행, 모델 묶음 절차의 뒷부분, 점수가 같은 청크의 순서. 모두 스위치를 켤 때만 쓴다(기본값은 지금과 같다).
+- 제품 브로슈어 청크(brochures.is_brochure, 2026-11-26, retrieval.include_brochure_documents): 다음 쪽 이어짐·쪽을 넘은
+  표 행·앞쪽 표 안내를 쓰지 않고(브로슈어의 절 경로는 '브로슈어 > 사양표' 하나라 6쪽 표와 7쪽 표가 같은 절로 보인다),
+  모델을 제한하지 않는 '[브로슈어 기재 모델: …]' 표시를 쓴다. build_page_contexts(drop_ids=…)는 질문 모델이 없는 브로슈어
+  청크를 쪽 채움에서 빼고, attach_brochure_notes() 는 마지막 표시 뒤에 행이 가리키는 각주 글을 붙인다.
+  끄면 브로슈어 청크가 없으므로 모두 지나간다.
 
 청크 파일(chunks.jsonl)은 바꾸지 않는다. 질의 시점에 같은 쪽 청크를 다시 모으는 방식이다.
 설정: configs/official.yaml 의 max_chunks_per_page, context_mode, context_page_chars,
@@ -33,6 +38,7 @@ import re
 from collections import Counter, OrderedDict, defaultdict
 from dataclasses import dataclass
 
+from .brochures import is_brochure
 from .generate import EXPLICIT_MODEL_SOURCES
 from .models import primary_document
 
@@ -264,6 +270,15 @@ def _models(c: dict) -> tuple[str, ...]:
 
 def _tag(models: tuple[str, ...]) -> str:
     return f"[적용 모델: {', '.join(models) if models else NO_TARGET}]"
+
+
+def _brochure_tag(c: dict) -> str:
+    """브로슈어 조각의 범위 표시(2026-11-26). 표의 모델 열은 그 브로슈어에 실린 모델일 뿐이라 모델을 제한하지 않는다.
+    조각 파일의 범위가 '미확인'(unresolved)이면 그렇게 적는다."""
+    models = ", ".join(_models(c)) or NO_TARGET
+    if c.get("brochure_models_source") == "unresolved":
+        models += " (모델 범위 미확정)"
+    return f"[브로슈어 기재 모델: {models}; 다른 모델 미지원 근거 아님]"
 
 
 def _settings_section_scope(c: dict) -> bool:
@@ -508,8 +523,9 @@ def continued_row(c: dict, index: "PageIndex") -> dict | None:
     c 가 이 쪽에서 그 절의 첫 조각이고 앞쪽 그 절의 마지막 조각이 표 행이며, c 의 첫 칸(행 이름)이 비었거나 앞쪽 행과
     같고, 앞쪽 행이 채운 이름 칸이 c 에서 비었거나(칸 수가 다르면 c 의 첫 칸이 비었거나) 앞쪽 행이 값 없는 모델
     묶음('• (A/B)')으로 끝날 때다. 첫 칸에 다른 이름이 있으면 가운데 칸이 비어도 새 행이다('새 항목 | | 값')."""
-    if c.get("chunk_type") != "table_row" or (_first_of_group(c, index, 0) or {}).get("chunk_id") != c["chunk_id"]:
-        return None
+    if (c.get("chunk_type") != "table_row" or is_brochure(c)
+            or (_first_of_group(c, index, 0) or {}).get("chunk_id") != c["chunk_id"]):
+        return None   # 브로슈어 표는 쪽마다 따로다(6쪽 DCP-T730DW 표, 7쪽 DCP-T830DW·MFC-T930DW 표)
     previous = _last_of_group(c, index, -1)
     if previous is None or previous.get("chunk_type") != "table_row":
         return None
@@ -644,7 +660,8 @@ def carried_scope_notes(hit_ids: list[str], key: tuple[str, int], index: "PageIn
     """표 행 hit 의 표(같은 절·소제목)가 앞쪽에서 시작했으면, 앞쪽에 있는 범위 안내문(짧은 text 청크)을 가져온다.
     예: 레이저 PDF 626쪽 팩스 사양 행 ← 625쪽 '이 기능은 MFC 모델에서 사용할 수 있습니다.'"""
     doc, page = key
-    groups = {_group(by_id[h]) for h in hit_ids if h in by_id and by_id[h].get("chunk_type") == "table_row"}
+    groups = {_group(by_id[h]) for h in hit_ids if h in by_id and by_id[h].get("chunk_type") == "table_row"
+              and not is_brochure(by_id[h])}   # 브로슈어 각주는 attach_brochure_notes 가 붙인다
     out = []
     for g in groups:
         for back in range(1, back_pages + 1):
@@ -671,6 +688,7 @@ def render_members(members: list[dict], render: RenderOptions = DEFAULT_RENDER,
         source.setdefault(_models(c), c.get("models_source"))
     header = weight.most_common(1)[0][0] if weight else ()
     lines, last_heading, last_tags, seen_notes = [], None, None, set()
+    last_brochure_tag = None   # 브로슈어 표시는 바로 앞 브로슈어 조각과 같으면 다시 쓰지 않는다(제목이 바뀌어도)
     prereq = None   # (절 경로, 먼저 할 일 문장): 같은 절의 다음 조각이 번호 절차이면 1단계 앞에 쓴다(render.prereq_step)
     for c in members:
         h = _heading(c)
@@ -693,7 +711,11 @@ def render_members(members: list[dict], render: RenderOptions = DEFAULT_RENDER,
             if sentence:
                 prereq = (path, sentence)
         restricting = False
-        if _settings_section_scope(c):
+        if is_brochure(c):
+            tag = _brochure_tag(c)
+            tags = [] if tag == last_brochure_tag else [tag]
+            last_brochure_tag = tag
+        elif _settings_section_scope(c):
             models = ", ".join(_models(c)) or NO_TARGET
             tags = [f"[설정표 대상 모델: {models}; 개별 기능 지원 목록 아님]"]
         else:
@@ -764,7 +786,7 @@ def continuation_chunks(anchor: dict, key: tuple[str, int], index: "PageIndex", 
     """근거 쪽의 절이 다음 쪽 첫 부분으로 이어지면(같은 절 경로) 그 이어지는 청크를 limit_chars 까지 돌려준다.
     여러 쪽에 걸친 절차·표에서 뒤쪽 단계가 빠지는 일을 막는다. targets(질문 모델)가 있으면 가이드의 다른 모델
     묶음 조각은 건너뛰어, 다음 쪽에 있는 질문 모델용 묶음이 글자 수 한도에 밀려 빠지지 않게 한다."""
-    if limit_chars <= 0:
+    if limit_chars <= 0 or is_brochure(anchor):   # 브로슈어는 6쪽 표와 7쪽 표가 같은 절 경로다(이어지는 절 아님)
         return []
     doc, page = key
     section = tuple(anchor.get("section_path") or [])
@@ -797,12 +819,14 @@ def build_page_contexts(final: list[dict], by_id: dict, index: PageIndex, page_c
                         max_hits_per_page: int = 3, notes_chars: int = 300,
                         carry_scope_notes: bool = True, keep_hit_groups: bool = False,
                         continuation_chars: int = 0, top_pages: int = 0, top_page_chars: int = 0,
-                        variant_models=()) -> list[dict]:
+                        variant_models=(), drop_ids=frozenset()) -> list[dict]:
     """final 의 순서대로 쪽마다 근거 하나. item["page_hits"](같은 쪽의 다른 검색 hit)가 있으면 함께
     중심으로 삼는다. 같은 쪽이 final 에 여러 번 있으면 처음 것 하나로 합친다.
     continuation_chars > 0 이면 같은 절이 다음 쪽으로 이어질 때 그 앞부분을 덧붙인다(다음 쪽이 따로 근거로 오지 않을 때만).
     variant_models(질문 모델)가 있으면 빠른 설정 가이드의 다른 모델 묶음 조각을 같은 단계의 질문 모델용 묶음 조각으로
-    바꾼다(asked_model_variants). 질문 모델용 묶음이 다른 쪽에 있으면 그 쪽이 근거가 된다."""
+    바꾼다(asked_model_variants). 질문 모델용 묶음이 다른 쪽에 있으면 그 쪽이 근거가 된다.
+    drop_ids(2026-11-26): 브로슈어 쪽에서 hit·채움으로 쓰지 않을 청크(질문 모델이 하나도 없는 브로슈어 청크). 다른 쪽에는
+    쓰지 않는다(빈 집합이면 지금과 같다)."""
     contexts, done = [], set()
     anchors = []
     for item in final:
@@ -816,6 +840,13 @@ def build_page_contexts(final: list[dict], by_id: dict, index: PageIndex, page_c
             continue
         done.add(key)
         hits = [anchor["chunk_id"]] + [h for h in item.get("page_hits") or [] if h != anchor["chunk_id"]]
+        page_chunks = index.pages[key]
+        if drop_ids and is_brochure(anchor):
+            # 같은 쪽의 다른 모델 열 행(예: DCP-T830DW 질문에 6쪽 DCP-T730DW 행)이 채움으로 들어오지 않게 한다.
+            if anchor["chunk_id"] in drop_ids:
+                continue
+            hits = [h for h in hits if h not in drop_ids]
+            page_chunks = [c for c in page_chunks if c["chunk_id"] not in drop_ids]
         # 다른 모델 묶음에 걸린 hit 는 같은 쪽의 질문 모델용 묶음 조각으로 바꾼다(같은 쪽에 없으면 뺀다).
         if variant_models:
             swapped = []
@@ -827,7 +858,7 @@ def build_page_contexts(final: list[dict], by_id: dict, index: PageIndex, page_c
         selected_hits = hits[:hit_limit]
         # 상위 top_pages 개 쪽은 top_page_chars 까지 깊게(절차 뒷단계·각주가 잘리지 않게), 나머지는 page_chars 로 얕게.
         budget = top_page_chars if top_pages and len(contexts) < top_pages and top_page_chars > page_chars else page_chars
-        members = select_members(selected_hits, index.pages[key], budget, notes_chars)
+        members = select_members(selected_hits, page_chunks, budget, notes_chars)
         if keep_hit_groups:
             hit_groups = {_group(c) for c in members if c["chunk_id"] in selected_hits}
             if hit_groups:
@@ -1176,3 +1207,36 @@ def _with_footnote_sources(context: dict, written) -> dict:
     cited = list(context.get("citation_chunk_ids") or [context["chunk_id"]])
     return {**context, "footnote_chunk_ids": new,
             "citation_chunk_ids": [*cited, *(cid for cid in new if cid not in cited)]}
+
+
+def attach_brochure_notes(contexts: list[dict], by_id: dict, drop_ids=frozenset()) -> list[dict]:
+    """브로슈어 근거 묶음에 행·문장이 가리키는 각주 글을 붙인다(2026-11-26). 예: 7쪽 '인쇄 속도(ESAT) (각주 i)' 행 →
+    6쪽 '각주 i: ISO/IEC 24734 기준. …'. 각주 표시는 원문에서 다른 쪽에 있어 쪽 묶음에 들어오지 않는다.
+
+    마지막 표시(render_page_context) 뒤에 부른다(그 전에 붙이면 표시가 묶음 청크로 글을 다시 만들며 지운다).
+    묶음 청크(context_chunk_ids) 순서대로 note_chunk_ids(브로슈어 로더가 footnote_chunk_ids 를 바꾼 이름)를 한 번씩 모은다.
+    이미 묶음에 든 청크, drop_ids(질문 모델이 없는 청크), 없는 ID 는 뺀다. 각주마다 '(각주, PDF n쪽) <각주 본문>' 줄을 글
+    끝에 더하고, 그 ID 를 footnote_chunk_ids(보낸 근거 기록)와 citation_chunk_ids 끝(인용: 7쪽 행 근거를 인용하면 6쪽도
+    인용)에 넣는다. 붙일 각주가 없으면 contexts 를 그대로(같은 목록) 돌려준다(브로슈어를 끄면 늘 그렇다)."""
+    out, changed = [], False
+    for context in contexts:
+        if not is_brochure(context):
+            out.append(context)
+            continue
+        members = context.get("context_chunk_ids") or [context["chunk_id"]]
+        have = set(members)
+        notes: list[str] = []
+        for cid in members:
+            for note in (by_id.get(cid) or {}).get("note_chunk_ids") or ():
+                if note not in have and note not in drop_ids and note in by_id and note not in notes:
+                    notes.append(note)
+        if not notes:
+            out.append(context)
+            continue
+        lines = [f"(각주, PDF {by_id[n]['page_pdf']}쪽) {_body(by_id[n])}" for n in notes]
+        cited = list(context.get("citation_chunk_ids") or [context["chunk_id"]])
+        out.append({**context, "text": "\n".join([context.get("text") or "", *lines]),
+                    "footnote_chunk_ids": list(dict.fromkeys([*(context.get("footnote_chunk_ids") or []), *notes])),
+                    "citation_chunk_ids": [*cited, *(n for n in notes if n not in cited)]})
+        changed = True
+    return out if changed else contexts

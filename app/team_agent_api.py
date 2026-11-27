@@ -45,7 +45,10 @@ class InvokeRequest(BaseModel):
 
 
 class Evidence(BaseModel):
-    document_id: Literal["MAN-INKJET-CVT830", "MAN-LASER-CVL2508", "QSG-INKJET-CVT830", "QSG-LASER-CVL2480"]
+    # 설명서 2종·빠른 설정 가이드 2종(공지 #714·#720) + 제품 브로슈어 2종(공지 #735, retrieval.include_brochure_documents).
+    # official_pipeline.OFFICIAL_DOCUMENT_IDS 와 같은 목록이어야 한다(tests/test_brochure_pipeline.py 가 확인).
+    document_id: Literal["MAN-INKJET-CVT830", "MAN-LASER-CVL2508", "QSG-INKJET-CVT830", "QSG-LASER-CVL2480",
+                         "BRO-INKJET-T830", "BRO-LASER-L2805"]
     pdf_page: int | None = Field(default=None, ge=1)
     title: str | None = None
     section: str | None = None
@@ -97,6 +100,9 @@ def _official_chunk_id(chunk_id: str) -> str:
 
         inkjet_qsg_ko:p0003:002   (빠른 설정 가이드, 공지 #714)
         → QSG-INKJET-CVT830#p3#02
+
+        inkjet_bro_ko:p0007:025   (제품 브로슈어, 공지 #735, include_brochure_documents 를 켰을 때)
+        → BRO-INKJET-T830#p7#25
 
     PDF 파싱, 청킹, 검색 결과의 원본 ID는 변경하지 않는다.
     """

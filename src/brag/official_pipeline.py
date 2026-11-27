@@ -17,8 +17,11 @@ from pathlib import Path
 
 import yaml
 
+from .brochures import (BROCHURE_TYPE, brochure_family, brochure_official_ids, brochures_for, is_brochure,
+                        mentions_brochure, search_settings)
 from .context_builder import (DEFAULT_RENDER, MATCH_TIEBREAKS, TABLE_CELLS, TAG_RUNS, PageIndex, RenderOptions,
-                              alternative_table_rows, build_page_contexts, diversify_pages, group_tail_chunks,
+                              alternative_table_rows, attach_brochure_notes, build_page_contexts, diversify_pages,
+                              group_tail_chunks,
                               matching_page_chunks, named_table_rows, page_hits, page_of, parallel_table_rows,
                               prune_page_context, render_page_context, rewrites_rows, scoped_table_rows,
                               table_row_text_with_sources, trim_page_context, under_settings_table)
@@ -82,6 +85,9 @@ def _validate_retrieval_config(cfg: dict) -> None:
     if not isinstance(cfg.get("include_companion_documents", False), bool):
         raise ValueError(
             f"retrieval.include_companion_documents 는 boolean 이어야 합니다: {cfg['include_companion_documents']!r}")
+    if not isinstance(cfg.get("include_brochure_documents", False), bool):
+        raise ValueError(
+            f"retrieval.include_brochure_documents 는 boolean 이어야 합니다: {cfg['include_brochure_documents']!r}")
     if not isinstance(cfg.get("context_scope_source_names", True), bool):
         raise ValueError(
             f"retrieval.context_scope_source_names 는 boolean 이어야 합니다: {cfg['context_scope_source_names']!r}")
@@ -152,8 +158,11 @@ if CONFIG["generation"].get("context_profile", "standard") not in {"standard", "
 CHUNKS_PATH = ROOT / "data" / "processed" / "chunks.jsonl"
 # 빠른 설정 가이드 청크(scripts/build_chunks.py 가 설명서와 따로 저장). include_companion_documents 가 켜졌을 때만 읽는다.
 COMPANION_CHUNKS_PATH = ROOT / "data" / "processed" / "companion_chunks.jsonl"
+# 제품 브로슈어 청크(scripts/build_brochure_chunks.py 가 따로 저장). include_brochure_documents 가 켜졌을 때만 읽는다.
+BROCHURE_CHUNKS_PATH = ROOT / "data" / "processed" / "brochure_chunks.jsonl"
 # 내부 document_id → 공식 평가 document_id. configs/sources.yaml 의 official_document_id 에서 읽는다
-# (사용자 설명서 2종 + 빠른 설정 가이드 2종, RAG League 공지 #714·#720).
+# (사용자 설명서 2종 + 빠른 설정 가이드 2종, RAG League 공지 #714·#720). 브로슈어 2종(공지 #735)은
+# include_brochure_documents 를 켰을 때 _brochure_chunks() 가 configs/brochures.yaml 에서 더한다(끄면 그 파일을 열지 않는다).
 OFFICIAL_DOCUMENT_IDS = dict(official_document_ids())
 MENU_LABEL = re.compile(r"\[([^\[\]\r\n]+)\]")
 NUMBERED_STEP = re.compile(r"^[ \t]*\d{1,2}\.[ \t]+(.+)$", re.MULTILINE)
@@ -182,6 +191,10 @@ IP_MANUAL_REQUEST = re.compile(
 
 def _use_companions() -> bool:
     return bool(CONFIG["retrieval"].get("include_companion_documents", False))
+
+
+def _use_brochures() -> bool:
+    return bool(CONFIG["retrieval"].get("include_brochure_documents", False))
 
 
 @lru_cache(maxsize=1)
@@ -227,9 +240,77 @@ def _companion_chunks() -> list[dict]:
 
 
 @lru_cache(maxsize=1)
+def _brochure_chunks() -> list[dict]:
+    """제품 브로슈어 청크(2026-11-26, 공지 #735). retrieval.include_brochure_documents 가 꺼져 있으면 파일을 읽지 않는다.
+
+    가이드와 같은 이유로 파일을 따로 둔다(끔 = 브로슈어 추가 전과 같은 요청, 켜도 설명서·가이드는 다시 임베딩하지 않음).
+    파일이 옛것이거나 다른 문서와 겹치면 시작할 때 멈춘다(ValueError). 읽은 뒤 메모리에서만 두 필드를 바꾼다(파일 그대로):
+    - footnote_chunk_ids → note_chunk_ids: 근거 묶음의 footnote_chunk_ids('글에 더한 각주 줄의 출처', render_page_context)와
+      이름이 같아 그 기록에 섞이지 않게 한다. 각주 글은 attach_brochure_notes 가 마지막 표시 뒤에 붙인다.
+    - models_source → "brochure_listed"(파일 값은 brochure_models_source): 브로슈어 표의 모델 열은 '그 표에 실린 모델'일
+      뿐이므로 원문 명시 범위(EXPLICIT_MODEL_SOURCES·FEATURE_SCOPE_SOURCES)·모델 묶음·미확인 처리에 넣지 않는다.
+    다 읽으면 OFFICIAL_DOCUMENT_IDS 에 브로슈어 공식 ID 를 더한다(인용·API evidence).
+    """
+    if not _use_brochures():
+        return []
+    try:
+        chunks = load_chunks(BROCHURE_CHUNKS_PATH)
+    except FileNotFoundError as exc:
+        # 켠 상태에서 파일이 없으면 조용히 브로슈어를 빼지 않는다(공식 서버가 브로슈어 없이 도는 것을 막는다).
+        raise FileNotFoundError(
+            f"{BROCHURE_CHUNKS_PATH} 가 없습니다. 제품 브로슈어 조각을 먼저 만드세요: "
+            "python scripts/build_brochure_chunks.py --download (PDF 가 data/raw 에 있으면 --download 없이). "
+            "브로슈어 없이 실행하려면 configs/official.yaml 의 retrieval.include_brochure_documents 를 false 로 둡니다.") from exc
+    name = BROCHURE_CHUNKS_PATH.name
+    if not chunks:
+        raise ValueError(f"{name} 가 비어 있습니다. python scripts/build_brochure_chunks.py 로 다시 만드세요.")
+    official = brochure_official_ids()
+    wrong = sorted({c.get("document_id") for c in chunks} - set(official), key=str)
+    if wrong:
+        raise ValueError(f"{name} 에 configs/brochures.yaml 의 브로슈어가 아닌 document_id 가 있습니다: {wrong}")
+    stale = sorted({c.get("official_document_id") for c in chunks
+                    if c.get("official_document_id") != official[c["document_id"]]}, key=str)
+    if stale:
+        raise ValueError(f"{name} 의 official_document_id 가 configs/brochures.yaml 과 다릅니다(옛 파일이면 "
+                         f"python scripts/build_brochure_chunks.py 로 다시 만드세요): {stale}")
+    types = sorted({c.get("document_type") for c in chunks} - {BROCHURE_TYPE}, key=str)
+    if types:
+        raise ValueError(f"{name} 의 document_type 은 {BROCHURE_TYPE} 이어야 합니다: {types}")
+    ids = [c["chunk_id"] for c in chunks]
+    base_ids = {c["chunk_id"] for c in _main_chunks() + _companion_chunks()}
+    if len(ids) != len(set(ids)) or base_ids.intersection(ids):
+        raise ValueError(f"{name} 의 chunk_id 가 중복되거나 설명서·가이드 청크와 겹칩니다.")
+    known = set(ids)
+    dangling = sorted({n for c in chunks for n in c.get("footnote_chunk_ids") or () if n not in known})
+    if dangling:
+        raise ValueError(f"{name} 의 footnote_chunk_ids 가 없는 청크를 가리킵니다: {dangling}")
+    view = []
+    for chunk in chunks:
+        item = dict(chunk)
+        notes = item.pop("footnote_chunk_ids", None)
+        if notes:
+            item["note_chunk_ids"] = list(notes)
+        item["brochure_models_source"] = item.get("models_source")
+        item["models_source"] = "brochure_listed"
+        view.append(item)
+    OFFICIAL_DOCUMENT_IDS.update(official)
+    return view
+
+
+@lru_cache(maxsize=1)
 def _chunks():
-    chunks = _main_chunks() + _companion_chunks()
+    # 브로슈어는 맨 뒤에 둔다(설명서·가이드 청크의 읽는 순서 위치 PageIndex.pos 가 그대로다). 끄면 빈 목록이다.
+    chunks = _main_chunks() + _companion_chunks() + _brochure_chunks()
     return chunks, {chunk["chunk_id"]: chunk for chunk in chunks}
+
+
+def _base_chunks() -> list[dict]:
+    """설명서·가이드 청크(브로슈어를 뺀 목록). 브로슈어를 끄면 _chunks()[0] 그대로다.
+    BM25·사양 행 제목·절 제목·절차 색인, 질의 어휘, 행 제목 패턴, 표 사실 찾기는 늘 이 목록으로 만든다. 그래서 브로슈어를
+    켜도 브로슈어로 보내지 않는 질문은 끈 때와 같은 요청이 나간다(브로슈어로 보내는 질문만 _bm25_all·_spec_bm25_all·
+    _vector_all 을 쓴다). 캐시하지 않는다(_chunks 를 바꿔 끼우는 테스트가 있다)."""
+    chunks = _chunks()[0]
+    return [c for c in chunks if not is_brochure(c)] if _use_brochures() else chunks
 
 
 @lru_cache(maxsize=1)
@@ -238,18 +319,27 @@ def _page_index() -> PageIndex:
     return PageIndex(_chunks()[0])
 
 
-def _bm25_kwargs() -> dict:
-    """bm25_query_normalize 가 켜져 있으면 질문 쪽만 질문 틀·조사·어미 bigram을 뺀 토큰으로 찾는다(색인은 그대로)."""
+def _bm25_kwargs(chunks: list[dict] | None = None) -> dict:
+    """bm25_query_normalize 가 켜져 있으면 질문 쪽만 질문 틀·조사·어미 bigram을 뺀 토큰으로 찾는다(색인은 그대로).
+    어휘는 chunks(기본 = 설명서·가이드, _base_chunks)에서 모은다."""
     if not CONFIG["retrieval"].get("bm25_query_normalize", False):
         return {}
-    vocab = hangul_words(c["text"] for c in _chunks()[0])
+    vocab = hangul_words(c["text"] for c in (_base_chunks() if chunks is None else chunks))
     return {"query_tokenizer": partial(query_tokens, vocab=vocab)}
 
 
 @lru_cache(maxsize=1)
 def _bm25():
     cfg = CONFIG["retrieval"]
-    return BM25Retriever(_chunks()[0], cfg["bm25_k1"], cfg["bm25_b"], **_bm25_kwargs())
+    return BM25Retriever(_base_chunks(), cfg["bm25_k1"], cfg["bm25_b"], **_bm25_kwargs())
+
+
+@lru_cache(maxsize=1)
+def _bm25_all():
+    """설명서·가이드 + 브로슈어 BM25(2026-11-26). 브로슈어로 보내는 질문에만 쓴다. 어휘도 같은 목록에서 모은다."""
+    cfg = CONFIG["retrieval"]
+    chunks = _chunks()[0]
+    return BM25Retriever(chunks, cfg["bm25_k1"], cfg["bm25_b"], **_bm25_kwargs(chunks))
 
 
 def _spec_label_text(chunk: dict) -> str:
@@ -283,7 +373,7 @@ def _spec_row_label_patterns() -> tuple[re.Pattern, ...]:
     청크 파일이 없으면(테스트 환경 등) 가리지 않는다.
     """
     try:
-        chunks = _chunks()[0]
+        chunks = _base_chunks()
     except FileNotFoundError:
         return ()
     markers = CONFIG["retrieval"]["spec_section_markers"]
@@ -345,6 +435,8 @@ def balance_documents(ranked: list[dict], by_id: dict, documents: list[str], k: 
     need = min(2, k // len(documents))
     top, rest = list(ranked[:k]), list(ranked[k:])
     primary = {c: p for p, extra in companion_documents().items() for c in extra}  # 가이드 → 같은 제품군 설명서
+    if _use_brochures():
+        primary.update(brochure_family())   # 브로슈어 → 같은 제품군 설명서(2026-11-26)
     doc_of = lambda item: primary.get(by_id[item["chunk_id"]]["document_id"],  # noqa: E731
                                       by_id[item["chunk_id"]]["document_id"])
     pinned = lambda item: item.get("manual_table_match") or item.get("related_procedure")  # noqa: E731
@@ -445,23 +537,34 @@ def _section_bm25():
     """절 경로(Home > 장 > 절 > 소절)와 절 제목만 색인한 BM25. 절차·문제 해결 질문이 절 이름과 맞을 때 쓴다."""
     cfg = CONFIG["retrieval"]
     chunks = [{**c, "text": " ".join(dict.fromkeys([*(c.get("section_path") or []), c.get("section_title") or ""]))}
-              for c in _chunks()[0]]
+              for c in _base_chunks()]
     return BM25Retriever(chunks, cfg["bm25_k1"], cfg["bm25_b"], **_bm25_kwargs())
 
 
-@lru_cache(maxsize=1)
-def _spec_bm25():
+def _spec_label_index(source: list[dict]) -> BM25Retriever:
+    """사양 절(spec_section_markers) 청크의 절·행 제목만 색인한 BM25. 어휘는 source 에서 모은다."""
     cfg = CONFIG["retrieval"]
     markers = cfg["spec_section_markers"]
     rows_only = bool(cfg.get("spec_rows_only", False))
     chunks = []
-    for chunk in _chunks()[0]:
+    for chunk in source:
         section = " ".join(chunk.get("section_path") or [])
         if rows_only and chunk.get("chunk_type") != "table_row":
             continue  # 주석·안내 문장은 행 제목이 없어 첫 줄 전체가 '제목'이 되므로 제외
         if any(marker in section for marker in markers):
             chunks.append({**chunk, "text": _spec_label_text(chunk)})
-    return BM25Retriever(chunks, cfg["bm25_k1"], cfg["bm25_b"], **_bm25_kwargs())
+    return BM25Retriever(chunks, cfg["bm25_k1"], cfg["bm25_b"], **_bm25_kwargs(source))
+
+
+@lru_cache(maxsize=1)
+def _spec_bm25():
+    return _spec_label_index(_base_chunks())
+
+
+@lru_cache(maxsize=1)
+def _spec_bm25_all():
+    """설명서·가이드 + 브로슈어의 사양 행 제목 BM25(브로슈어 절 '브로슈어 사양표'도 '사양' 표식에 걸린다)."""
+    return _spec_label_index(_chunks()[0])
 
 
 @lru_cache(maxsize=1)
@@ -486,6 +589,36 @@ def _vector():
         return main
     extra = VectorRetriever(companions, _embedder(), _vector_cache_path(COMPANION_CHUNKS_PATH))
     return VectorRetriever.merged([main, extra])
+
+
+@lru_cache(maxsize=1)
+def _vector_all():
+    """_vector() + 브로슈어 벡터 색인(브로슈어 조각 파일 해시의 저장본, 처음 한 번만 158조각을 임베딩한다). 브로슈어로
+    보내는 질문에만 쓴다. 설명서·가이드는 다시 임베딩하지 않는다."""
+    brochures = _brochure_chunks()
+    if not brochures:
+        return _vector()
+    extra = VectorRetriever(brochures, _embedder(), _vector_cache_path(BROCHURE_CHUNKS_PATH))
+    return VectorRetriever.merged([_vector(), extra])
+
+
+@lru_cache(maxsize=64)
+def _brochure_drop_ids(targets: tuple[str, ...]) -> frozenset[str]:
+    """질문 모델(targets)이 applicable_models 에 하나도 없는 브로슈어 청크 ID(2026-11-26). 검색 후보와 근거 묶음에서 뺀다
+    (예: DCP-T830DW 질문에 6쪽 DCP-T730DW 열의 행). 모델이 없는 질문이거나 브로슈어를 끄면 빈 집합이다."""
+    if not targets or not _use_brochures():
+        return frozenset()
+    asked = set(targets)
+    return frozenset(c["chunk_id"] for c in _brochure_chunks() if asked.isdisjoint(c.get("applicable_models") or ()))
+
+
+def _drop_hits(hits: list[dict], drop: frozenset, k: int) -> list[dict]:
+    """k + len(drop) 개를 찾은 순위에서 drop 을 빼고 앞의 k 개를 남겨 순위를 다시 매긴다. drop 이 처음부터 없는 후보
+    목록에서 k 개를 찾은 것과 같은 결과다. drop 이 비면 hits 를 그대로 돌려준다."""
+    if not drop:
+        return hits
+    kept = [hit for hit in hits if hit["chunk_id"] not in drop][:k]
+    return [{**hit, "rank": rank} for rank, hit in enumerate(kept, 1)]
 
 
 @lru_cache(maxsize=1)
@@ -529,6 +662,16 @@ def warmup() -> dict:
     times["vector_ms"] = round((time.perf_counter() - start) * 1000)
     times["vector_from_cache"] = vector.from_cache
     times["vector_count"] = int(vector.matrix.shape[0])
+    if _use_brochures():
+        # 제품 브로슈어(2026-11-26): 켜면 조각 파일과 검색 설정(configs/brochures.yaml 의 search)을 여기서 확인한다.
+        # 파일이 없거나 옛것이면 서버가 요청을 받기 전에 멈춘다. 끄면 이 키들이 없다(지금과 같은 기록).
+        times["brochure_chunks"] = len(_brochure_chunks())
+        times["brochure_routing"] = search_settings()["routing"]
+        start = time.perf_counter()
+        _bm25_all()
+        _spec_bm25_all()
+        times["brochure_bm25_ms"] = round((time.perf_counter() - start) * 1000)
+        times["brochure_vector_from_cache"] = _vector_all().from_cache
     _generator()
     return times
 
@@ -605,7 +748,7 @@ def _action_words(text: str) -> tuple[str, ...]:
 def _procedure_index() -> list[tuple[tuple[str, ...], dict]]:
     """정확한 조치명으로 연결할 수 있는 번호 매긴 절차만 모은다."""
     entries = []
-    for chunk in _chunks()[0]:
+    for chunk in _base_chunks():
         if chunk.get("chunk_type") != "text" or len(NUMBERED_STEP.findall(chunk["text"])) < 2:
             continue
         title = _action_words(chunk.get("section_title") or "")
@@ -789,7 +932,8 @@ def _direct_specification(question: str, model: str, contexts: list[dict]) -> tu
     matches, limited = {}, None
     for number, context in enumerate(contexts, 1):
         scope = context.get("anchor_applicable_models", context.get("applicable_models", ()))
-        if context.get("chunk_type") != "table_row" or model not in (scope or ()):
+        # 브로슈어 행은 칸이 '항목 | 모델 열…'이라 '앞 칸 = 행 이름, 끝 칸 = 값'으로 읽으면 다른 모델의 값이 된다(2026-11-26).
+        if context.get("chunk_type") != "table_row" or model not in (scope or ()) or is_brochure(context):
             continue
         cells = [part for part in (context.get("cells") or {}).values() if part]
         if len(cells) != 2 or "\n" in cells[1] or len(cells[1]) > 80:
@@ -1008,7 +1152,8 @@ def _spec_row_match(question: str, model: str, contexts: list[dict]) -> tuple[in
         if document not in documents:
             continue
         for chunk in chunks:
-            if chunk.get("chunk_type") != "table_row" or not _in_spec_section(chunk):
+            # 브로슈어 행은 모델마다 값 칸이 따로라 '끝 칸 = 값'으로 읽지 않는다(2026-11-26, 생성 모델이 읽는다).
+            if chunk.get("chunk_type") != "table_row" or not _in_spec_section(chunk) or is_brochure(chunk):
                 continue
             cells = [" ".join(cell.split()) for cell in (chunk.get("cells") or {}).values() if cell and cell.strip()]
             if len(cells) >= 2:
@@ -1056,6 +1201,22 @@ def retrieve(question: str, found: dict, trace: Trace, *, manual_chunk: dict | N
 
     documents = documents_for(found["targets"]) if cfg["route_by_document"] else []
     search_documents = search_document_filter(documents, _use_companions())
+    # 제품 브로슈어(2026-11-26): 질문 모델이 모두 브로슈어 모델이거나 질문이 브로슈어를 말할 때만(configs/brochures.yaml 의
+    # search) 그 브로슈어도 찾는다. 그때만 브로슈어가 든 색인(_bm25_all·_vector_all·_spec_bm25_all)을 쓰고, 질문 모델이 하나도
+    # 없는 브로슈어 청크(drop)는 채널마다 k + len(drop) 개를 찾은 뒤 뺀다(_drop_hits, 처음부터 뺀 것과 같은 후보).
+    # 브로슈어로 보내지 않는 질문은 끈 때와 같은 색인·k·문서 목록이다.
+    brochure_docs = brochures_for(found["targets"], question) if _use_brochures() else []
+    drop = frozenset()
+    if brochure_docs:
+        if search_documents:   # 빈 목록은 이미 '전체 문서'(브로슈어 포함)다
+            search_documents = list(dict.fromkeys([*search_documents, *brochure_docs]))
+        try:
+            bm25, vector = _bm25_all(), _vector_all()
+        except FileNotFoundError as exc:
+            raise RetrievalError(str(exc)) from exc
+        drop = _brochure_drop_ids(tuple(found["targets"]))
+    per_k = cfg["per_retriever_k"]
+    fetch_k = per_k + len(drop)
     rewritten = strip_models(question) if cfg["strip_models"] and found["targets"] else None
     if rewritten == question or not rewritten:
         rewritten = None
@@ -1085,20 +1246,21 @@ def retrieve(question: str, found: dict, trace: Trace, *, manual_chunk: dict | N
         vector_options["encode_queries"] = partial(vector.encode, **encode_kwargs)
     vector_error = None
     try:
-        vector_hits = vector.search_many(list(queries.values()), k=cfg["per_retriever_k"], doc_ids=search_documents,
+        vector_hits = vector.search_many(list(queries.values()), k=fetch_k, doc_ids=search_documents,
                                          **vector_options)
     except RetryableError as exc:
         vector_error = exc
         vector_hits = [[] for _ in queries]
     for (suffix, query), hits in zip(queries.items(), vector_hits):
-        rankings[f"bm25_{suffix}"] = bm25.search(query, k=cfg["per_retriever_k"], doc_ids=search_documents)
-        rankings[f"vector_{suffix}"] = hits
+        rankings[f"bm25_{suffix}"] = _drop_hits(bm25.search(query, k=fetch_k, doc_ids=search_documents), drop, per_k)
+        rankings[f"vector_{suffix}"] = _drop_hits(hits, drop, per_k)
     spec_intent = _is_spec_question(question)
     spec_weight = _spec_label_weight(question)
     if spec_weight > 0:
-        rankings["bm25_spec_labels"] = _spec_bm25().search(
-            rewritten or question, k=cfg["per_retriever_k"], doc_ids=search_documents
-        )
+        spec_index = _spec_bm25_all() if brochure_docs else _spec_bm25()
+        rankings["bm25_spec_labels"] = _drop_hits(spec_index.search(
+            rewritten or question, k=fetch_k, doc_ids=search_documents
+        ), drop, per_k)
     weights = {"bm25_spec_labels": spec_weight} if spec_weight > 0 else {}
     question_weight = float(cfg.get("question_index_weight", 0) or 0)
     if question_weight > 0 and _question_bm25() is not None:
@@ -1119,7 +1281,7 @@ def retrieve(question: str, found: dict, trace: Trace, *, manual_chunk: dict | N
         parts = _compound_parts(rewritten or question)
         for index, part in enumerate(parts):
             key = f"bm25_part_{index + 1}"
-            rankings[key] = bm25.search(part, k=cfg["per_retriever_k"], doc_ids=search_documents)
+            rankings[key] = _drop_hits(bm25.search(part, k=fetch_k, doc_ids=search_documents), drop, per_k)
             part_rankings.append(rankings[key])
             weights[key] = part_weight
     fused = rrf_fuse(rankings, k=cfg["rrf_k"], weights=weights)
@@ -1229,12 +1391,20 @@ def retrieve(question: str, found: dict, trace: Trace, *, manual_chunk: dict | N
                 item["page_hits"] = list(dict.fromkeys(preferred + item["page_hits"]))
                 anchor = item.get("context_anchor_id", item["chunk_id"])
                 item["required_context_hits"] = max(item.get("required_context_hits", 0), len(set(preferred) | {anchor}))
+        if drop:
+            # 같은 쪽에서 더한 후보(표 행 이름 맞추기 등)에도 질문 모델이 없는 브로슈어 청크는 넣지 않는다(2026-11-26).
+            item["page_hits"] = [cid for cid in item["page_hits"] if cid not in drop]
+            if item.get("context_anchor_id") in drop:
+                del item["context_anchor_id"]
 
     trace.retrieval = {
         "retriever": "official_hybrid_openai+route" if documents else "official_hybrid_openai",
         "detected_models": found,
         "documents": documents,
-        **({"search_documents": search_documents} if _use_companions() else {}),  # 가이드 포함 검색일 때만 기록
+        # 가이드·브로슈어 포함 검색일 때만 기록
+        **({"search_documents": search_documents} if _use_companions() or brochure_docs else {}),
+        # 브로슈어로 보낸 질문만: 함께 찾은 브로슈어(내부 ID)와 질문 모델이 없어 뺀 브로슈어 청크 수(2026-11-26)
+        **({"brochure_documents": brochure_docs, "brochure_dropped": len(drop)} if brochure_docs else {}),
         "query_rewrite": {"original": question, "rewritten": rewritten} if rewritten else None,
         "spec_intent": spec_intent,
         "spec_label_weight": spec_weight,
@@ -1269,6 +1439,8 @@ def _contexts(final: list[dict], by_id: dict, targets: list[str] | tuple = ()) -
             top_pages=int(cfg.get("context_top_pages", 0) or 0),
             top_page_chars=int(cfg.get("context_top_page_chars", 0) or 0),
             variant_models=tuple(targets) if _use_companions() else (),
+            # 질문 모델이 없는 브로슈어 청크는 브로슈어 쪽 채움에서도 뺀다(2026-11-26, 끄면 넘기지 않는다).
+            **({"drop_ids": drop} if (drop := _brochure_drop_ids(tuple(targets))) else {}),
         )
     return [by_id[item["chunk_id"]] for item in selected]
 
@@ -1289,8 +1461,8 @@ def _generation_context_count(question: str, contexts: list[dict], models: list[
 
 
 def _comparison_row_key(context: dict) -> tuple[str, tuple[str, ...]] | None:
-    """두 매뉴얼에서 같은 사양 소절과 행 이름을 찾을 때 쓰는 키."""
-    if context.get("chunk_type") != "table_row" or not _in_spec_section(context):
+    """두 매뉴얼에서 같은 사양 소절과 행 이름을 찾을 때 쓰는 키. 브로슈어 행은 칸이 모델 열이라 쓰지 않는다(2026-11-26)."""
+    if context.get("chunk_type") != "table_row" or not _in_spec_section(context) or is_brochure(context):
         return None
     subsection = " ".join((context.get("subsection") or "").split()).removesuffix("참고").strip()
     cells = list((context.get("cells") or {}).values())
@@ -1585,6 +1757,8 @@ def _generate_grounded(question: str, contexts: list[dict], models: list[str], t
             tiebreak = CONFIG["retrieval"].get("context_match_tiebreak", "position")
 
             def extras(context: dict, n: int) -> list[dict]:
+                if is_brochure(context):   # 브로슈어 쪽은 더 채우지 않는다(다른 모델 열 행이 들어오지 않게, 각주는 아래에서)
+                    return []
                 found = (matching_page_chunks(context, index, words, match_chars, literals, tiebreak)
                          if match_chars > 0 else [])
                 if n == 0 and tail_chars > 0:   # 첫 근거에만, 질문과 맞는 청크와 겹치지 않게
@@ -1601,6 +1775,9 @@ def _generate_grounded(question: str, contexts: list[dict], models: list[str], t
             # (보내는 청크·순서는 그대로. 같은 쪽 다른 청크에서 더한 각주 줄의 출처만 footnote_chunk_ids·인용 뒤에 붙는다).
             by_id = _chunks()[1]
             selected = [render_page_context(c, by_id, render, _page_index()) for c in selected]
+        if _use_brochures():
+            # 브로슈어 각주(2026-11-26): 마지막 표시 뒤에 행이 가리키는 각주 글을 붙인다(보낸 근거 기록·인용에도 들어간다).
+            selected = attach_brochure_notes(selected, _chunks()[1], _brochure_drop_ids(tuple(models)))
         if trace.retrieval is not None:
             # 생성 호출에 실제로 보낸 근거의 청크 ID(줄이기·더하기 뒤). 원래 묶음은 context_chunk_ids 에 남는다.
             # 표 행 뒤에 같은 쪽 다른 청크의 각주 줄을 더한 근거는 그 출처 청크도 넣는다(_sent_context_ids).
@@ -1610,16 +1787,26 @@ def _generate_grounded(question: str, contexts: list[dict], models: list[str], t
         result["used_evidence"] = [indices[i - 1] + 1 for i in result["used_evidence"]]
         result["sent_contexts"] = {index + 1: context for index, context in zip(indices, selected)}
         return result
+
+    def send(items: list[dict]) -> dict:
+        # 브로슈어 각주(2026-11-26)를 붙였으면 인용이 붙인 묶음에서 나오도록 sent_contexts 로 돌려준다(끄면 그대로 보낸다).
+        noted = (attach_brochure_notes(items, _chunks()[1], _brochure_drop_ids(tuple(models)))
+                 if _use_brochures() else items)
+        result = generator.generate(question, noted, models, trace)
+        if noted is not items:
+            result["sent_contexts"] = dict(enumerate(noted, 1))
+        return result
+
     if profile != "adaptive":
-        return generator.generate(question, contexts, models, trace)
+        return send(contexts)
     count = _generation_context_count(question, contexts, models)
-    result = generator.generate(question, contexts[:count], models, trace)
+    result = send(contexts[:count])
     if count < len(contexts) and (
         result.get("status") != "answered" or result.get("unavailable_items")
         or result.get("issues") or not result.get("used_evidence")
     ):
         # A prefix keeps evidence numbering consistent. Both calls share the request budget and trace.
-        return generator.generate(question, contexts, models, trace)
+        return send(contexts)
     return result
 
 
@@ -1684,10 +1871,13 @@ def answer(question: dict, trace: Trace) -> dict:
 
     fact = partial_fact = None
     remaining_question = text
+    # 질문이 브로슈어·카탈로그를 지정하면(브로슈어 켬) 코드가 설명서에서 찾아 쓰는 답(표 사실·표 직답·표 값 되살리기)을
+    # 쓰지 않는다. 답은 질문이 지정한 출처(브로슈어)에서 생성 모델이 고른다(docs/data_contract.md §2.2, 2026-11-26).
+    brochure_requested = _use_brochures() and mentions_brochure(text)
     if (CONFIG["retrieval"].get("structured_spec_context") and len(found["targets"]) in {1, 2}
-            and not (found["unknown"] or found["out_of_scope"])):
+            and not (found["unknown"] or found["out_of_scope"]) and not brochure_requested):
         try:
-            chunks = _chunks()[0]
+            chunks = _base_chunks()
             if len(found["targets"]) == 2:
                 fact = find_manual_comparison(text, found["targets"], chunks)
             else:
@@ -1730,7 +1920,7 @@ def answer(question: dict, trace: Trace) -> dict:
     row_first = None
     if (CONFIG["generation"].get("spec_row_first") and not fact and partial_index is None
             and len(found["targets"]) == 1 and not multiple_requests
-            and not (found["unknown"] or found["out_of_scope"])):
+            and not (found["unknown"] or found["out_of_scope"]) and not brochure_requested):
         row_first = _spec_row_match(text, found["targets"][0], contexts)
     generated = None
     if row_first is not None:
@@ -1791,7 +1981,8 @@ def answer(question: dict, trace: Trace) -> dict:
                 used_evidence=[number],
                 issues=[*generated.get("issues", []), "explicit_scope_exclusion"],
             )
-        if generated["status"] == "no_evidence" and not (found["unknown"] or found["out_of_scope"]):
+        if (generated["status"] == "no_evidence" and not (found["unknown"] or found["out_of_scope"])
+                and not brochure_requested):
             literal = _direct_specification(text, model, contexts)
             if literal:
                 number, label, value = literal
