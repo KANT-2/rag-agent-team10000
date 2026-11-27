@@ -851,6 +851,59 @@ class BrochureTailAfter429(unittest.TestCase):
         self.assertTrue(r["brochure_tail_candidates"]["vector_original"])
         self.assertTrue(ranking)
 
+    def manual_keyword_search_finds_nothing(self):
+        """설명서 키워드 검색이 0개를 돌려주게 한다(브로슈어 꼬리 검색은 제 색인을 따로 쓰므로 그대로다)."""
+        empty = Mock()
+        empty.search.return_value = []
+        return patch.object(op, "_bm25", return_value=empty), patch.object(op, "_spec_label_weight", return_value=0)
+
+    def test_brochure_keyword_hits_alone_are_returned_when_the_manual_keyword_search_is_empty(self):
+        """리뷰 반영(PR #69): 임베딩이 내내 실패하고 설명서 키워드 결과가 0개여도, 꼬리 병합이 키워드로 찾은 브로슈어 근거가
+        있으면 오류로 끝내지 않고 그 근거를 돌려준다. 그 전에는 설명서 목록만 보고 오류를 올렸다(429 면 RateLimitedError)."""
+        for status, code in ((429, RATE_LIMIT), (503, NO_CODE)):
+            with self.subTest(status=status):
+                client = FakeClient(always=FakeStatus(status, code))
+                bm25, spec = self.manual_keyword_search_finds_nothing()
+                with bm25, spec:
+                    ranking, trace, _ = self.retrieve(client, query_retries=1)
+                self.assertEqual(len(client.requests), 2)                    # 설명서 검색의 2번뿐
+                r = trace.retrieval
+                self.assertTrue(r["vector_fallback"])                        # 실패를 감추지 않는다
+                self.assertEqual(r["candidates"]["bm25_original"], [])       # 설명서 쪽은 키워드로도 못 찾았다
+                self.assertTrue(r["brochure_tail_ids"])
+                self.assertEqual([item["chunk_id"] for item in ranking], r["brochure_tail_ids"])
+                self.assertTrue(all(item.get("brochure_tail") for item in ranking))
+                self.assertEqual(r["final_context_ids"], r["brochure_tail_ids"])
+
+    def test_brochure_keyword_hits_alone_reach_the_generator(self):
+        """위 상황에서 답변까지 간다: 생성 호출 1번, 인용은 브로슈어 조각뿐."""
+        client = FakeClient(always=FakeStatus(429, RATE_LIMIT))
+        fake = FakeOpenAI()
+        bm25, spec = self.manual_keyword_search_finds_nothing()
+        with self.tail(client, query_retries=1, query_retry_delay_s=0), bm25, spec:
+            with patch.dict(sys.modules, {"openai": fake}):
+                generator = op._generator.__wrapped__()
+            trace = Trace()
+            with patch.object(op, "_generator", return_value=generator):
+                result = op.answer({"question": Q_T830, "question_id": "q"}, trace)
+        self.assertEqual(result["status"], "answered")
+        self.assertEqual(len(fake.requests), 1)
+        self.assertTrue(result["citations"])
+        tail_ids = set(trace.retrieval["brochure_tail_ids"])
+        self.assertTrue(tail_ids)
+        documents = {c["document_id"] for c in result["citations"]}
+        self.assertEqual(len(documents), 1)                                  # 브로슈어 한 문서의 조각만 인용한다
+        self.assertTrue(tail_ids & {c["chunk_id"] for c in result["citations"]})
+
+    def test_nothing_found_anywhere_still_raises_the_embedding_error(self):
+        """설명서 키워드 결과도 브로슈어 꼬리 결과도 없으면 그 전처럼 임베딩 오류로 끝난다(429 면 RateLimitedError)."""
+        client = FakeClient(always=FakeStatus(429, RATE_LIMIT))
+        bm25, spec = self.manual_keyword_search_finds_nothing()
+        with bm25, spec, patch.object(op, "_brochure_tail", return_value=([], {})):
+            with self.assertRaises(RateLimitedError):
+                self.retrieve(client, query_retries=1)
+        self.assertEqual(len(client.requests), 2)
+
     def test_official_api_answers_http_200_when_every_embedding_call_is_429(self):
         """공식 1차 제출 2회차의 상황(질의 임베딩이 내내 429)을 API 로 흉내 낸다. 그때는 HTTP 500 이었다."""
         from fastapi.testclient import TestClient

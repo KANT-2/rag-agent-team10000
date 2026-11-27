@@ -1669,7 +1669,9 @@ def retrieve(question: str, found: dict, trace: Trace, *, manual_chunk: dict | N
         "final_ranking": ranking,
         "final_context_ids": [item["chunk_id"] for item in ranking],
     }
-    if not final and vector_error is not None:
+    # 벡터 검색이 실패했고 보낼 근거가 하나도 없을 때만 오류로 끝낸다. 설명서 키워드 결과가 없어도 꼬리 병합으로 찾은
+    # 브로슈어 근거가 있으면(ranking) 그것으로 이어 간다(2026-11-27, 그 전에는 설명서 목록 final 만 보았다).
+    if not ranking and vector_error is not None:
         raise vector_error
     return ranking
 
