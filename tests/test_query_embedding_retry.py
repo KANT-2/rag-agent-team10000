@@ -22,6 +22,9 @@
 11. 생성 호출의 429 는 그대로 GenerationError(다시 부르지 않음)이고 기록 사유만 같은 꼴이다.
 12. 브로슈어 꼬리 병합: 설명서 벡터 검색이 429 로 키워드 검색에 넘어간 뒤 브로슈어 검색은 임베딩을 다시 부르지 않는다
     (질문당 호출 수: query_retries 1 이면 2번, 0 이면 1번). 공식 API 는 그 질문에 HTTP 200 을 준다.
+13. 평가 실행기(brag.runner)는 임베딩 429(RateLimitedError)로는 답 전체를 다시 하지 않는다(attempts 1, 429 를 RetrievalError 로
+    올리던 때와 같다). 연결 오류·시간 초과·5xx 가 섞였으면 그 전처럼 한 번 다시 한다.
+14. 공식 API 는 키워드 검색만으로 답한 요청(vector_fallback)을 서버 로그에 경고 한 줄로 알린다. 임베딩이 성공하면 남기지 않는다.
 """
 from __future__ import annotations
 
@@ -49,7 +52,7 @@ from brag import openai_models as om  # noqa: E402
 from brag.models import detect_models  # noqa: E402
 from brag.openai_models import OpenAIEmbedder, OpenAIResponseGenerator  # noqa: E402
 from brag.retrieval import VectorRetriever  # noqa: E402
-from brag.tracing import GenerationError, RetrievalError, RetryableError, Trace  # noqa: E402
+from brag.tracing import GenerationError, RateLimitedError, RetrievalError, RetryableError, Trace  # noqa: E402
 from test_brochure_pipeline import FakeOpenAI  # noqa: E402
 from test_brochure_tail import Q_T830, TAIL, Box  # noqa: E402
 
@@ -505,9 +508,10 @@ class RateLimit429(unittest.TestCase):
             self.assertEqual(len(again.client.requests), 1)
             self.assertFalse(again.trace.retrieval["vector_fallback"])
 
-    def test_evaluation_runner_retries_the_whole_answer_only_when_keyword_search_is_empty_too(self):
-        """평가 실행기(brag.runner)는 RetryableError 면 답 전체를 한 번 다시 한다. 429 가 키워드 검색으로 넘어가면 오류가
-        올라오지 않아 다시 하지 않고, 키워드 검색 결과도 없을 때만 다시 한 뒤 retrieval_error 로 끝난다."""
+    def test_evaluation_runner_does_not_redo_the_whole_answer_for_429(self):
+        """평가 실행기(brag.runner)는 연결 오류·시간 초과·5xx(RetryableError)일 때만 답 전체를 한 번 다시 한다(발제문 조건).
+        429 가 키워드 검색으로 넘어가면 오류가 올라오지 않고, 키워드 검색 결과도 없어 오류가 올라와도 답 전체를 다시 하지
+        않는다(attempts 1, 임베딩 호출 2번. 429 를 RetrievalError 로 올리던 ab1ee56 과 같은 상태·시도 수)."""
         from brag.runner import run_one
 
         question = {"question_id": "q-429", "question": QUESTION}
@@ -522,10 +526,10 @@ class RateLimit429(unittest.TestCase):
             self.assertEqual(len(run.client.requests), 2)
             run.bm25.search.return_value = []
             failed, _ = run_one(fn, question, timeout_s=55)
-        self.assertEqual((failed["status"], failed["attempts"]), ("retrieval_error", 2))
-        self.assertEqual(failed["error"], {"type": "RetryableError", "message": "OpenAI 임베딩 요청 한도 초과 429"})
-        self.assertEqual([c["reason"] for c in failed["embedding_calls"]], [REASON_429] * 4)   # 답 시도 2번 × 2번
-        self.assertEqual(len(run.client.requests), 2 + 4)
+        self.assertEqual((failed["status"], failed["attempts"]), ("retrieval_error", 1))
+        self.assertEqual(failed["error"], {"type": "RateLimitedError", "message": "OpenAI 임베딩 요청 한도 초과 429"})
+        self.assertEqual([c["reason"] for c in failed["embedding_calls"]], [REASON_429] * 2)   # 답 시도 1번 × 2번
+        self.assertEqual(len(run.client.requests), 2 + 2)
 
     def test_each_429_attempt_is_its_own_usage_row(self):
         with Run([FakeStatus(429, RATE_LIMIT)]) as run:
@@ -534,6 +538,108 @@ class RateLimit429(unittest.TestCase):
         self.assertEqual([(r["kind"], r["embedding_index"], r["usage_received"], r["reason"]) for r in rows],
                          [("embedding", 1, False, REASON_429), ("embedding", 2, True, None)])
         self.assertEqual([r["provider_request_id"] for r in rows], ["req_status_429", "req_ok_2"])
+
+
+class RunnerWholeAnswerRetry(unittest.TestCase):
+    """평가 실행기의 답 전체 재시도(발제문: 네트워크·5xx 오류만 1회)는 임베딩 429 로 넓어지지 않는다. 키워드 검색 결과도 없어
+    검색 오류가 실행기까지 올라온 경우만 본다(키워드 결과가 있으면 오류가 올라오지 않는다)."""
+
+    def run_one(self, errors, always, **embedding):
+        from brag.runner import run_one
+
+        def fn(q, trace):
+            op.retrieve(q["question"], detect_models(q["question"]), trace)
+            return {"status": "answered", "answer": "답", "citations": []}
+
+        with Run(errors, always=always, embedding=embedding) as run:
+            run.bm25.search.return_value = []
+            record, _ = run_one(fn, {"question_id": "q", "question": QUESTION}, timeout_s=55)
+        return record, len(run.client.requests)
+
+    def test_only_network_and_5xx_errors_redo_the_whole_answer(self):
+        r429, r503 = FakeStatus(429, RATE_LIMIT), FakeStatus(503)
+        cases = [
+            # (이름, 차례로 나는 오류, 그 뒤 내내 나는 오류, query_retries, 기대 attempts, 기대 임베딩 호출 수, 기대 오류 종류)
+            ("429 뒤 429", [], r429, 1, 1, 2, "RateLimitedError"),
+            ("429, 다시 부르지 않음", [], r429, 0, 1, 1, "RateLimitedError"),
+            ("429 뒤 401", [r429], FakeStatus(401), 1, 1, 2, "RateLimitedError"),
+            ("429 뒤 깨진 응답", [r429], RuntimeError("bad body"), 1, 1, 2, "RateLimitedError"),
+            ("429 뒤 503", [r429], r503, 1, 2, 4, "RetryableError"),                   # 5xx 가 있었다 → 한 번 다시
+            ("연결 오류 뒤 429", [FakeConnection("reset")], r429, 1, 2, 4, "RateLimitedError"),   # 둘째 답 시도는 429 뿐
+            ("503 뒤 503", [], r503, 1, 2, 4, "RetryableError"),                       # 그 전과 같다
+            ("연결 오류, 다시 부르지 않음", [], FakeConnection("reset"), 0, 2, 2, "RetryableError"),
+        ]
+        for name, errors, always, retries, attempts, calls, error_type in cases:
+            with self.subTest(name):
+                record, requests = self.run_one(errors, always, query_retries=retries)
+                self.assertEqual(record["status"], "retrieval_error")
+                self.assertEqual((record["attempts"], requests), (attempts, calls))
+                self.assertEqual(record["error"]["type"], error_type)
+                # 실패한 시도는 모두 남는다. API 오류가 아닌 예외(깨진 응답)는 그 전부터 호출 기록을 만들지 않는다
+                rows = calls - 1 if isinstance(always, RuntimeError) else calls
+                self.assertEqual(len(record["embedding_calls"]), rows)
+                self.assertNotIn("SECRET", json.dumps(record, ensure_ascii=False))
+
+    def test_runner_rule_by_exception_type(self):
+        """실행기 규칙만 따로: RateLimitedError 는 다시 하지 않고 stage 로 상태를 정한다. RetryableError 는 그 전처럼 한 번 다시."""
+        from brag.runner import run_one
+
+        for error, attempts in ((RateLimitedError("한도", stage="retrieval"), 1), (RetryableError("연결", stage="retrieval"), 2)):
+            with self.subTest(type(error).__name__):
+                def fn(q, trace, error=error):
+                    raise error
+
+                record, _ = run_one(fn, {"question_id": "q", "question": "질문"}, timeout_s=5)
+                self.assertEqual((record["status"], record["attempts"]), ("retrieval_error", attempts))
+
+    def test_embedder_raises_the_subclass_only_for_429(self):
+        """Trace 없이 부르는 경로(질문 처리 중 조각 색인을 만드는 경우 등)도 429 는 RateLimitedError 라 실행기가 다시 하지 않는다.
+        RateLimitedError 는 RetryableError(stage retrieval)이기도 해서 검색 안의 다시 부르기·키워드 검색 대체는 그대로다."""
+        for status, limited in ((429, True), (500, False), (503, False)):
+            embedder = OpenAIEmbedder("text-embedding-3-small", client=FakeClient(always=FakeStatus(status)), sdk=SDK)
+            with self.subTest(status=status), self.assertRaises(RetryableError) as raised:
+                embedder(["질의"])
+            self.assertEqual(raised.exception.stage, "retrieval")
+            self.assertEqual(isinstance(raised.exception, RateLimitedError), limited)
+            self.assertNotIsInstance(raised.exception, RetrievalError)
+
+
+class VectorFallbackWarning(unittest.TestCase):
+    """공식 API(app.team_agent_api): 응답만 보면 키워드 검색만으로 답한 것을 알 수 없어 서버 로그에 경고 한 줄을 남긴다."""
+
+    LOGGER = "brag.team_agent_api"
+
+    def test_fallback_is_warned_once_with_request_id_count_and_reasons_only(self):
+        import app.team_agent_api as api
+
+        with Run(always=FakeStatus(429, RATE_LIMIT)) as run:
+            run.retrieve()
+        with self.assertLogs(self.LOGGER, level="WARNING") as logs:
+            api._warn_vector_fallback("q-1", run.trace)
+        self.assertEqual(logs.output, [f"WARNING:{self.LOGGER}:vector_fallback request_id='q-1' "
+                                       f"failed_embedding_calls=2 reasons=['{REASON_429}']"])
+        self.assertNotIn("SECRET", logs.output[0])
+        self.assertNotIn(QUESTION, logs.output[0])
+
+    def test_connection_error_fallback_is_warned_too(self):
+        import app.team_agent_api as api
+
+        with Run([FakeConnection("a"), FakeConnection("b")]) as run:
+            run.retrieve()
+        with self.assertLogs(self.LOGGER, level="WARNING") as logs:
+            api._warn_vector_fallback("q-2", run.trace)
+        self.assertIn("failed_embedding_calls=2 reasons=['연결·시간 초과: FakeConnection']", logs.output[0])
+
+    def test_nothing_is_logged_when_the_embedding_succeeds(self):
+        """첫 호출 성공, 다시 불러 성공, 검색 전(검색 기록 없음) 모두 경고가 없다."""
+        import app.team_agent_api as api
+
+        with Run() as first, Run([FakeStatus(429, RATE_LIMIT)]) as retried:
+            first.retrieve()
+            retried.retrieve()
+        for trace in (first.trace, retried.trace, Trace()):
+            with self.assertNoLogs(self.LOGGER, level="WARNING"):
+                api._warn_vector_fallback("q-3", trace)
 
 
 class ReasonSuffix(unittest.TestCase):
@@ -758,10 +864,13 @@ class BrochureTailAfter429(unittest.TestCase):
             log = Path(logs) / "usage_calls.jsonl"
             with patch.object(op, "_generator", return_value=generator), patch.object(api, "USAGE_LOG", log), \
                     patch.dict(os.environ, {"BRAG_SKIP_OFFICIAL_WARMUP": "1"}):
-                with TestClient(api.app) as http:
+                with TestClient(api.app) as http, self.assertLogs("brag.team_agent_api", level="WARNING") as warned:
                     response = http.post("/agent/invoke", json={"question": Q_T830, "request_id": "rate-limit-1"})
             rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
         self.assertEqual(response.status_code, 200, response.text)
+        # 응답에는 표시가 없으므로 서버 로그의 경고 한 줄로 알린다(요청 ID·실패 수·사유뿐, 질문·오류 본문 없음)
+        self.assertEqual(warned.output, ["WARNING:brag.team_agent_api:vector_fallback request_id='rate-limit-1' "
+                                         f"failed_embedding_calls=2 reasons=['{REASON_429}']"])
         body = response.json()
         self.assertTrue(body["answer"])
         self.assertTrue(body["retrieved_chunk_ids"])

@@ -20,7 +20,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
 
-from .tracing import DeadlineExceeded, GenerationError, RetrievalError, RetryableError, Trace
+from .tracing import DeadlineExceeded, GenerationError, RateLimitedError, RetrievalError, RetryableError, Trace
 
 KST = timezone(timedelta(hours=9))
 DONE_STATUSES = {"answered", "no_evidence"}
@@ -129,7 +129,9 @@ def run_one(fn: Callable, question: dict, timeout_s: float = 60, max_retries: in
         if isinstance(e, DeadlineExceeded):
             status = "timeout"
         elif isinstance(e, RetryableError):
-            if attempts <= max_retries and (timeout_s - (time.monotonic() - t0)) > 0:
+            # 임베딩 요청 한도 초과(429, RateLimitedError)로는 답 전체를 다시 하지 않는다(발제문: 네트워크·5xx 오류만 1회).
+            if (not isinstance(e, RateLimitedError) and attempts <= max_retries
+                    and (timeout_s - (time.monotonic() - t0)) > 0):
                 continue  # 1회 재시도 (시간·토큰은 계속 누적)
             status = getattr(e, "stage", "generation") + "_error"
         elif isinstance(e, RetrievalError):

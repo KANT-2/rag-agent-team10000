@@ -17,7 +17,7 @@ from .generate import (
 from .request_budget import request_timeout_kwargs
 from .models import document_for, primary_document
 from .support_scope import LABEL_MARKS_RE, explicit_feature_scope
-from .tracing import GenerationError, RetrievalError, RetryableError, Trace
+from .tracing import GenerationError, RateLimitedError, RetrievalError, RetryableError, Trace
 
 
 RETRYABLE_HTTP_STATUS = {500, 502, 503, 504}
@@ -307,8 +307,11 @@ class OpenAIEmbedder:
                                              reason=http_error_reason(exc))
                 if exc.status_code in EMBEDDING_RETRYABLE_HTTP_STATUS:
                     # 5xx 와 요청 한도 초과(429)는 일시 장애로 올린다. 그 밖의 4xx(잘못된 키·요청)는 RetrievalError 그대로다.
-                    kind = "요청 한도 초과" if exc.status_code == 429 else "서버 오류"
-                    raise RetryableError(f"OpenAI 임베딩 {kind} {exc.status_code}", stage="retrieval") from exc
+                    # 429 는 RetryableError 의 하위 클래스 RateLimitedError 다: 검색 안에서는 같게 다루고, 평가 실행기만
+                    # 답 전체를 다시 하지 않는다(tracing.RateLimitedError).
+                    if exc.status_code == 429:
+                        raise RateLimitedError(f"OpenAI 임베딩 요청 한도 초과 {exc.status_code}", stage="retrieval") from exc
+                    raise RetryableError(f"OpenAI 임베딩 서버 오류 {exc.status_code}", stage="retrieval") from exc
                 raise RetrievalError(f"OpenAI 임베딩 API 오류 {exc.status_code}") from exc
             if trace is not None:
                 usage = getattr(response, "usage", None)

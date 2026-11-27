@@ -38,7 +38,7 @@ from .context_evidence import build_page_contexts_with_brochure_hits, supplement
 from .retrieval import BM25Retriever, VectorRetriever, load_chunks, rrf_fuse
 from .support_scope import apply_family_scope_notes, apply_feature_note_scope, supported_scope_exclusion
 from .textproc import hangul_words, query_tokens, query_words, quoted_terms, tokenize
-from .tracing import RetrievalError, RetryableError, Trace
+from .tracing import RateLimitedError, RetrievalError, RetryableError, Trace
 
 ROOT = Path(__file__).resolve().parents[2]
 CONFIG = yaml.safe_load((ROOT / "configs" / "official.yaml").read_text(encoding="utf-8"))
@@ -696,12 +696,19 @@ class _RetryQueryEncode:
         time.sleep(self.delay_s)
         if "timeout" in kwargs:
             kwargs = {**kwargs, "timeout": self.trace.call_timeout(CONFIG["embedding"]["query_timeout_s"])}
+        # 올리는 오류의 종류(평가 실행기가 답 전체를 다시 할지를 가른다, tracing.RateLimitedError): 두 시도 가운데 연결 오류·
+        # 시간 초과·5xx 가 하나라도 있으면 RetryableError, 429 만 있었으면(429 뒤 4xx·예상 밖 오류 포함) RateLimitedError.
+        rate_limited = isinstance(first, RateLimitedError)
         try:
             return self.encode(texts, **kwargs)
-        except RetryableError:
-            raise
-        except Exception as exc:  # noqa: BLE001 - 다시 부른 호출의 4xx(RetrievalError)와 예상 밖 오류(응답 형식 등)
+        except RetryableError as exc:
+            if rate_limited or not isinstance(exc, RateLimitedError):
+                raise
+            # 첫 호출이 연결 오류·5xx, 다시 부른 호출이 429: 첫 오류의 종류로 올린다(429 가 RetrievalError 이던 때와 같다)
             raise RetryableError(f"{first} (다시 부른 호출: {exc})", stage="retrieval") from exc
+        except Exception as exc:  # noqa: BLE001 - 다시 부른 호출의 4xx(RetrievalError)와 예상 밖 오류(응답 형식 등)
+            error = RateLimitedError if rate_limited else RetryableError
+            raise error(f"{first} (다시 부른 호출: {exc})", stage="retrieval") from exc
 
 
 class _EncodeOnce:

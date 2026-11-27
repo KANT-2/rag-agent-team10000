@@ -316,7 +316,7 @@ PDF 101쪽의 표를 설명하기 위해 PDF 100쪽의 모델 적용 범위 안�
   - `generation_error`: 생성 API 예외·형식 오류
   - `pipeline_error`: 단계를 알 수 없는 예외 또는 잘못된 반환값 (코드 버그 가능성)
   - `timeout`: 60초 초과
-- 재시도는 네트워크·5xx 오류(`RetryableError`)에 한해 1회. 재시도 시간·토큰·비용도 합산한다. 질의 임베딩의 요청 한도 초과(429)도 2026-11-27부터 `RetryableError`(stage `retrieval`)다. 보통은 검색 안에서 키워드 검색으로 넘어가 답이 정상으로 끝나고, 키워드 검색 결과도 없어 오류가 그대로 올라온 질문만 이 답 전체 재시도 대상이 된다(생성 호출의 429 는 `GenerationError`라 재시도하지 않는다). `attempts`는 이 답 전체 시도 수만 센다. 질의 임베딩을 한 번 더 부른 것(`embedding.query_retries`, 2026-11-27, 6절)은 그 시도 안의 일이라 `attempts`에 들어가지 않고 `embedding_calls`(시도마다 한 항목)와 `retrieval.jsonl`의 `vector_retries`로 센다. 그래서 평가 실행기에서는 한 질문이 질의 임베딩 다시 부르기 1번과 답 전체 재시도 1번을 함께 할 수 있다(공식 API 경로는 답 전체를 재시도하지 않아 질의 임베딩 다시 부르기 1번뿐이다). 답 전체를 재시도하면 `retrieval.jsonl`은 마지막 시도의 검색 기록이라, 앞 시도에서만 질의 임베딩을 다시 불렀으면 `vector_retries`가 없다. 그때도 `embedding_calls`에는 모든 시도의 호출이 남는다.
+- 재시도는 네트워크·5xx 오류(`RetryableError`)에 한해 1회. 재시도 시간·토큰·비용도 합산한다. 질의 임베딩의 요청 한도 초과(429)는 이 답 전체 재시도 대상이 아니다. 2026-11-27부터 `RateLimitedError`(`RetryableError`의 하위 클래스, stage `retrieval`)로 올라와 검색 안에서는 5xx 처럼 한 번 다시 부르고 키워드 검색으로 넘어가므로 보통 답이 정상으로 끝난다. 키워드 검색 결과도 없어 오류가 실행기까지 올라온 질문은 답 전체를 다시 하지 않고 `retrieval_error`, `attempts` 1 로 끝난다(429 를 `RetrievalError`로 올리던 때와 같은 상태·시도 수, `error.type`만 `RateLimitedError`). 한 답 시도 안에서 연결 오류·시간 초과·5xx 가 한 번이라도 섞였으면 그 전처럼 `RetryableError`라 답 전체 재시도 대상이다. 생성 호출의 429 는 `GenerationError`라 재시도하지 않는다. `attempts`는 이 답 전체 시도 수만 센다. 질의 임베딩을 한 번 더 부른 것(`embedding.query_retries`, 2026-11-27, 6절)은 그 시도 안의 일이라 `attempts`에 들어가지 않고 `embedding_calls`(시도마다 한 항목)와 `retrieval.jsonl`의 `vector_retries`로 센다. 그래서 평가 실행기에서는 한 질문이 질의 임베딩 다시 부르기 1번과 답 전체 재시도 1번을 함께 할 수 있다(공식 API 경로는 답 전체를 재시도하지 않아 질의 임베딩 다시 부르기 1번뿐이다). 답 전체를 재시도하면 `retrieval.jsonl`은 마지막 시도의 검색 기록이라, 앞 시도에서만 질의 임베딩을 다시 불렀으면 `vector_retries`가 없다. 그때도 `embedding_calls`에는 모든 시도의 호출이 남는다.
 - `cost`는 파이프라인이 준 값이 없으면 `configs/eval.yaml`의 단가로 계산한다. 단가가 없으면 `null`(미산정)이다.
 - `embedding_calls`(2026-11-26 추가)는 질의 임베딩 호출(`Trace.add_embedding_call`)이다. `tokens`·`cost`·`calls`에는 넣지 않는다(공식 usage는 생성 호출만 합산). 실패한 호출은 `reason`이 있고 토큰은 `null`이다. 질의 임베딩을 한 번 더 부른 질문(2026-11-27, 6절)은 시도마다 한 항목이다. 질문 임베딩 캐시가 적중해 호출하지 않았으면 빈 목록이다. 지표(`metrics.json`의 `usage`)에는 `embedding_calls`·`embedding_input_tokens`·`embedding_calls_without_usage`로 센다. 이 필드가 없는 이전 실행은 0이 아니라 `null`(미기록)로 둔다.
 - `failed_calls`(2026-11-26 추가)는 usage를 받지 못한 생성 호출(연결 오류·시간 초과·HTTP 오류·usage 누락, `Trace.add_failed_call`)이다. `reason`에 사유를 남기고 `tokens`·`cost`·`calls`에는 넣지 않는다(공지 11/25: 0으로 보지 않고 누락 사유를 기록). 재시도 전 실패도 남는다. 지표 `usage`에는 `failed_generation_calls`·`questions_with_failed_calls`로 세고, 이 필드가 없는 이전 실행은 `null`(미기록)이다.
@@ -372,6 +372,9 @@ RAG League 공지 #725·#727(2026-11-25)의 "호출별 공급자 요청 ID·호�
 
 - 오류 메시지 본문·응답 헤더는 남기지 않는다(키·조직 ID가 섞일 수 있다).
 - 429 때의 동작(2026-11-27): 질의 임베딩은 5xx 와 같이 한 번 다시 부르고(`embedding.query_retries: 1`), 그래도 실패하면 키워드 검색만으로 이어 간다(`vector_fallback: true`). `query_retries: 0`이면 바로 키워드 검색으로 간다. 생성 호출의 429 는 다시 부르지 않고 생성 오류로 끝난다(사유 형식만 위와 같다). 그 밖의 4xx(400·401·403·404 등)는 임베딩도 다시 부르지 않고 검색 오류로 끝난다.
+- 키워드 검색만으로 답한 요청 찾기(2026-11-27): Agent API 응답에는 표시가 없다(HTTP 200, 보통 답과 같은 모양). 두 가지로 찾는다.
+  - 서버 로그: 로거 `brag.team_agent_api`의 WARNING 한 줄 `vector_fallback request_id='<요청 ID>' failed_embedding_calls=<실패한 임베딩 호출 수> reasons=[<사유 목록>]`. 검색 기록의 `vector_fallback`이 참인 요청마다 한 줄이고(키워드 결과도 없어 HTTP 500 으로 끝난 요청 포함), 임베딩이 성공한 요청은 남기지 않는다. 요청 ID·호출 수·위 reason 형식의 사유만 남긴다(질문·답변·오류 본문 없음).
+  - 이 파일(`logs/usage_calls.jsonl`): `kind: "embedding"` 줄이 있는데 `usage_received: true`인 줄이 하나도 없는 `request_id`는 벡터 검색 없이 처리한 요청이다(키워드 검색만으로 답했거나 검색 오류로 끝남). 실패 뒤 다시 불러 성공한 요청은 false 한 줄과 true 한 줄이라 여기에 들지 않는다.
 
 ## 7. 선택 근거 보완 (2026-11-27, 기본 꺼짐)
 

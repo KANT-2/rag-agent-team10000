@@ -26,7 +26,7 @@
 - 설정 비교용 환경 변수 `BRAG_OFFICIAL_RETRIEVAL`(JSON)은 `retrieval` 값만 덮어쓴다. **운영 서버에서는 비워 둔다**
   (`warmup()` 결과에 `retrieval_override`가 보이면 덮어쓴 상태다).
 - 토큰은 Responses API가 반환한 실제 생성 usage를 집계한다. 입력·출력 토큰이 누락되면 생성 오류로 처리한다.
-- 질문 임베딩은 최대 12초와 전체 요청의 남은 시간 중 짧은 값을 사용한다. 연결·타임아웃·허용된 5xx 오류나 요청 한도 초과(429)가 나면 0.5초 뒤 한 번 더 부른다(`embedding.query_retries: 1`·`query_retry_delay_s: 0.5`, 2026-11-27. 남은 요청 시간이 24초(12초의 두 배)보다 적으면 다시 부르지 않는다). 그 밖의 4xx(잘못된 요청·인증 실패)는 다시 부르지 않고 BM25로 넘어가지도 않으며 검색 오류로 끝난다(HTTP 500). 다시 부르면 검색 기록에 `vector_retries: 1`이 남고 시도마다 사용량 로그에 한 줄씩 남는다(429 사유는 `HTTP 429 (rate_limit_exceeded)` 꼴, `docs/data_contract.md` 6절). 다시 부른 호출도 실패하면 BM25 근거로 진행하고 `vector_fallback`을 검색 기록에 남긴다. BM25 근거도 없으면 검색 오류를 그대로 전달한다. 생성 호출의 429는 다시 부르지 않고 생성 오류(HTTP 500)로 끝난다(바뀌지 않음).
+- 질문 임베딩은 최대 12초와 전체 요청의 남은 시간 중 짧은 값을 사용한다. 연결·타임아웃·허용된 5xx 오류나 요청 한도 초과(429)가 나면 0.5초 뒤 한 번 더 부른다(`embedding.query_retries: 1`·`query_retry_delay_s: 0.5`, 2026-11-27. 남은 요청 시간이 24초(12초의 두 배)보다 적으면 다시 부르지 않는다). 그 밖의 4xx(잘못된 요청·인증 실패)는 다시 부르지 않고 BM25로 넘어가지도 않으며 검색 오류로 끝난다(HTTP 500). 다시 부르면 검색 기록에 `vector_retries: 1`이 남고 시도마다 사용량 로그에 한 줄씩 남는다(429 사유는 `HTTP 429 (rate_limit_exceeded)` 꼴, `docs/data_contract.md` 6절). 다시 부른 호출도 실패하면 BM25 근거로 진행하고 `vector_fallback`을 검색 기록에 남긴다. 응답에는 표시가 없으므로 서버 로그에 경고 한 줄(`vector_fallback request_id=... failed_embedding_calls=... reasons=[...]`, 로거 `brag.team_agent_api`)을 남긴다. BM25 근거도 없으면 검색 오류를 그대로 전달한다. 생성 호출의 429는 다시 부르지 않고 생성 오류(HTTP 500)로 끝난다(바뀌지 않음).
 - 생성 호출에는 전체 요청의 남은 시간을 전달한다. 근거 부족 응답의 인용은 비우고 정상 응답의 같은 문서·쪽 인용은 한 번만 반환한다.
 - `cache_hit`: 현재 캐시 미구현이므로 항상 `false`다.
 - Evidence 문서 ID: `MAN-INKJET-CVT830`, `MAN-LASER-CVL2508`.

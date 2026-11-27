@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import sys
 import threading
@@ -198,6 +199,21 @@ def _build_response(result: dict, trace: Trace) -> InvokeResponse:
 
 USAGE_LOG = ROOT / "logs" / "usage_calls.jsonl"
 _USAGE_LOG_LOCK = threading.Lock()
+LOGGER = logging.getLogger("brag.team_agent_api")
+
+
+def _warn_vector_fallback(request_id: str, trace: Trace) -> None:
+    """질의 임베딩이 실패해 키워드 검색만으로 근거를 찾은 요청(검색 기록의 vector_fallback)을 서버 로그에 경고 한 줄로 알린다
+    (2026-11-27). 응답은 정상(HTTP 200)이라 이 줄이 없으면 벡터 채널 없이 답한 것을 알 수 없다. 남기는 것은 요청 ID, 실패한
+    임베딩 호출 수, 사유(docs/data_contract.md 6절의 reason 형식)뿐이다. 질문·답변·오류 본문·키는 남기지 않는다.
+    임베딩이 성공한 요청은 아무것도 남기지 않는다."""
+    snapshot = trace.snapshot()
+    retrieval = snapshot["retrieval"]
+    if not (isinstance(retrieval, dict) and retrieval.get("vector_fallback")):
+        return
+    reasons = [call["reason"] for call in snapshot.get("embedding_calls", []) if call.get("reason")]
+    LOGGER.warning("vector_fallback request_id=%r failed_embedding_calls=%d reasons=%s",
+                   request_id, len(reasons), sorted(set(reasons)))
 
 
 def _log_usage(request_id: str, trace: Trace) -> None:
@@ -261,6 +277,7 @@ async def invoke(request: InvokeRequest) -> InvokeResponse:
             )
         finally:
             _log_usage(request.request_id, trace)
+            _warn_vector_fallback(request.request_id, trace)
 
     try:
         with request_budget(REQUEST_TIMEOUT_S):
