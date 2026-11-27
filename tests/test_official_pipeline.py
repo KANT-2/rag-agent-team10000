@@ -140,7 +140,13 @@ class BudgetGeneration(unittest.TestCase):
 
         generator = Mock()
         generator.generate.side_effect = generate
+        # 이 테스트는 절 선행 페이지 선택과 인용 번호 변환만 확인한다.
+        # 실제 데이터 파일이 필요한 쪽 확장·프롬프트 편집·브로슈어 각주 단계는 격리한다.
         with patch.dict(op.CONFIG["generation"], context_profile="budget"), \
+                patch.dict(op.CONFIG["retrieval"], context_prune_from_rank=0, context_match_chars=0,
+                           context_group_tail_chars=0, context_budget_extra=0), \
+                patch.object(op, "_render_options", return_value=op.DEFAULT_RENDER), \
+                patch.object(op, "_use_brochures", return_value=False), \
                 patch.object(op, "_generator", return_value=generator):
             result = op._generate_grounded(question, contexts, [model], Trace())
         self.assertEqual(result["used_evidence"], [10])

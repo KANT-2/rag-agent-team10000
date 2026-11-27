@@ -2675,6 +2675,12 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
 - 조치: 해당 테스트에 `_chunks`와 `_brochure_drop_ids`의 가짜 데이터 주입을 추가해 테스트 환경이 운영 설명서·가이드·브로슈어 파일에 의존하지 않도록 수정. 운영 코드 변경 없음.
 - 검증: 사용자 최초 31/32 결과 실측, 수정 이후 Python 재실행은 아직 미실행. 전체 테스트 및 실제 API 회귀 점수 검증은 계속 필요.
 
+### 2026-11-27 — GPT (양성용 요청) · PR #55 전체 단위 테스트의 파일 의존성 격리
+
+- 사용자 실행: `python -B -m unittest discover -s tests` 580건 중 579건 통과, 1건 오류. `test_official_pipeline.BudgetGeneration.test_keeps_a_relevant_section_lead_and_remaps_its_citation`에서 실제 `companion_chunks.jsonl` 파일 누락으로 FileNotFoundError 발생.
+- 조치: 해당 테스트에 설명서 쪽 확장·렌더·브로슈어 각주 로딩을 끄는 테스트 한정 설정/모의를 추가. 테스트 본래 범위(절 선행 근거 선정 및 원본 인용 번호 매핑)는 유지. 운영 코드·전역 설정·파일 생성 없음.
+- 검증: 기존 580건 중 579건 통과는 사용자 실측, 수정 커밋 재시험은 미실행. 실제 API 품질·운영 데이터 확인도 미실행. 병합 전에 다시 검증할 것.
+
 ### 2026-11-26 — Claude (워크플로 요청, 브로슈어 통합 후속) · 브로슈어 꼬리 병합 `search.merge: tail` (만들 때 기본 `unified`, 로컬 브랜치 `exp/1126-bro-tail`, `8457ee5` 위. 11/27 PR #55로 옮김, 아래 11/27 기록 참고)
 
 - 한 일: 브로슈어를 켰을 때 찾은 브로슈어 근거를 설명서 근거와 합치는 두 번째 방식 `tail`을 만들었다. 커밋한 기본값 `merge: unified`는 `8457ee5` 그대로다.
