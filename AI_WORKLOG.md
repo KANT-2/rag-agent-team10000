@@ -2855,4 +2855,5 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
 - 변경 파일(브랜치 `feat/1127-mixed-evidence`, 기준 `a4f1a66`): `src/brag/context_evidence.py`(새), `src/brag/official_pipeline.py`(쪽 묶음·tail 묶음에 브로슈어 최소 hit, 생성 직전 같은 쪽 번호 절차 보완 연결), `configs/official.yaml`(`context_brochure_min_hits: 0`, `context_same_page_procedure_chars: 0` — 기본 꺼짐), `configs/mixed_evidence.yaml`(후보 3·600), `scripts/check_mixed_evidence.py`, `tests/test_context_evidence.py`, `docs/data_contract.md` 7절, `reports/2026-11-27_mixed_evidence_implementation.md`.
 - 검증(실측, 로컬 데이터 사본, API 0회): 전체 테스트 659개 통과. 끔/켬 비교 140문항 — 복합 6/8→8/8, 추가 정답형 23/27→26/27, 기존 Hit 79/79 유지, 근거 글자 +1.20%, 바뀐 문항 63, 하락·새 누락 0. Codex 의 e60418d 기준 기록과 같은 값.
 - 운영 영향: 기본값이 0 이라 머지해도 서버 답은 바뀌지 않는다(코드상 0 이면 기존 build_page_contexts 결과를 그대로 돌려주고 절차 보완도 부르지 않는다. Codex 는 구버전에서 끔 결과 1120행이 수정 전과 같음을 확인했고, 이번에는 끔 상태 요청 동일성을 따로 재지 않았다). 켜려면 실제 생성 비교 후 팀 결정.
-- 남은 일: 실제 API 답변 비교(켬 판단 전 필수), V27-06, HTTP 테스트 정체. 커밋은 로컬만, push·PR 은 조영우 확인 후.
+- 실제 답변 비교(16:02–16:24, AI 채점): 140문항×2회 끔 94.3 → 켬 95.5(+1.3, 구간 −0.5~+3.4), 바뀐 60문항 +3.3, 복합 8 87.5→100, 추가 30 92.5→98.3, 토큰 +0.84%, 2회 모두 1→0 없음. 최종 확인 H26-11~22 95.8=95.8. 미리 정한 기준 모두 통과 → 켬 권장(제안, 팀 결정). 비용 추정 생성 약 $0.20·채점 약 $0.15.
+- 남은 일: V27-06(표준 용지함 무게 행 미전달), HTTP 테스트 정체. push·PR 은 조영우 확인 후.
