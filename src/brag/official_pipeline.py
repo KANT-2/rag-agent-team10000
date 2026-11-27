@@ -21,8 +21,8 @@ from .brochures import (BROCHURE_TYPE, brochure_family, brochure_official_ids, b
                         mentions_brochure, search_settings)
 from .context_builder import (BROCHURE_TAG_HEAD, DEFAULT_RENDER, MATCH_TIEBREAKS, TABLE_CELLS, TAG_RUNS, PageIndex,
                               RenderOptions,
-                              alternative_table_rows, attach_brochure_notes, build_page_contexts, diversify_pages,
-                              keep_asked_model_cells,
+                              alternative_table_rows, attach_brochure_notes, build_page_contexts, continuing_row,
+                              diversify_pages, keep_asked_model_cells,
                               group_tail_chunks,
                               matching_page_chunks, named_table_rows, page_hits, page_of, parallel_table_rows,
                               prune_page_context, render_page_context, rewrites_rows, scoped_table_rows,
@@ -34,7 +34,8 @@ from .models import (catalog, companion_documents, detect_models, document_for, 
                      primary_document, strip_models)
 from .openai_models import BUDGET_PROMPT_OPTIONS, OpenAIEmbedder, OpenAIResponseGenerator
 from .query_embedding_cache import QueryEmbeddingCache
-from .context_evidence import build_page_contexts_with_brochure_hits, supplement_same_page_procedure
+from .context_evidence import (add_context_chunks, build_page_contexts_with_brochure_hits,
+                               supplement_same_page_procedure)
 from .retrieval import BM25Retriever, VectorRetriever, load_chunks, rrf_fuse
 from .support_scope import apply_family_scope_notes, apply_feature_note_scope, supported_scope_exclusion
 from .textproc import hangul_words, query_tokens, query_words, quoted_terms, tokenize
@@ -121,6 +122,10 @@ def _validate_retrieval_config(cfg: dict) -> None:
     value = cfg.get("context_group_tail_chars", 0)
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise ValueError(f"retrieval.context_group_tail_chars 는 0 이상의 정수여야 합니다: {value!r}")
+    # 2026-11-27 인용한 메시지 행의 쪽 자리(기본 false = 지금과 같은 요청)
+    if not isinstance(cfg.get("context_message_row_slot", False), bool):
+        raise ValueError(
+            f"retrieval.context_message_row_slot 는 boolean 이어야 합니다: {cfg['context_message_row_slot']!r}")
     # 2026-11-26 근거 수 늘리기(context_budget_extra·_min_words·_chars, 기본값 0 = 지금과 같은 글자)
     for key in ("context_budget_extra", "context_budget_extra_min_words", "context_budget_extra_chars",
                 "context_brochure_min_hits", "context_same_page_procedure_chars"):
@@ -1990,21 +1995,146 @@ def _budget_context_indices(question: str, contexts: list[dict], models: list[st
     return sorted(selected)
 
 
-def _brochure_safe_budget_indices(question: str, contexts: list[dict], models: list[str]) -> list[int]:
+# ---------------------------------------------------------------- 인용한 메시지 행의 쪽 자리 (2026-11-27)
+# retrieval.context_message_row_slot. 질문이 화면 메시지를 대괄호로 그대로 옮겼는데('[문구] 메시지가 …') 그 행이 있는 쪽이
+# 근거 후보에 있으면서도 낱말 채움 점수에 밀려 보내지지 않던 것을 고친다(noevA NT27-15). 검색 순위와 근거 고르기는 그대로
+# 두고, 고르기가 끝난 뒤 낱말 채움 자리 하나를 그 쪽으로 바꾼다. 새 지시 문장은 없다.
+MESSAGE_CELL = "오류 메시지"                           # 오류 메시지 표에서 문구가 적힌 칸의 이름
+MESSAGE_WORD = re.compile(r"메시지|오류|에러")         # 대괄호 밖에 이 말이 있어야 메시지를 묻는 질문으로 본다
+MESSAGE_PAIR = re.compile(r"\s*(.+?)\s*\((.+)\)\s*")   # 'Cannot Print (인쇄 불가)' 꼴(영문 (한글))
+
+
+def _message_key(text: str) -> str:
+    """메시지 문구를 견주는 꼴: 공백을 모두 빼고 소문자로 바꾸고 끝 마침표를 뗀다."""
+    return "".join(text.split()).casefold().rstrip(".")
+
+
+def _message_cell_keys(cell: str) -> set[str]:
+    """'오류 메시지' 칸에 적힌 문구의 키(_message_key). 맨 바깥 대괄호 묶음마다(안쪽 대괄호는 문구에 든다) 문구 전체와,
+    'A (B)' 꼴이면 A 와 B 를 따로 넣는다. 두 글자 미만은 뺀다."""
+    phrases, depth, start = [], 0, 0
+    for i, char in enumerate(cell):
+        if char == "[":
+            depth += 1
+            if depth == 1:
+                start = i + 1
+        elif char == "]" and depth:
+            depth -= 1
+            if not depth:
+                phrases.append(cell[start:i])
+    keys = set()
+    for phrase in phrases:
+        pair = MESSAGE_PAIR.fullmatch(phrase)
+        keys.update(map(_message_key, (phrase, *(pair.groups() if pair else ()))))
+    return {key for key in keys if len(key) >= 2}
+
+
+def _message_row_match(question: str, contexts: list[dict], models: list[str]) -> dict | None:
+    """질문이 대괄호로 인용한 문구와 '오류 메시지' 칸의 문구가 정확히 같은 질문 모델의 표 행을 찾는다.
+    다음을 모두 채울 때만 dict 를 돌려주고 아니면 None 이다(None 이면 요청은 지금과 같다).
+    - 스위치가 켜져 있고 질문 모델이 있으며 근거가 모두 쪽 묶음이다(표 사실 경로와 청크 그대로 보내는 방식에는 쓰지 않는다).
+    - 질문에 대괄호로 묶은 문구가 있고, 대괄호 밖 글에 '메시지'·'오류'·'에러'가 있다(메뉴·버튼 이름만 묶은 질문은 뺀다).
+    - 그 문구(_message_key)가, 적용 모델이 원문에 명시되고(EXPLICIT_MODEL_SOURCES) 질문 모델이 그 안에 든 표 행의 문구
+      키(_message_cell_keys)와 정확히 같다. 부분 일치와 다른 모델에만 있는 문구는 쓰지 않는다.
+    돌려주는 값: rows(일치 행. 인용한 문구 → 질문 모델 → 읽는 순서), pages(그 행의 쪽 가운데 자리를 보장하는 앞 2개),
+    selected·replaced·continued(_message_row_indices 와 _message_row_chunks 가 채운다. trace 의 message_row_match).
+    조회표는 캐시하지 않는다(_base_chunks 와 같은 이유). 인용 문구와 위 낱말이 있는 질문에서만 청크를 한 번 훑는다."""
+    if not CONFIG["retrieval"].get("context_message_row_slot") or not models:
+        return None
+    if not contexts or not all(context.get("context_chunk_ids") for context in contexts):
+        return None
+    stripped = strip_models(question)
+    phrases = [key for key in dict.fromkeys(map(_message_key, MENU_LABEL.findall(stripped))) if len(key) >= 2]
+    if not phrases or not MESSAGE_WORD.search(MENU_LABEL.sub(" ", stripped)):
+        return None
+    found = []
+    for position, chunk in enumerate(_base_chunks()):
+        cells = chunk.get("cells") or {}
+        if (chunk.get("chunk_type") != "table_row" or MESSAGE_CELL not in cells
+                or chunk.get("models_source") not in EXPLICIT_MODEL_SOURCES):
+            continue
+        asked = [n for n, model in enumerate(models) if model in (chunk.get("applicable_models") or ())]
+        keys = _message_cell_keys(cells[MESSAGE_CELL] or "") if asked else ()
+        quoted = [n for n, phrase in enumerate(phrases) if phrase in keys]
+        if quoted:
+            found.append((quoted[0], asked[0], position, chunk))
+    if not found:
+        return None
+    rows = [chunk for *_, chunk in sorted(found, key=lambda item: item[:3])]
+    return {"rows": rows, "pages": list(dict.fromkeys(page_of(row) for row in rows))[:2],
+            "selected": [], "replaced": [], "continued": []}
+
+
+def _message_row_indices(question: str, contexts: list[dict], models: list[str], fill: list[int] | None = None,
+                         *, match: dict) -> list[int]:
+    """근거 고르기(_budget_context_indices)가 끝난 뒤 일치 행의 쪽에 자리를 준다(match = _message_row_match 결과).
+    일치 행의 쪽(match["pages"])이 근거 후보(contexts)에 있는데 고른 근거에 없으면, 낱말 채움이 가장 나중에 고른 근거부터
+    그 수만큼 빼고 그 쪽을 넣는다. 앞 세 근거·모델 근거·비교 짝·참조·모델 절과 다른 일치 행의 쪽은 빼지 않고, 뺄 낱말 채움
+    근거가 모자라면 나머지는 더한다. 그 쪽이 이미 고른 근거에 있거나 후보에 없으면 돌려주는 값은 근거 고르기 그대로다.
+    fill 에는 낱말 채움 번호를 넣되 뺀 번호와 일치 행의 쪽은 넣지 않는다(꼬리 병합 replace 가 같은 자리를 다시 빼거나
+    낱말 채움이 고른 일치 행의 쪽을 빼지 않게).
+    match 의 selected(넣은 근거)와 replaced(뺀 근거)에 그 근거의 중심 청크 ID 를 적는다."""
+    picks: list[int] = []
+    selected = _budget_context_indices(question, contexts, models, picks)
+    missing = [i for i, context in enumerate(contexts) if i not in selected and page_of(context) in match["pages"]]
+    free = [i for i in picks if page_of(contexts[i]) not in match["pages"]]
+    replaced = free[len(free) - min(len(missing), len(free)):]
+    match["selected"] = [contexts[i]["chunk_id"] for i in missing]
+    match["replaced"] = [contexts[i]["chunk_id"] for i in replaced]
+    if fill is not None:
+        fill.extend(i for i in free if i not in replaced)
+    return sorted([*(i for i in selected if i not in replaced), *missing])
+
+
+def _message_row_chunks(selected: list[dict], models: list[str], match: dict) -> dict[int, list[dict]]:
+    """보낼 근거(selected, 보낼 순서)의 묶음에 넣고 줄이기에서 지킬 청크({보낼 순서: [청크]}, match = _message_row_match 결과).
+    - 일치 행의 쪽(match["pages"]) 묶음에는 그 쪽의 일치 행.
+    - 일치 행이 다음 쪽으로 이어지고(continuing_row) 그 행에 든 질문 모델이 이어지는 행의 적용 모델에도 모두 있으면 그
+      이어지는 행. 다음 쪽을 따로 보내지 않으면 일치 행의 쪽 묶음에(다음 쪽 이어짐으로), 따로 보내면 그 쪽 묶음에 둔다.
+    지키는 이어지는 행의 ID 를 match 의 continued 에 적는다."""
+    index = _page_index()
+    numbers = {page_of(context): n for n, context in enumerate(selected)}
+    held: dict[int, list[dict]] = {}
+    continued = []
+    for row in match["rows"]:
+        n = numbers.get(page_of(row)) if page_of(row) in match["pages"] else None
+        if n is None:
+            continue
+        held.setdefault(n, []).append(row)
+        following = continuing_row(row, index)
+        asked = set(models).intersection(row.get("applicable_models") or ())
+        if following is not None and asked <= set(following.get("applicable_models") or ()):
+            held.setdefault(numbers.get(page_of(following), n), []).append(following)
+            continued.append(following["chunk_id"])
+    match["continued"] = continued
+    return held
+
+
+def _record_message_rows(trace: Trace, match: dict | None) -> None:
+    """trace.retrieval 의 message_row_match(일치 행이 있는 질문에만 생긴다). 청크 ID 와 쪽만 적는다."""
+    if match and trace.retrieval is not None:
+        trace.retrieval["message_row_match"] = {**match, "rows": [row["chunk_id"] for row in match["rows"]],
+                                                "pages": [list(page) for page in match["pages"]]}
+
+
+def _brochure_safe_budget_indices(question: str, contexts: list[dict], models: list[str],
+                                  match: dict | None = None) -> list[int]:
     """일반 질문의 설명서·가이드 근거를 먼저 선정하고 관련 브로슈어를 후순위로 추가한다.
 
     브로슈어가 생성 budget 상위 세 자리를 차지해 설명서 근거가 빠지는 회귀를 방지한다.
     브로슈어를 직접 요청한 질문은 원래 선택을 보존한다.
     선택 결과는 원본 contexts의 인덱스이므로 인용 번호 역변환은 유지된다.
+    match(_message_row_match 결과, 2026-11-27)가 있으면 근거 고르기 뒤에 일치 행의 쪽 자리를 준다(_message_row_indices).
     """
-    baseline = _budget_context_indices(question, contexts, models)
+    select = partial(_message_row_indices, match=match) if match else _budget_context_indices
+    baseline = select(question, contexts, models)
     brochures = [i for i, c in enumerate(contexts) if is_brochure(c)]
     if not brochures or mentions_brochure(question):
         return baseline
     manual_positions = [i for i, c in enumerate(contexts) if not is_brochure(c)]
     if not manual_positions:
         return baseline
-    manual_selected = _budget_context_indices(question, [contexts[i] for i in manual_positions], models)
+    manual_selected = select(question, [contexts[i] for i in manual_positions], models)
     chosen = [manual_positions[i] for i in manual_selected]
     cap = CONFIG["retrieval"].get("brochure_context_extra", 2)
     if not cap:
@@ -2049,10 +2179,18 @@ def _sent_context_ids(number: int, context: dict) -> dict:
 
 
 def _budget_selected(question: str, contexts: list[dict], indices: list[int], base_count: int,
-                     models: list[str]) -> list[dict]:
+                     models: list[str], match: dict | None = None) -> list[dict]:
     """budget 경로에서 고른 근거(contexts 의 indices, 앞의 base_count 개는 근거 고르기, 나머지는 근거 수 늘리기)를 보낼 모양으로
-    만든다(줄이기·더하기·짧게 보내기·마지막 표시, 보낼 순서 그대로). 브로슈어 각주는 붙이지 않는다(부르는 쪽에서 마지막에)."""
+    만든다(줄이기·더하기·짧게 보내기·마지막 표시, 보낼 순서 그대로). 브로슈어 각주는 붙이지 않는다(부르는 쪽에서 마지막에).
+    match(_message_row_match 결과, 2026-11-27)가 있으면 일치 행의 쪽 묶음에 그 행과 다음 쪽으로 이어지는 행을 먼저 넣고
+    (_message_row_chunks), 줄이기가 빼면 다시 넣는다. None 이면 지금과 같다."""
     selected = [contexts[i] for i in indices]
+    held = _message_row_chunks(selected, models, match) if match else {}
+
+    def hold(items: list[dict]) -> list[dict]:   # 지킬 청크가 묶음에 없으면 넣는다(다 있으면 그대로)
+        return [add_context_chunks(c, _chunks()[1], _page_index(), held.get(n, ())) for n, c in enumerate(items)]
+    if held:
+        selected = hold(selected)
     keep_full = int(CONFIG["retrieval"].get("context_prune_from_rank", 0) or 0)
     match_chars = int(CONFIG["retrieval"].get("context_match_chars", 0) or 0)
     # 더한 근거는 이 글자 수 안에서 중심 청크·범위 안내·질문과 맞는 청크만 짧게 보낸다(context_budget_extra_chars, 0 = 그대로).
@@ -2083,6 +2221,8 @@ def _budget_selected(question: str, contexts: list[dict], indices: list[int], ba
         selected = [trim_page_context(c, by_id, words, thin_chars) if thin_chars > 0 and n >= base_count else
                     prune_page_context(c, by_id, words, extra=extras(c, n), prune=keep_full > 0 and n >= keep_full)
                     for n, c in enumerate(selected)]
+        if held:   # 줄이기가 뺀 일치 행·이어지는 행을 되살린다
+            selected = hold(selected)
     render = _render_options(procedure)
     procedure_chars = CONFIG["retrieval"].get("context_same_page_procedure_chars", 0)
     if procedure_chars > 0 and procedure and len(models) == 1:
@@ -2177,10 +2317,13 @@ def _generate_with_brochure_tail(question: str, contexts: list[dict], start: int
 
     if profile == "budget":
         fill: list[int] = []
-        indices = _budget_context_indices(question, manual, models, fill)
+        # 인용한 메시지 행의 쪽 자리(2026-11-27, context_message_row_slot). 일치 행이 없으면 None 이고 아래는 지금과 같다.
+        match = _message_row_match(question, manual, models)
+        indices = (_message_row_indices(question, manual, models, fill, match=match) if match
+                   else _budget_context_indices(question, manual, models, fill))
         base_count = len(indices)
         indices = indices + _budget_extra_indices(question, manual, indices, models)
-        selected = _budget_selected(question, manual, indices, base_count, models)
+        selected = _budget_selected(question, manual, indices, base_count, models, match)
         replaced = fill[len(fill) - min(len(picks), len(fill)):] if settings["tail_mode"] == "replace" else []
         if replaced:
             kept = [(i, c) for i, c in zip(indices, selected) if i not in replaced]
@@ -2192,6 +2335,7 @@ def _generate_with_brochure_tail(question: str, contexts: list[dict], start: int
         numbers = indices + [start + j for j in picks]
         selected = _brochure_send_contexts(selected + added, models)
         record(numbers, replaced)
+        _record_message_rows(trace, match)
         if trace.retrieval is not None:
             trace.retrieval.setdefault("generation_context_chunk_ids", []).append(
                 [_sent_context_ids(n + 1, c) for n, c in zip(numbers, selected)])
@@ -2223,13 +2367,16 @@ def _generate_grounded(question: str, contexts: list[dict], models: list[str], t
         # 꼬리 병합(2026-11-26): 설명서 근거는 아래와 같이 고르고, 고른 브로슈어 근거를 그 뒤에 둔다.
         return _generate_with_brochure_tail(question, contexts, tail_start, models, trace)
     if profile == "budget":
-        indices = _brochure_safe_budget_indices(question, contexts, models)
+        # 인용한 메시지 행의 쪽 자리(2026-11-27, context_message_row_slot). 일치 행이 없으면 None 이고 아래는 지금과 같다.
+        match = _message_row_match(question, contexts, models)
+        indices = _brochure_safe_budget_indices(question, contexts, models, match)
         # 근거 수 늘리기(2026-11-26, context_budget_extra): 긴 질문이면 한도 때문에 남긴 후보를 낱말 채움 순서로 몇 개 더
         # 보낸다(질문 모델을 빼는 원문 명시 범위의 후보는 건너뜀). 고른 근거는 번호·순서 그대로 두고 그 뒤에 붙인다.
         # 끄면(0) 빈 목록이다.
         base_count = len(indices)
         indices = indices + _budget_extra_indices(question, contexts, indices, models)
-        selected = _budget_selected(question, contexts, indices, base_count, models)
+        selected = _budget_selected(question, contexts, indices, base_count, models, match)
+        _record_message_rows(trace, match)
         if _use_brochures():
             # 브로슈어 각주(2026-11-26): 마지막 표시 뒤에 행이 가리키는 각주 글을 붙인다(보낸 근거 기록·인용에도 들어간다).
             selected = _brochure_send_contexts(selected, models)
