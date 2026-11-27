@@ -16,9 +16,77 @@
 .\.venv\Scripts\python.exe -B scripts/build_incremental_index.py --with-retrieval-check
 ```
 
-기본 입력은 설명서 4,068개(생성 금지·재사용만), 가이드 52개, 브로슈어 158개다. 파일이 이미 있으면 ID 순서·행 수·차원·유효값·정규화를 검사하고 재사용한다. 손상·불완전 저장본은 자동 덮어쓰지 않는다. 청크가 바뀌면 파일 해시도 달라져 다른 저장본을 사용한다.
+기본 입력은 설명서(생성 금지·재사용만), 가이드, 브로슈어 청크 파일 3개다. 조각 개수는 데이터 스냅샷마다 다를 수 있으므로(예: 작성 PC 4,278개, 다른 PC 4,276개) 고정 개수로 합격을 판단하지 않는다. 합격 조건은 아래 "합격 조건"을 따른다. 파일이 이미 있으면 ID 순서·행 수·차원·유효값·정규화를 검사하고 재사용한다. 손상·불완전 저장본은 자동 덮어쓰지 않는다. 청크가 바뀌면 파일 해시도 달라져 다른 저장본을 사용한다.
 
 새 파일은 임시 파일 검증 후 공개한다. 같은 증분 도구의 중복 실행은 파일 잠금으로 막는다. 기존 `build_official_index.py` 등 다른 생성기는 이 잠금을 따르지 않으므로 동일 저장본을 동시에 만들지 않도록 담당 범위를 맞춘다. 중단으로 남은 lock은 실행 프로세스가 없는지 확인한 뒤 처리하며 자동 삭제하지 않는다.
+
+## 다른 PC에서 재현하기 (검색 검증 `scripts/validate_retrieval.py`)
+
+설정은 `configs/retrieval_validation.yaml`이다. 아래 1~3단계는 API를 호출하지 않는다.
+
+**준비물(Git에 없음, 각 PC에 직접 둔다)**
+
+| 경로 | 내용 |
+|---|---|
+| `data/raw/*.pdf` | 설명서·빠른 설정 가이드·브로슈어 원본(`configs/sources.yaml`·`configs/brochures.yaml`의 `local_path`) |
+| `data/processed/chunks.jsonl`·`companion_chunks.jsonl`·`brochure_chunks.jsonl` | 청크 3종 |
+| `indexes/openai_text-embedding-3-small_<청크 해시 16자>.npy`·`.npy.ids.json` | 청크 파일마다 하나씩인 문서 벡터 저장본 |
+| `indexes/query_embeddings_validation.sqlite3`·`query_embeddings_incremental.sqlite3` | 질의 벡터 캐시. 없으면 비교가 `partial_missing_query_vectors`로 끝난다(4단계 참고) |
+| Python 패키지 | `.venv`에 `pymupdf`(새 개발 질문 PDF 대조용) |
+
+**1. 보호 스냅샷 만들기 (비교 직전에 한 번)**
+
+```powershell
+.\.venv\Scripts\python.exe -B scripts/validate_retrieval.py --write-protected-snapshot
+```
+
+`protected_files.include`의 파일(소스·설정·원본 PDF·설명서 청크·기존 색인)의 SHA-256을 `runs/1127_retrieval_environment/protected_before.json`에 쓴다. 검증 도구 자신과 그 설정은 넣지 않는다. 정상 출력 예시(개수는 PC마다 다르다):
+
+```text
+{"path": "runs/1127_retrieval_environment/protected_before.json", "count": 62, "groups": {"app": 3, "configs": 7, "data": 9, "indexes": 8, "scripts": 12, "src": 23}}
+```
+
+이미 있으면 덮어쓰지 않고 끝난다(코드 1). 지금 상태로 다시 만들려면 `--force`를 함께 쓴다. 스냅샷 없이 2단계 이상을 실행하면 이 명령을 안내하는 오류가 나오고 보고서에 `audit_status: "error"`로 남는다.
+
+**2. API 없는 검사 (색인·메타데이터·보호 파일·새 개발 질문 PDF 대조)**
+
+```powershell
+.\.venv\Scripts\python.exe -B scripts/validate_retrieval.py --audit-only
+```
+
+정상 출력 예시와 종료 코드 0:
+
+```text
+{"report": "runs/1127_retrieval_validation/audit_<시각>.json", "audit_status": "pass", "comparison_status": null, "summaries": null}
+```
+
+결과는 `runs/1127_retrieval_validation/latest_audit.json`에도 쓴다. 검사 도중 예외(색인 ID 순서·행렬 불일치, 저장본 짝 누락, 스냅샷 누락 등)가 나도 `status: "error"`와 오류 종류를 보고서에 남기고 코드 1로 끝난다. 이전의 성공 결과가 `latest*.json`에 남아 통과로 보이는 일은 없다.
+
+**3. 검색 비교 (저장된 질의 벡터만 사용, API 없음)**
+
+```powershell
+.\.venv\Scripts\python.exe -B scripts/validate_retrieval.py
+```
+
+질의 벡터 캐시에 모든 질의가 있으면 `comparison_status: "complete"`, 코드 0이다. 문서·질의 벡터는 모두 저장본만 쓴다. 브로슈어 꼬리 병합 경로(`_vector_brochures`)도 저장본으로 바꿔 끼우므로 `OPENAI_API_KEY`가 없어도 끝까지 돈다. 결과는 `runs/1127_retrieval_validation/latest.json`이다.
+
+**4. (선택) 없는 질의 벡터만 만들기 — 임베딩 비용 발생**
+
+```powershell
+.\.venv\Scripts\python.exe -B scripts/validate_retrieval.py --allow-embedding
+```
+
+`.env`의 키를 읽어 캐시에 없는 질의만 임베딩한다. 생성 모델은 호출하지 않는다.
+
+### 합격 조건 (고정 개수 대신 해시·순서·파일별 개수)
+
+`latest_audit.json`의 `audit`에서 다음을 모두 만족하면 통과(`status: "pass"`)다.
+
+- `shards[*].status`가 모두 `reused`다. 저장본의 청크 파일 해시(`chunks_sha256`)·ID 순서(`ids_sha256`)·행 수·차원·정규화가 지금 청크 파일과 맞는다는 뜻이다.
+- `metadata_errors`·`duplicate_ids`가 비어 있다.
+- `protected_changed`가 비어 있다. 1단계 이후 보호 파일이 바뀌거나 없어지지 않았다는 뜻이다.
+
+`count`·`documents`(파일별 조각 수)는 데이터 스냅샷을 구분하는 기록용이다. 다른 PC와 비교할 때는 개수보다 `chunks_sha256`이 같은지 먼저 본다.
 
 ## 파일과 버전 기록
 

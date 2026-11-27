@@ -2836,3 +2836,15 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
 - 제외: PDF·추출문·청크·색인·runs·API 키·개인 스냅샷·운영 근거 선택 개선 시범 코드와 무관한 미커밋 파일은 올리지 않는다.
 - 남은 사항: configs/retrieval_validation.yaml은 개인별 보호 스냅샷 준비가 필요하다. 다른 PC의 재현 절차 보완과 전체 검증 전 병합하지 않는 초안으로 올린다.
 - 리뷰 요청 대상: 안중섭(데이터·색인 호환성), 조영우(평가·재현). 제목은 사용자 지정 `[리뷰 요청 : 담당자] 내용` 형식이다.
+
+### 2026-11-27 — Claude (조영우 요청) · PR #61 리뷰 반영: 다른 PC 재현 절차·검사 실패 기록·브로슈어 벡터 저장본
+
+- 배경: 조영우 리뷰(재현 절차·해시 기준 합격 조건)와 Codex 자동 리뷰 2건(P1 검사 예외 시 보고서 없음, P2 브로슈어 전용 벡터 로더 미교체로 키 없이 비교 실패)이 반영되지 않았다.
+- 변경 파일:
+  - `scripts/validate_retrieval.py`: `--write-protected-snapshot`(+`--force`)로 보호 파일 SHA-256 목록 생성(API 없음). 스냅샷이 없으면 준비 명령을 안내하는 오류. 예전 Windows 경로(`\`)도 읽음. 검사(`audit`·개발 질문 PDF 대조) 중 예외를 `status: error`로 보고서·`latest*.json`에 남기고 코드 1로 끝냄(P1). 비교 때 `_vector_brochures`도 저장본으로 바꿔 끼움(P2). 출력 경로를 `/` 표기로.
+  - `configs/retrieval_validation.yaml`: 보호 대상 `protected_files.include/exclude`(소스·설정·원본 PDF·설명서 청크·기존 색인, 검증 도구 자신은 제외).
+  - `docs/incremental_index.md`: "다른 PC에서 재현하기"(준비물 경로, 스냅샷→API 없는 검사→비교→선택 임베딩, 정상 출력 예시)와 "합격 조건"(청크 해시·ID 순서·파일별 개수, 고정 개수 아님). 고정 개수 문장 수정.
+  - `reports/2026-11-27_retrieval_validation.md`: 4,278개는 작성 PC 스냅샷 실측이라는 주석 한 줄.
+  - `tests/test_retrieval_validation.py`: 스냅샷 생성·덮어쓰기 거부·누락 안내·Windows 경로·검사 예외 기록(이전 성공 latest 교체)·브로슈어 로더 교체 테스트 5개.
+- 검증(실측, 로컬 데이터 복사본, API 호출 0): 스냅샷 없이 `--audit-only` → 안내 문구·`audit_status: error`·코드 1. 스냅샷 생성 62개, 재실행 거부(코드 1). `--audit-only` pass(4,278개, 색인 3개 reused, 보호 파일 변경 0, PDF 대조 49건 pass). 색인 ID 순서를 일부러 바꾸면 `error`(ValueError)로 기록·코드 1, 되돌리면 pass. `OPENAI_API_KEY` 없이 전체 비교: 수정 전 코드는 `OpenAIError`로 비교 실패, 수정 후 `complete`(질의 벡터 누락 0/305, 임베딩 호출 0)·코드 0. 전체 테스트 `Ran 644 tests ... OK`(데이터 있는 사본).
+- 남은 일: 다른 PC에서 실제로 따라 해 보기는 미실행. 비교 수치 자체(보고서의 21/27 등)는 다시 내지 않았다.

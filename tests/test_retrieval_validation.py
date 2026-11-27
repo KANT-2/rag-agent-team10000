@@ -1,10 +1,15 @@
 """쪽 적중을 사실 완전성으로 오인하거나 근거 없음을 정답으로 집계하지 않는지 검증한다."""
+from contextlib import redirect_stdout
 import importlib.util
+import io
+import json
 from pathlib import Path
+import sys
+import tempfile
 import unittest
 from functools import lru_cache
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("retrieval_validation", ROOT / "scripts/validate_retrieval.py")
@@ -83,6 +88,73 @@ class RetrievalValidationMetrics(unittest.TestCase):
                 self.assertFalse(cached())
                 raise RuntimeError("test")
         self.assertTrue(cached())
+
+
+class ProtectedSnapshotAndFailureReports(unittest.TestCase):
+    """다른 PC 재현(보호 스냅샷 준비·누락 안내)과 검사 실패 기록(2026-11-27 PR #61 리뷰 반영)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        for rel in ("src/brag/a.py", "src/brag/incremental_index.py", "configs/x.yaml", "data/raw/m.pdf"):
+            (self.root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / rel).write_text(rel, encoding="utf-8")
+        self.config = {"protected_snapshot": "runs/env/protected_before.json",
+                       "protected_files": {"include": ["src/brag/*.py", "configs/*.yaml", "data/raw/*.pdf", "none/*.py"],
+                                           "exclude": ["src/brag/incremental_index.py"]}}
+        self.root_patch = patch.object(module, "ROOT", self.root)
+        self.root_patch.start()
+
+    def tearDown(self):
+        self.root_patch.stop()
+        self.tmp.cleanup()
+
+    def test_write_snapshot_lists_hashes_and_refuses_overwrite_without_force(self):
+        info = module.write_protected_snapshot(self.config)
+        self.assertEqual(info["count"], 3)
+        saved = json.loads((self.root / "runs/env/protected_before.json").read_text(encoding="utf-8"))
+        self.assertEqual(sorted(saved), ["configs/x.yaml", "data/raw/m.pdf", "src/brag/a.py"])
+        self.assertEqual(saved["src/brag/a.py"], module.file_hash(self.root / "src/brag/a.py"))
+        with self.assertRaises(FileExistsError):
+            module.write_protected_snapshot(self.config)
+        self.assertEqual(module.write_protected_snapshot(self.config, force=True)["count"], 3)
+
+    def test_missing_snapshot_explains_how_to_prepare(self):
+        with self.assertRaises(module.MissingProtectedSnapshot) as ctx:
+            module.load_protected_snapshot(self.config)
+        self.assertIn("--write-protected-snapshot", str(ctx.exception))
+
+    def test_windows_snapshot_paths_are_normalized(self):
+        path = self.root / "runs/env/protected_before.json"
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({"src\\brag\\a.py": "h"}), encoding="utf-8")
+        self.assertEqual(module.load_protected_snapshot(self.config), {"src/brag/a.py": "h"})
+
+    def test_audit_exception_is_recorded_and_replaces_stale_latest(self):
+        (self.root / "configs/retrieval_validation.yaml").write_text(
+            "output_dir: runs/out\nprotected_snapshot: runs/env/p.json\n", encoding="utf-8")
+        latest = self.root / "runs/out/latest.json"
+        latest.parent.mkdir(parents=True)
+        latest.write_text(json.dumps({"audit": {"status": "pass"}}), encoding="utf-8")
+        with patch.object(module, "audit", side_effect=ValueError("ids mismatch")), \
+             patch.object(module, "verify_development", return_value={"status": "pass"}), \
+             patch.object(module, "file_hash", return_value="h"), \
+             patch.object(sys, "argv", ["validate_retrieval.py"]), redirect_stdout(io.TextIOWrapper(io.BytesIO())):
+            code = module.main()
+        self.assertEqual(code, 1)
+        report = json.loads(latest.read_text(encoding="utf-8"))
+        self.assertEqual(report["audit"]["status"], "error")
+        self.assertEqual(report["audit"]["error_type"], "ValueError")
+        self.assertNotIn("comparison", report)
+        self.assertEqual(len(list((self.root / "runs/out").glob("audit_*.json"))), 1)
+
+    def test_cached_indexes_cover_brochure_tail_loader(self):
+        def live():
+            raise AssertionError("실제 임베딩 색인을 만들면 안 됨")
+        op = SimpleNamespace(_vector=live, _vector_all=live, _vector_brochures=live)
+        with module.cached_vector_indexes(op, "base", "all", "brochures"):
+            self.assertEqual((op._vector(), op._vector_all(), op._vector_brochures()), ("base", "all", "brochures"))
+        self.assertIs(op._vector_brochures, live)
 
 
 if __name__ == "__main__":

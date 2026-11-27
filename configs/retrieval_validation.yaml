@@ -1,7 +1,27 @@
 # 운영 경로를 변경하지 않는 검색 검증. 원문 상세는 runs에만 저장한다.
 index_config: configs/incremental_index.yaml
 sources: [configs/sources.yaml, configs/brochures.yaml]
+# 보호 스냅샷: 비교 전에 기존 파일의 SHA-256 을 기록하고, 검사 때 바뀌거나 없어진 파일이 있으면 실패로 본다.
+# PC 마다 직접 만든다(Git 에 넣지 않음): python scripts/validate_retrieval.py --write-protected-snapshot
 protected_snapshot: runs/1127_retrieval_environment/protected_before.json
+# 스냅샷에 넣을 파일(ROOT 기준 glob). 이 검증 도구 자신과 그 설정은 넣지 않는다(검증 도구를 고쳐도 실패로 보지 않도록).
+protected_files:
+  include:
+    - src/brag/*.py
+    - app/*.py
+    - scripts/*.py
+    - configs/*.yaml
+    - data/raw/*.pdf
+    - data/processed/chunks.jsonl
+    - indexes/*.npy
+    - indexes/*.npy.ids.json
+  exclude:
+    - src/brag/incremental_index.py
+    - scripts/build_incremental_index.py
+    - scripts/check_vector_incremental.py
+    - scripts/validate_retrieval.py
+    - configs/incremental_index.yaml
+    - configs/retrieval_validation.yaml
 output_dir: runs/1127_retrieval_validation
 extra_questions: eval/retrieval_development30_1127.jsonl
 extra_checks: eval/retrieval_development30_1127.checks.json

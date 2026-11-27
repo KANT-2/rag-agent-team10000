@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter, defaultdict
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -29,6 +29,59 @@ from brag.tracing import Trace  # noqa: E402
 
 def read_yaml(path):
     return yaml.safe_load((ROOT / path).read_text(encoding="utf-8"))
+
+
+SNAPSHOT_HELP = ("보호 스냅샷이 없습니다: {path}\n"
+                 "비교 전에 기존 파일(소스·설정·원본 PDF·기존 색인)의 SHA-256 목록을 먼저 만드세요(API 호출 없음):\n"
+                 "  .\\.venv\\Scripts\\python.exe -B scripts/validate_retrieval.py --write-protected-snapshot\n"
+                 "자세한 절차는 docs/incremental_index.md 의 '다른 PC에서 재현하기'를 보세요.")
+
+
+class MissingProtectedSnapshot(FileNotFoundError):
+    """보호 스냅샷이 없을 때. 준비 명령을 안내한다."""
+
+
+def protected_files(config):
+    """보호 대상 파일(설정 protected_files.include 의 glob, exclude 는 뺀다). 경로는 ROOT 기준 '/' 표기."""
+    rules = config.get("protected_files") or {}
+    excluded = set(rules.get("exclude") or [])
+    found = set()
+    for pattern in rules.get("include") or []:
+        for path in ROOT.glob(pattern):
+            rel = path.relative_to(ROOT).as_posix()
+            if path.is_file() and rel not in excluded:
+                found.add(rel)
+    return sorted(found)
+
+
+def write_protected_snapshot(config, force=False):
+    """보호 대상 파일의 SHA-256 목록을 protected_snapshot 경로에 쓴다. 이미 있으면 force 일 때만 덮어쓴다."""
+    target = ROOT / config["protected_snapshot"]
+    if target.exists() and not force:
+        raise FileExistsError(f"보호 스냅샷이 이미 있습니다: {config['protected_snapshot']} "
+                              "(지금 상태로 다시 만들려면 --force 를 함께 쓰세요)")
+    files = protected_files(config)
+    if not files:
+        raise ValueError("보호 대상 파일이 하나도 없습니다. configs/retrieval_validation.yaml 의 protected_files 를 확인하세요.")
+    snapshot = {rel: file_hash(ROOT / rel) for rel in files}
+    atomic_json(target, snapshot)
+    return {"path": config["protected_snapshot"], "count": len(snapshot),
+            "groups": dict(Counter(rel.split("/")[0] for rel in snapshot))}
+
+
+def load_protected_snapshot(config):
+    path = ROOT / config["protected_snapshot"]
+    if not path.is_file():
+        raise MissingProtectedSnapshot(SNAPSHOT_HELP.format(path=config["protected_snapshot"]))
+    # 예전 Windows 스냅샷은 '\\' 경로라 다른 OS 에서도 읽히도록 '/' 로 맞춘다.
+    return {rel.replace("\\", "/"): digest
+            for rel, digest in json.loads(path.read_text(encoding="utf-8")).items()}
+
+
+def failed_check(exc):
+    """검사 중 예외를 실패 결과로 남긴다(보고서에 기록하고 0 아닌 코드로 끝내기 위해). 메시지에 비밀값은 없다."""
+    return {"status": "error", "error_type": type(exc).__name__, "message": str(exc)[:500],
+            "cause_type": type(exc.__cause__).__name__ if exc.__cause__ else None}
 
 
 def audit(config):
@@ -70,8 +123,8 @@ def audit(config):
             if cid not in by_id or by_id[cid]["document_id"] != c["document_id"]:
                 errors.append({"chunk_id": c["chunk_id"], "reason": "invalid_footnote_link", "note_id": cid})
     duplicate_ids = {cid: shards for cid, shards in duplicates.items() if len(shards) > 1}
-    protected = json.loads((ROOT / config["protected_snapshot"]).read_text(encoding="utf-8"))
-    changed = [p for p, digest in protected.items() if not (ROOT / p).is_file() or file_hash(ROOT / p) != digest]
+    protected = load_protected_snapshot(config)
+    changed =[p for p, digest in protected.items() if not (ROOT / p).is_file() or file_hash(ROOT / p) != digest]
     shards = [build_shard(ROOT / s["chunks"], ROOT / index["cache_dir"], index["embedding"], check_only=True)
               for s in index["shards"]]
     return {"status": "pass" if not errors and not duplicate_ids and not changed and all(s["status"] == "reused" for s in shards) else "fail",
@@ -213,6 +266,18 @@ def brochure_mode(op, enabled):
         clear()
 
 
+@contextmanager
+def cached_vector_indexes(op, base, expanded, brochures):
+    """공식 경로의 벡터 색인 로더를 저장 벡터만 쓰는 색인으로 바꾼다. 브로슈어 꼬리 병합(search.merge: tail)이 쓰는
+    _vector_brochures 도 바꿔야 실제 임베딩 클라이언트(_embedder)를 만들지 않는다(키 없이도 비교가 끝까지 돈다)."""
+    with ExitStack() as stack:
+        stack.enter_context(patch.object(op, "_vector", return_value=base))
+        stack.enter_context(patch.object(op, "_vector_all", return_value=expanded))
+        if hasattr(op, "_vector_brochures"):
+            stack.enter_context(patch.object(op, "_vector_brochures", return_value=brochures))
+        yield
+
+
 def compare(config, allow_embedding=False):
     from brag import official_pipeline as op
     from brag.brochures import brochures_for
@@ -263,7 +328,7 @@ def compare(config, allow_embedding=False):
             for rank, item in enumerate(kept, 1):
                 item["rank"] = rank
             return kept
-        with patch.object(op, "_vector", return_value=base), patch.object(op, "_vector_all", return_value=expanded):
+        with cached_vector_indexes(op, base, expanded, parts[2]):
             for q, group in questions:
                 detected = detect_models(q["question"])
                 documents = op.search_document_filter(documents_for(detected["targets"]), True) or base_docs
@@ -344,15 +409,35 @@ def main():
     parser.add_argument("--config", default="configs/retrieval_validation.yaml")
     parser.add_argument("--audit-only", action="store_true")
     parser.add_argument("--allow-embedding", action="store_true", help="없는 질의 벡터만 공식 모델로 생성")
+    parser.add_argument("--write-protected-snapshot", action="store_true",
+                        help="보호 대상 파일의 SHA-256 목록만 만들고 끝낸다(API 호출 없음)")
+    parser.add_argument("--force", action="store_true", help="--write-protected-snapshot 에서 기존 스냅샷을 덮어쓴다")
     args = parser.parse_args()
     config = read_yaml(args.config)
-    report = {"started_at": datetime.now(timezone.utc).isoformat(), "config_sha256": file_hash(ROOT / args.config),
-              "audit": audit(config)}
-    report["config_hashes"] = {str(p.relative_to(ROOT)): file_hash(p) for p in sorted((ROOT / "configs").glob("*.yaml"))}
+    if args.write_protected_snapshot:
+        try:
+            print(json.dumps(write_protected_snapshot(config, args.force), ensure_ascii=False))
+        except (FileExistsError, ValueError) as exc:
+            print(exc, file=sys.stderr)
+            return 1
+        return 0
+    report = {"started_at": datetime.now(timezone.utc).isoformat(), "config_sha256": file_hash(ROOT / args.config)}
+    # 검사 중 예외(스냅샷 누락, 색인 ID·행렬 불일치, 저장본 짝 누락 등)도 실패 보고서로 남긴다.
+    # 예외로 바로 끝나면 이전의 성공 latest.json 이 그대로 남아 통과로 오인할 수 있다.
+    try:
+        report["audit"] = audit(config)
+    except Exception as exc:  # noqa: BLE001
+        report["audit"] = failed_check(exc)
+        if isinstance(exc, MissingProtectedSnapshot):
+            print(exc, file=sys.stderr)
+    report["config_hashes"] = {p.relative_to(ROOT).as_posix(): file_hash(p) for p in sorted((ROOT / "configs").glob("*.yaml"))}
     report["code_hashes"] = {name: file_hash(ROOT / name) for name in (
         "scripts/validate_retrieval.py", "src/brag/retrieval.py", "src/brag/official_pipeline.py",
         "src/brag/context_builder.py", "src/brag/brochures.py", "src/brag/models.py", "src/brag/textproc.py")}
-    report["development_verification"] = verify_development(config)
+    try:
+        report["development_verification"] = verify_development(config)
+    except Exception as exc:  # noqa: BLE001
+        report["development_verification"] = failed_check(exc)
     if not args.audit_only and report["audit"]["status"] == "pass" and report["development_verification"]["status"] == "pass":
         try:
             report["comparison"] = compare(config, args.allow_embedding)
@@ -363,7 +448,7 @@ def main():
     path = directory / ("audit_" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%f") + ".json")
     atomic_json(path, report)
     atomic_json(directory / ("latest_audit.json" if args.audit_only else "latest.json"), report)
-    print(json.dumps({"report": str(path.relative_to(ROOT)), "audit_status": report["audit"]["status"],
+    print(json.dumps({"report": path.relative_to(ROOT).as_posix(), "audit_status": report["audit"]["status"],
                       "comparison_status": report.get("comparison", {}).get("status"),
                       "summaries": report.get("comparison", {}).get("summaries")}, ensure_ascii=False))
     if report["audit"]["status"] != "pass" or report["development_verification"]["status"] != "pass":
