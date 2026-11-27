@@ -8,8 +8,8 @@
 2. 여러 모델이 같은 값을 쓰는 칸('DCP-T830DW / MFC-T930DW: 128MB')은 질문 모델이 하나라도 있으면 남긴다.
 3. 비교 질문(질문 모델 둘)·모델 없는 질문·설명서 근거·질문 모델 칸이 없는 행·모델 칸이 하나뿐인 줄·각주 줄은 바꾸지 않는다.
    바꾼 근거가 없으면 같은 목록을 돌려준다.
-4. 첫 모델 칸 앞의 모델 이름으로 시작하지 않는 칸은 남긴다. 모델 칸 뒤에 머리 없는 조각(값 안의 ' | ')이 오면 줄을
-   그대로 둔다. 모델 이름은 대소문자를 가리지 않는다.
+4. 첫 모델 칸 앞의 모델 이름으로 시작하지 않는 칸은 남긴다. 모델 칸 뒤에 머리 없는 조각(값 안의 ' | ', 주석 칸)이 오면
+   줄을 그대로 둔다. 빈 칸은 조각으로 보지 않는다(565037a 처럼 거른다). 모델 이름은 대소문자를 가리지 않는다.
 5. _brochure_send_contexts: 각주를 붙인 뒤 칸을 거른다. asked_model_cells: false 면 각주만 붙인다.
 6. 묶음 칸('A / B: 값')은 묶음의 두 번째 모델만 묻는 질문, 두 번째 모델과 묶음 밖 모델을 비교하는 질문에서도 남는다.
 7. answer() 경로(2026-11-27 후속): _brochure_send_contexts 를 부르는 네 자리(tail + budget = 저장소 기본 서비스 경로,
@@ -123,6 +123,25 @@ class Cells(unittest.TestCase):
                          "용지 크기 | A4 | MFC-T930DW: A4, LTR, LGL")
         self.assertEqual(cb._asked_cells_line("항목 | 공통 | 값 | DCP-T830DW: a | MFC-T930DW: c", {"DCP-T830DW"}),
                          "항목 | 공통 | 값 | DCP-T830DW: a")
+
+    def test_note_cell_between_model_cells_keeps_the_row(self):
+        # 모델 칸 사이·뒤의 머리 없는 글 칸(주석·각주 표시)도 어느 모델 값의 일부인지 모르므로 줄을 그대로 둔다
+        for line in ("항목 | DCP-T830DW: a | 공통: 주 | MFC-T930DW: c",
+                     "항목 | DCP-T730DW: a | DCP-T830DW: b | MFC-T930DW: c | (각주 i)"):
+            for asked in ({"DCP-T830DW"}, {"MFC-T930DW"}, {"DCP-T730DW", "MFC-T930DW"}):
+                self.assertEqual(cb._asked_cells_line(line, asked), line, (line, asked))
+
+    def test_empty_cells_are_not_fragments(self):
+        # 빈 칸(줄 끝의 ' | ' 뒤, 가운데 빈 칸)은 머리 없는 조각으로 보지 않는다: 565037a 처럼 남기고 다른 모델 칸을 뺀다
+        self.assertEqual(cb._asked_cells_line("항목 | DCP-T830DW: a | MFC-T930DW: c | ", {"DCP-T830DW"}),
+                         "항목 | DCP-T830DW: a | ")
+        self.assertEqual(cb._asked_cells_line("항목 | DCP-T830DW: a |  | MFC-T930DW: c", {"MFC-T930DW"}),
+                         "항목 |  | MFC-T930DW: c")
+        self.assertEqual(cb._asked_cells_line("항목 | DCP-T830DW: a |   | MFC-T930DW: c", {"DCP-T830DW"}),
+                         "항목 | DCP-T830DW: a |  ")
+        # 빈 칸이 있어도 머리 없는 글 조각이 함께 있으면 그대로 둔다
+        line = "항목 | DCP-T830DW: a |  | b | MFC-T930DW: c"
+        self.assertEqual(cb._asked_cells_line(line, {"DCP-T830DW"}), line)
 
     def test_only_brochure_contexts_change(self):
         contexts = [manual("사양", DISPLAY), bro(HEAD, DISPLAY)]

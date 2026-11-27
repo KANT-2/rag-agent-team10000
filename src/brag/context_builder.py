@@ -1260,8 +1260,9 @@ def _asked_cells_line(line: str, asked: set[str]) -> str:
     - 여러 모델이 같은 값을 쓰는 칸('DCP-T830DW / MFC-T930DW: 128MB')은 질문 모델이 하나라도 있으면 남긴다.
     - 첫 모델 칸 앞의 모델 이름으로 시작하지 않는 칸(행 이름 뒤 공통 값 등)은 늘 남긴다. 질문 모델 칸이 하나도 남지 않으면
       행을 그대로 둔다.
-    - 모델 칸 뒤에 모델 이름으로 시작하지 않는 조각이 오면(값 안에 ' | ' 가 있어 칸이 갈라진 줄) 그 조각이 어느 모델의 값인지
-      알 수 없으므로 행을 그대로 둔다(2026-11-27, 지금 조각 파일에는 이런 줄이 없다)."""
+    - 모델 칸 뒤에 모델 이름으로 시작하지 않는 조각이 오면(값 안에 ' | ' 가 있어 칸이 갈라진 줄, 모델 칸 사이의 주석 칸 등)
+      그 조각이 어느 모델의 값인지 알 수 없으므로 행을 그대로 둔다(2026-11-27, 지금 조각 파일에는 이런 줄이 없다).
+      빈 칸(공백뿐인 칸, 줄 끝의 ' | ' 뒤 등)은 조각으로 보지 않는다. 빈 칸은 565037a 처럼 남기고 줄을 거른다."""
     if " | " not in line:
         return line
     label, *cells = line.split(" | ")
@@ -1269,7 +1270,7 @@ def _asked_cells_line(line: str, asked: set[str]) -> str:
     if sum(g is not None for g in groups) < 2:
         return line
     first = next(i for i, g in enumerate(groups) if g is not None)
-    if any(g is None for g in groups[first:]):
+    if any(g is None and cell.strip() for cell, g in zip(cells[first:], groups[first:])):
         return line
     kept = [cell for cell, g in zip(cells, groups) if g is None or g & asked]
     if len(kept) == len(cells) or not any(g and g & asked for g in groups):
