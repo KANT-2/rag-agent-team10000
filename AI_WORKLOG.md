@@ -2478,3 +2478,28 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
 - 공식 평가 스크립트 재확인(실측, 실제 API): DEV 10문항, 끔 2회·켬 2회. 네 실행 모두 답변·근거 정확도와 Hit@5가 100%(Claude AI 초안 채점), 전달 근거·인용 페이지 10/10 일치. 임베딩 호출은 켬 재시작에서 10 → 0, 생성 호출 10 유지, 오류 0. 상세 표는 `reports/1126_query_embedding_cache_validation.md`.
 - 첫 시도 4회(`1126_cache_*`)는 `run_eval.py`가 임베딩 호출을 저장하지 않아 캐시 효과가 보이지 않았다. 지우지 않고 작업 폴더 `runs/`에 남겼다. 실행용 래퍼로 임베딩 호출을 덧붙여 다시 돌린 4회(`1126_qcache_*`)를 메인 폴더 `runs/`에 복사해 대시보드에 띄웠다. 캐시 DB 이전 파일은 `runs/_cache_db_backup/`로 옮겼다.
 - 미해결/다음: `run_eval.py`가 `embedding_calls`를 `answers.jsonl`에 남기도록 고치면 대시보드에서 바로 볼 수 있다(제안, 별도 PR). `score_run.py`가 만든 `reports/1126_cache_*.md`, `reports/1126_qcache_*.md`는 답변 원문이 들어 있을 수 있어 커밋하지 않았다.
+
+### 2026-11-26 — Claude (양성용 요청) · 평가 기록에 질의 임베딩 호출 남기기
+
+- 배경: 질문 임베딩 캐시(PR #51)를 검증할 때 `scripts/run_eval.py`가 Trace의 `embedding_calls`를 `answers.jsonl`에 저장하지 않아, 캐시 효과(임베딩 호출 감소)가 평가 기록과 개인 분석 대시보드에 보이지 않았다.
+- 변경 파일(브랜치 `fix/1126-eval-embedding-calls`, 기준 `ee690a2`):
+  - `src/brag/runner.py`: `answers.jsonl` 레코드에 `embedding_calls`를 추가했다. `tokens`·`cost`·`calls`(공식 usage)는 그대로 생성 호출만 합산한다.
+  - `src/brag/metrics.py`: `usage`에 `embedding_calls`·`embedding_input_tokens`·`embedding_calls_without_usage`를 더하고 보고서 표에 한 줄을 넣었다. 필드가 없는 옛 실행은 0이 아니라 `null`(미기록)로 둔다.
+  - `tests/test_eval.py`: 테스트 2개를 추가했다(임베딩 호출 기록과 usage 분리, 옛 기록은 미기록).
+  - `docs/data_contract.md`: 답변 로그 예시와 필드 설명.
+- 검증과 실제 결과:
+  - 전체 테스트(실측): 데이터 폴더 없이 6 failed, 520 passed. 같은 6개가 수정 전 `main`에서도 실패해, 데이터가 필요한 테스트임을 확인했다. `data/processed`·`indexes` 연결 후 537 passed, 181 subtests passed. `compileall src` 통과.
+  - 실제 API(DEV 10, 래퍼 없음, `1126_evalemb_main`): 임베딩 호출 10 / 입력 토큰 607, 생성 호출 10, 공식 usage 합계 11,339(임베딩 미포함), 오류 0.
+  - PR #51과 합친 임시 작업 폴더(실측): 테스트 542 passed. 캐시 켬(이미 저장된 벡터) DEV 10에서 임베딩 호출 0으로 기록됐다. 두 PR은 코드 충돌 없이 합쳐진다(`git apply` 통과). 임시 폴더는 삭제했다.
+  - 개인 분석 대시보드(8767)에서 `1126_evalemb_main` 실행의 "생성 호출 기록 10 / 임베딩 호출 기록 10"이 래퍼 없이 표시되는 것을 확인했다.
+- 미해결/다음:
+  - (해결) Trace의 `failed_calls`도 같은 PR에서 남기도록 했다. 아래 기록 참고.
+  - PR #51과 이 PR은 둘 다 `AI_WORKLOG.md` 끝에 기록을 더해서, 나중에 병합하는 쪽에서 기록 순서만 맞추면 된다.
+
+### 2026-11-26 — Claude (양성용 요청) · 평가 기록에 usage 없는 생성 호출(`failed_calls`) 남기기
+
+- 같은 브랜치 `fix/1126-eval-embedding-calls`(PR #52)에 이어서 했다. 공식 API 서버(`app/team_agent_api.py`)는 이미 실패 호출을 로그에 남기는데, 평가 실행기만 `failed_calls`를 버리고 있었다.
+- 변경: `src/brag/runner.py`(`answers.jsonl`에 `failed_calls`), `src/brag/metrics.py`(`usage`에 `failed_generation_calls`·`questions_with_failed_calls`, 보고서 한 줄, 옛 실행은 `null`), `tests/test_eval.py`(테스트 1개), `docs/data_contract.md`.
+- 검증(실측): 전체 테스트 538 passed, 181 subtests passed. `compileall src`, `git diff --check` 통과.
+- 실제 코드 경로 확인(실측, 비용 없음): `OPENAI_BASE_URL`을 닫힌 로컬 포트로 두고 DEV 2문항을 `run_eval.py`로 실행했다(`runs/1126_failedcalls_offline`, Git 제외). 두 문항 모두 `generation_error`, 시도 2회이고, 문항마다 실패 생성 호출 2개(사유 `연결·시간 초과: APIConnectionError`)와 실패 임베딩 호출 2개가 기록됐다. 토큰 합계는 0이다. 일부러 실패시킨 실행이라 개인 분석 대시보드 폴더에는 복사하지 않았다.
+- 다음: PR #52 리뷰. 병합 후 새 평가부터 두 필드가 남는다. 이전 실행 기록은 다시 만들지 않는다.
