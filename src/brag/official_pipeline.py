@@ -657,6 +657,23 @@ def _query_retry_settings() -> tuple[int, float]:
     return cfg.get("query_retries", 0), float(cfg.get("query_retry_delay_s", 0))
 
 
+# OpenAIEmbedder 가 상태 코드만 넣어 만드는 오류 글(openai_models.OpenAIEmbedder). 이 꼴이 아닌 글은 오류 글에 옮겨 적지 않는다.
+_STATUS_ONLY_EMBEDDING_ERROR = re.compile(r"OpenAI 임베딩 (?:API 오류|요청 한도 초과|서버 오류) \d{3}")
+
+
+def _retry_failure_label(exc: Exception) -> str:
+    """다시 부른 질의 임베딩 호출이 실패한 까닭을 오류 글에 적을 때 쓰는 말(2026-11-27 PR #69 리뷰).
+
+    이 오류 글은 키워드 검색 결과도 없으면 그대로 올라가 평가 기록(runner.run_one 의 error.message)에 남는다. 그래서
+    OpenAIEmbedder 가 상태 코드만 넣어 만든 글('OpenAI 임베딩 요청 한도 초과 429', 'OpenAI 임베딩 API 오류 401' 꼴)만
+    그대로 쓰고, 그 밖의 예외(깨진 응답을 읽다 난 오류 등)는 글에 응답 본문·키 같은 것이 들어 있을 수 있어 종류 이름만
+    쓴다. 시도마다의 까닭은 trace.embedding_calls 의 reason 에 따로 남는다."""
+    text = str(exc)
+    if isinstance(exc, (RetryableError, RetrievalError)) and _STATUS_ONLY_EMBEDDING_ERROR.fullmatch(text):
+        return text
+    return type(exc).__name__
+
+
 class _RetryQueryEncode:
     """질의 임베딩이 연결 오류·시간 초과·HTTP 5xx·요청 한도 초과(429)(OpenAIEmbedder 가 올리는 RetryableError)로 실패하면
     한 번만 다시 부른다(embedding.query_retries: 1, 2026-11-27).
@@ -705,10 +722,10 @@ class _RetryQueryEncode:
             if rate_limited or not isinstance(exc, RateLimitedError):
                 raise
             # 첫 호출이 연결 오류·5xx, 다시 부른 호출이 429: 첫 오류의 종류로 올린다(429 가 RetrievalError 이던 때와 같다)
-            raise RetryableError(f"{first} (다시 부른 호출: {exc})", stage="retrieval") from exc
+            raise RetryableError(f"{first} (다시 부른 호출: {_retry_failure_label(exc)})", stage="retrieval") from exc
         except Exception as exc:  # noqa: BLE001 - 다시 부른 호출의 4xx(RetrievalError)와 예상 밖 오류(응답 형식 등)
             error = RateLimitedError if rate_limited else RetryableError
-            raise error(f"{first} (다시 부른 호출: {exc})", stage="retrieval") from exc
+            raise error(f"{first} (다시 부른 호출: {_retry_failure_label(exc)})", stage="retrieval") from exc
 
 
 class _EncodeOnce:

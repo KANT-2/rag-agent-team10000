@@ -25,6 +25,8 @@
 13. 평가 실행기(brag.runner)는 임베딩 429(RateLimitedError)로는 답 전체를 다시 하지 않는다(attempts 1, 429 를 RetrievalError 로
     올리던 때와 같다). 연결 오류·시간 초과·5xx 가 섞였으면 그 전처럼 한 번 다시 한다.
 14. 공식 API 는 키워드 검색만으로 답한 요청(vector_fallback)을 서버 로그에 경고 한 줄로 알린다. 임베딩이 성공하면 남기지 않는다.
+15. 다시 부른 호출이 예상 밖 예외로 실패하면 올라가는 오류 글에 그 예외의 글을 옮겨 적지 않고 종류 이름만 적는다
+    (평가 기록 error.message 에 응답 본문·키가 남지 않게). 임베더가 상태 코드만 넣어 만든 글은 그대로 남는다.
 """
 from __future__ import annotations
 
@@ -316,6 +318,86 @@ class ClientErrorsAreNotRetried(unittest.TestCase):
                 run.retrieve()
         self.assertEqual(len(run.client.requests), 1)
         run.sleep.assert_not_called()
+
+
+class RetryFailureTextStaysOutOfTheRecord(unittest.TestCase):
+    """다시 부른 호출이 예상 밖 예외로 실패하고 키워드 검색 결과도 없으면 오류가 평가 기록까지 올라간다. 그 오류 글에는
+    예외의 글(응답 본문·키가 들어 있을 수 있다)을 옮겨 적지 않고 종류 이름만 적는다(2026-11-27 PR #69 리뷰)."""
+
+    UNEXPECTED = (RuntimeError, AttributeError, ValueError)
+
+    def raised(self, first, second):
+        with Run([first, second]) as run:
+            run.bm25.search.return_value = []
+            with self.assertRaises(RetryableError) as caught:
+                run.retrieve()
+        self.assertEqual(len(run.client.requests), 2)
+        return caught.exception, run
+
+    def test_unexpected_error_after_429_gives_only_its_type_name(self):
+        for kind in self.UNEXPECTED:
+            with self.subTest(kind=kind.__name__):
+                error, _ = self.raised(FakeStatus(429, RATE_LIMIT), kind(f"raw payload: {SECRET}"))
+                self.assertIsInstance(error, RateLimitedError)
+                self.assertEqual(str(error), f"OpenAI 임베딩 요청 한도 초과 429 (다시 부른 호출: {kind.__name__})")
+
+    def test_unexpected_error_after_connection_error_or_5xx_gives_only_its_type_name(self):
+        firsts = ((FakeConnection("reset"), "OpenAI 임베딩 연결 오류: reset"), (FakeStatus(503), "OpenAI 임베딩 서버 오류 503"))
+        for first, text in firsts:
+            with self.subTest(first=text):
+                error, _ = self.raised(first, RuntimeError(f"raw payload: {SECRET}"))
+                self.assertNotIsInstance(error, RateLimitedError)
+                self.assertEqual(str(error), f"{text} (다시 부른 호출: RuntimeError)")
+
+    def test_status_only_errors_of_the_embedder_keep_their_text(self):
+        """OpenAIEmbedder 가 상태 코드만 넣어 만든 글은 그대로 남는다(가짜 SDK 오류의 글에는 키처럼 보이는 글이 들어 있다)."""
+        cases = ((FakeConnection("reset"), FakeStatus(401), RetryableError,
+                  "OpenAI 임베딩 연결 오류: reset (다시 부른 호출: OpenAI 임베딩 API 오류 401)"),
+                 (FakeConnection("reset"), FakeStatus(429, RATE_LIMIT), RetryableError,
+                  "OpenAI 임베딩 연결 오류: reset (다시 부른 호출: OpenAI 임베딩 요청 한도 초과 429)"),
+                 (FakeStatus(429, RATE_LIMIT), FakeStatus(401), RateLimitedError,
+                  "OpenAI 임베딩 요청 한도 초과 429 (다시 부른 호출: OpenAI 임베딩 API 오류 401)"))
+        for first, second, kind, text in cases:
+            with self.subTest(text=text):
+                error, _ = self.raised(first, second)
+                self.assertIs(type(error), kind)
+                self.assertEqual(str(error), text)
+                self.assertNotIn("SECRET", str(error))
+
+    def test_label_takes_text_only_from_status_only_messages(self):
+        label = op._retry_failure_label
+        self.assertEqual(label(RetrievalError("OpenAI 임베딩 API 오류 401")), "OpenAI 임베딩 API 오류 401")
+        self.assertEqual(label(RateLimitedError("OpenAI 임베딩 요청 한도 초과 429", stage="retrieval")),
+                         "OpenAI 임베딩 요청 한도 초과 429")
+        # 같은 종류의 오류라도 상태 코드만 든 글이 아니면 종류 이름만 쓴다
+        self.assertEqual(label(RetrievalError(f"OpenAI 임베딩 API 오류 401 {SECRET}")), "RetrievalError")
+        self.assertEqual(label(RetrievalError(f"색인을 읽지 못함: {SECRET}")), "RetrievalError")
+        self.assertEqual(label(RetryableError(f"OpenAI 임베딩 연결 오류: {SECRET}", stage="retrieval")), "RetryableError")
+        # 우리 오류가 아니면 글이 상태 코드 꼴이어도 종류 이름만 쓴다
+        self.assertEqual(label(RuntimeError("OpenAI 임베딩 API 오류 401")), "RuntimeError")
+        self.assertEqual(label(KeyError(SECRET)), "KeyError")
+
+    def test_evaluation_record_has_no_text_of_the_unexpected_error(self):
+        """429 → 예상 밖 예외 → 키워드 검색 결과 없음: 평가 실행기의 기록 어디에도 예외의 글이 없다."""
+        from brag.runner import run_one
+
+        def fn(q, trace):
+            op.retrieve(q["question"], detect_models(q["question"]), trace)
+            return {"status": "answered", "answer": "답", "citations": []}
+
+        for first, kind, text in ((FakeStatus(429, RATE_LIMIT), "RateLimitedError", "OpenAI 임베딩 요청 한도 초과 429"),
+                                  (FakeStatus(503), "RetryableError", "OpenAI 임베딩 서버 오류 503")):
+            with self.subTest(first=text):
+                # 5xx 는 답 전체를 한 번 다시 하므로(임베딩 호출 4번) 둘째 답 시도에도 같은 두 오류를 준다
+                errors = [first, RuntimeError(f"raw payload: {SECRET}"), first, RuntimeError(f"raw payload: {SECRET}")]
+                with Run(errors) as run:
+                    run.bm25.search.return_value = []
+                    record, _ = run_one(fn, {"question_id": "q", "question": QUESTION}, timeout_s=55)
+                self.assertEqual(record["status"], "retrieval_error")
+                self.assertEqual(record["error"], {"type": kind, "message": f"{text} (다시 부른 호출: RuntimeError)"})
+                dumped = json.dumps(record, ensure_ascii=False, default=str)
+                self.assertNotIn("SECRET", dumped)
+                self.assertNotIn("raw payload", dumped)
 
 
 class TimeBudget(unittest.TestCase):
