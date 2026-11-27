@@ -2035,17 +2035,17 @@ def _message_row_match(question: str, contexts: list[dict], models: list[str]) -
     - 스위치가 켜져 있고 질문 모델이 있으며 근거가 모두 쪽 묶음이다(표 사실 경로와 청크 그대로 보내는 방식에는 쓰지 않는다).
     - 질문에 대괄호로 묶은 문구가 있고, 대괄호 밖 글에 '메시지'·'오류'·'에러'가 있다(메뉴·버튼 이름만 묶은 질문은 뺀다).
     - 그 문구(_message_key)가, 적용 모델이 원문에 명시되고(EXPLICIT_MODEL_SOURCES) 질문 모델이 그 안에 든 표 행의 문구
-      키(_message_cell_keys)와 정확히 같다. 부분 일치와 다른 모델에만 있는 문구는 쓰지 않는다.
+      키(_message_cell_keys, 두 글자 이상)와 정확히 같다. 부분 일치와 다른 모델에만 있는 문구는 쓰지 않는다.
     돌려주는 값: rows(일치 행. 인용한 문구 → 질문 모델 → 읽는 순서), pages(그 행의 쪽 가운데 자리를 보장하는 앞 2개),
     selected·replaced·continued(_message_row_indices 와 _message_row_chunks 가 채운다. trace 의 message_row_match).
-    조회표는 캐시하지 않는다(_base_chunks 와 같은 이유). 인용 문구와 위 낱말이 있는 질문에서만 청크를 한 번 훑는다."""
+    조회표는 캐시하지 않는다(_base_chunks 와 같은 이유). 인용 문구와 위 낱말이 있는 질문에서만 청크를 한 번 훑는다.
+    알려진 한계: 메뉴·버튼 이름이 메시지 문구와 글자가 같으면(지금 자료에서 문구 2개) 메뉴를 묻는 질문에서도 움직인다."""
     if not CONFIG["retrieval"].get("context_message_row_slot") or not models:
         return None
     if not contexts or not all(context.get("context_chunk_ids") for context in contexts):
         return None
-    stripped = strip_models(question)
-    phrases = [key for key in dict.fromkeys(map(_message_key, MENU_LABEL.findall(stripped))) if len(key) >= 2]
-    if not phrases or not MESSAGE_WORD.search(MENU_LABEL.sub(" ", stripped)):
+    phrases = list(dict.fromkeys(map(_message_key, MENU_LABEL.findall(question))))
+    if not phrases or not MESSAGE_WORD.search(MENU_LABEL.sub(" ", question)):
         return None
     found = []
     for position, chunk in enumerate(_base_chunks()):
@@ -2071,6 +2071,11 @@ def _message_row_indices(question: str, contexts: list[dict], models: list[str],
     일치 행의 쪽(match["pages"])이 근거 후보(contexts)에 있는데 고른 근거에 없으면, 낱말 채움이 가장 나중에 고른 근거부터
     그 수만큼 빼고 그 쪽을 넣는다. 앞 세 근거·모델 근거·비교 짝·참조·모델 절과 다른 일치 행의 쪽은 빼지 않고, 뺄 낱말 채움
     근거가 모자라면 나머지는 더한다. 그 쪽이 이미 고른 근거에 있거나 후보에 없으면 돌려주는 값은 근거 고르기 그대로다.
+    모델을 둘 이상 묻는 질문은 빼지 않고 더하기만 한다(낱말 채움의 마지막 근거가 다른 질문 모델의 근거일 수 있다.
+    2026-11-27 검토 때 만든 질문 531개 가운데 두 모델 질문 3개에서 자리를 내준 근거가 정답 쪽이었다, 오프라인 실측).
+    돌려주는 번호는 근거 고르기와 같이 작은 번호부터다(보내는 순서 = 검색 순서).
+    근거 수 늘리기(context_budget_extra)는 이 뒤에 고르므로, 긴 질문에서는 뺀 근거가 짧게 보내는 더한 근거로 다시 들어올 수
+    있다(그때는 더한 근거의 마지막 것이 대신 빠진다).
     fill 에는 낱말 채움 번호를 넣되 뺀 번호와 일치 행의 쪽은 넣지 않는다(꼬리 병합 replace 가 같은 자리를 다시 빼거나
     낱말 채움이 고른 일치 행의 쪽을 빼지 않게).
     match 의 selected(넣은 근거)와 replaced(뺀 근거)에 그 근거의 중심 청크 ID 를 적는다."""
@@ -2078,7 +2083,7 @@ def _message_row_indices(question: str, contexts: list[dict], models: list[str],
     selected = _budget_context_indices(question, contexts, models, picks)
     missing = [i for i, context in enumerate(contexts) if i not in selected and page_of(context) in match["pages"]]
     free = [i for i in picks if page_of(contexts[i]) not in match["pages"]]
-    replaced = free[len(free) - min(len(missing), len(free)):]
+    replaced = free[len(free) - min(len(missing), len(free)):] if len(models) == 1 else []
     match["selected"] = [contexts[i]["chunk_id"] for i in missing]
     match["replaced"] = [contexts[i]["chunk_id"] for i in replaced]
     if fill is not None:
@@ -2086,14 +2091,16 @@ def _message_row_indices(question: str, contexts: list[dict], models: list[str],
     return sorted([*(i for i in selected if i not in replaced), *missing])
 
 
-def _message_row_chunks(selected: list[dict], models: list[str], match: dict) -> dict[int, list[dict]]:
-    """보낼 근거(selected, 보낼 순서)의 묶음에 넣고 줄이기에서 지킬 청크({보낼 순서: [청크]}, match = _message_row_match 결과).
+def _message_row_chunks(selected: list[dict], models: list[str], match: dict,
+                        leaving: frozenset[int] | set[int] = frozenset()) -> dict[int, list[dict]]:
+    """보낼 근거(selected, 보낼 순서)의 묶음에 넣을 청크({보낼 순서: [청크]}, match = _message_row_match 결과).
     - 일치 행의 쪽(match["pages"]) 묶음에는 그 쪽의 일치 행.
     - 일치 행이 다음 쪽으로 이어지고(continuing_row) 그 행에 든 질문 모델이 이어지는 행의 적용 모델에도 모두 있으면 그
       이어지는 행. 다음 쪽을 따로 보내지 않으면 일치 행의 쪽 묶음에(다음 쪽 이어짐으로), 따로 보내면 그 쪽 묶음에 둔다.
-    지키는 이어지는 행의 ID 를 match 의 continued 에 적는다."""
+    leaving(보낼 순서 번호)은 이 뒤에 빠질 근거다(꼬리 병합 replace). 보내지 않는 근거로 보고 그 묶음에는 넣지 않는다.
+    묶음에 두는 이어지는 행의 ID 를 match 의 continued 에 적는다(일치 행의 쪽을 보내지 않으면 적지 않는다)."""
     index = _page_index()
-    numbers = {page_of(context): n for n, context in enumerate(selected)}
+    numbers = {page_of(context): n for n, context in enumerate(selected) if n not in leaving}
     held: dict[int, list[dict]] = {}
     continued = []
     for row in match["rows"]:
@@ -2179,18 +2186,14 @@ def _sent_context_ids(number: int, context: dict) -> dict:
 
 
 def _budget_selected(question: str, contexts: list[dict], indices: list[int], base_count: int,
-                     models: list[str], match: dict | None = None) -> list[dict]:
+                     models: list[str], match: dict | None = None, leaving: list[int] | tuple = ()) -> list[dict]:
     """budget 경로에서 고른 근거(contexts 의 indices, 앞의 base_count 개는 근거 고르기, 나머지는 근거 수 늘리기)를 보낼 모양으로
     만든다(줄이기·더하기·짧게 보내기·마지막 표시, 보낼 순서 그대로). 브로슈어 각주는 붙이지 않는다(부르는 쪽에서 마지막에).
-    match(_message_row_match 결과, 2026-11-27)가 있으면 일치 행의 쪽 묶음에 그 행과 다음 쪽으로 이어지는 행을 먼저 넣고
-    (_message_row_chunks), 줄이기가 빼면 다시 넣는다. None 이면 지금과 같다."""
+    match(_message_row_match 결과, 2026-11-27)가 있으면 줄이기·더하기·짧게 보내기가 끝난 묶음에, 빠져 있는 일치 행과 다음
+    쪽으로 이어지는 행만 넣는다(_message_row_chunks). 줄이기 앞에 넣지 않으므로 다른 청크는 끌 때와 같다(먼저 넣으면
+    '질문과 맞는 청크 더하기'가 그 글자 수로 다른 행을 더 넣는다). leaving 은 부르는 쪽이 이 뒤에 뺄 번호(꼬리 병합
+    replace)이고 그 묶음에는 넣지 않는다. match 가 None 이면 지금과 같다."""
     selected = [contexts[i] for i in indices]
-    held = _message_row_chunks(selected, models, match) if match else {}
-
-    def hold(items: list[dict]) -> list[dict]:   # 지킬 청크가 묶음에 없으면 넣는다(다 있으면 그대로)
-        return [add_context_chunks(c, _chunks()[1], _page_index(), held.get(n, ())) for n, c in enumerate(items)]
-    if held:
-        selected = hold(selected)
     keep_full = int(CONFIG["retrieval"].get("context_prune_from_rank", 0) or 0)
     match_chars = int(CONFIG["retrieval"].get("context_match_chars", 0) or 0)
     # 더한 근거는 이 글자 수 안에서 중심 청크·범위 안내·질문과 맞는 청크만 짧게 보낸다(context_budget_extra_chars, 0 = 그대로).
@@ -2221,8 +2224,9 @@ def _budget_selected(question: str, contexts: list[dict], indices: list[int], ba
         selected = [trim_page_context(c, by_id, words, thin_chars) if thin_chars > 0 and n >= base_count else
                     prune_page_context(c, by_id, words, extra=extras(c, n), prune=keep_full > 0 and n >= keep_full)
                     for n, c in enumerate(selected)]
-        if held:   # 줄이기가 뺀 일치 행·이어지는 행을 되살린다
-            selected = hold(selected)
+    if match:
+        held = _message_row_chunks(selected, models, match, {n for n, i in enumerate(indices) if i in leaving})
+        selected = [add_context_chunks(c, _chunks()[1], _page_index(), held.get(n, ())) for n, c in enumerate(selected)]
     render = _render_options(procedure)
     procedure_chars = CONFIG["retrieval"].get("context_same_page_procedure_chars", 0)
     if procedure_chars > 0 and procedure and len(models) == 1:
@@ -2323,8 +2327,8 @@ def _generate_with_brochure_tail(question: str, contexts: list[dict], start: int
                    else _budget_context_indices(question, manual, models, fill))
         base_count = len(indices)
         indices = indices + _budget_extra_indices(question, manual, indices, models)
-        selected = _budget_selected(question, manual, indices, base_count, models, match)
         replaced = fill[len(fill) - min(len(picks), len(fill)):] if settings["tail_mode"] == "replace" else []
+        selected = _budget_selected(question, manual, indices, base_count, models, match, replaced)
         if replaced:
             kept = [(i, c) for i, c in zip(indices, selected) if i not in replaced]
             indices, selected = [i for i, _ in kept], [c for _, c in kept]

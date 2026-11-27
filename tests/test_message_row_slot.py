@@ -2,8 +2,9 @@
 
 기본값(false)은 지금과 같은 요청이다. 켜면 budget 경로에서, 질문이 화면 메시지를 대괄호로 그대로 옮기고 대괄호 밖에
 '메시지'·'오류'·'에러'가 있으며 그 문구가 질문 모델의 오류 메시지 표 행(적용 모델이 원문에 명시된 행)과 정확히 같을 때만
-1. 그 행의 쪽이 근거 후보에 있는데 고른 근거에 없으면 낱말 채움이 가장 나중에 고른 근거 하나를 그 쪽으로 바꾸고(근거 수 그대로),
-2. 그 쪽 묶음에 일치 행과 다음 쪽으로 이어지는 행을 넣고 줄이기에서 지킨다.
+1. 그 행의 쪽이 근거 후보에 있는데 고른 근거에 없으면 낱말 채움이 가장 나중에 고른 근거 하나를 그 쪽으로 바꾸고(근거 수 그대로.
+   모델을 둘 이상 묻는 질문은 빼지 않고 더한다),
+2. 줄이기가 끝난 그 쪽 묶음에, 빠져 있는 일치 행과 다음 쪽으로 이어지는 행만 넣는다(다른 청크는 끌 때와 같다).
 검색 순위와 근거 고르기(_budget_context_indices)는 건드리지 않는다. 새 지시 문장도 없다.
 
 청크는 시험용 가짜 조각이다(설명서 문장 없음). 실제 API를 쓰지 않는다(가짜 생성기).
@@ -12,12 +13,16 @@
 1. 설정: 저장소 값은 false, boolean 이 아니면 ValueError, 키가 없으면 끈 것과 같다. 값을 바꾸면 실행 설정 해시가 다르다.
 2. 문구 키: 맨 바깥 대괄호 묶음, 'A (B)' 꼴, 공백·대소문자·끝 마침표.
 3. 움직이는 조건(_message_row_match): 대괄호 밖 낱말이 없거나, 다른 모델에만 있는 문구이거나, 범위가 원문에 명시되지 않은
-   행이거나, 어느 행에도 없는 문구이거나, 부분 일치이면 None(요청 그대로).
-4. 자리 바꾸기(_message_row_indices): 가장 나중 낱말 채움 자리를 쓰고, 다른 일치 행의 쪽은 빼지 않고, 자리가 없으면 더한다.
+   행(문서 기본값·미확인)이거나, 표 행이 아닌 조각이거나, 어느 행에도 없는 문구이거나, 부분 일치이면 None(요청 그대로).
+4. 자리 바꾸기(_message_row_indices): 가장 나중 낱말 채움 자리를 쓰고(번호가 큰 자리가 아니다), 돌려주는 번호는 작은 것부터,
+   다른 일치 행의 쪽은 빼지 않고, 자리가 없으면 더하고, 쪽 번호만 같은 다른 문서는 그 쪽이 아니다. 두 모델 질문은 더한다.
 5. 요청(_generate_grounded): 끄면 같은 요청, 켜면 그 쪽이 들어가고 일치 행·이어지는 행이 묶음과 글·인용·기록에 있다.
-   줄이기를 켜도 꺼도 남는다. 다음 쪽을 따로 보내면 이어지는 행은 그 쪽 묶음에 둔다.
+   줄이기를 켜도 꺼도 남는다. 다음 쪽을 따로 보내면 이어지는 행은 그 쪽 묶음에 둔다(짧게 보내는 더한 근거여도).
+   그 행을 이미 보내던 질문은 켜도 요청이 그대로다(다른 청크가 더 들어가지 않는다). 한 쪽의 일치 행 둘은 둘 다 넣고,
+   자리를 보장하지 않는 세 번째 쪽에는 넣지 않는다.
 6. 다른 경로: 표 사실·표 직답·청크 그대로 보내는 방식·budget 이 아닌 profile 은 그대로다.
 7. 브로슈어: 꼬리 병합(append·replace)과 한 색인 방식(unified)에서도 일치 행의 쪽이 남고 브로슈어 근거는 그대로 붙는다.
+   replace 가 다음 쪽 묶음을 빼면 이어지는 행은 일치 행의 쪽 묶음에 둔다.
 """
 from __future__ import annotations
 
@@ -72,6 +77,8 @@ STILL = {   # 움직이지 않는 질문
     "낱말이 대괄호 안에만": f"{MODEL} 에서 [시험 오류] 를 누르면 {REST}",
     "다른 모델에만 있는 문구": f"{MODEL} 에 [남의 경고] 메시지가 나오면 {REST}",
     "범위가 문서 기본값인 행": f"{MODEL} 에 [기본 경고] 메시지가 나오면 {REST}",
+    "범위가 미확인인 행": f"{MODEL} 에 [미확인 경고] 메시지가 나오면 {REST}",
+    "표 행이 아닌 조각": f"{MODEL} 에 [글 조각 경고] 메시지가 나오면 {REST}",
     "어느 행에도 없는 문구": f"{MODEL} 에 [없는 경고] 메시지가 나오면 {REST}",
     "앞부분만": f"{MODEL} 에 [시험] 메시지가 나오면 {REST}",
     "뒷부분만": f"{MODEL} 에 [경고!] 메시지가 나오면 {REST}",
@@ -96,8 +103,11 @@ def row(page, n, message, cause, action, *, models=GROUP, source="model_group", 
 
 
 def manual(continued_models=GROUP, continued_name=""):
-    """가짜 설명서. 글 쪽 12개(100~111쪽, 뒤 6개가 질문 낱말을 더 담는다)와 메시지 표(200~201쪽, 210쪽, 220·230쪽).
-    200쪽 마지막 행 '[시험 경고!]'(ROW)는 201쪽 첫 행(CONT, 이름 칸이 비었다)으로 이어진다."""
+    """가짜 설명서. 글 쪽 12개(100~111쪽, 뒤 6개가 질문 낱말을 더 담는다)와 메시지 표(200~201쪽, 210·215쪽, 220·230·240쪽,
+    250쪽, 260·270·280쪽, 300쪽). 200쪽 마지막 행 '[시험 경고!]'(ROW)는 201쪽 첫 행(CONT, 이름 칸이 비었다)으로 이어진다.
+    - 215쪽: 범위가 미확인인 행과, 메시지 칸이 있지만 표 행이 아닌 조각(둘 다 일치 행이 아니다).
+    - 250쪽: 같은 문구 '[겹친 경고]'의 행 둘. 260·270·280쪽: '[세 쪽 경고]'(세 번째 쪽 280쪽의 행은 둘째 행).
+    - 300쪽: 짧은 일치 행 '[짧은 경고]'(둘째 행)와, 질문 낱말(메뉴·리포트)이 든 다른 짧은 행(셋째 행)."""
     pages = [text(100 + i, 1, "토너 드럼" if i < 6 else "토너 드럼 용지 걸림 화면 메뉴 리포트 " + PAD,
                   section=("장", f"절 {i}")) for i in range(12)]
     table = [row(200, n, f"[가짜 알림 {n}]", f"가짜 원인 {n} " + PAD, f"가짜 조치 {n}") for n in range(1, 5)]
@@ -110,7 +120,19 @@ def manual(continued_models=GROUP, continued_name=""):
               row(210, 4, "[시험 오류]", "가짜 원인 10", "가짜 조치 10"),
               row(220, 1, "[두 쪽 경고]", "가짜 원인 11 " + PAD, "가짜 조치 11"),
               row(230, 1, "[두 쪽 경고]", "가짜 원인 12 " + PAD, "가짜 조치 12", models=[MODEL]),
-              row(240, 1, "[두 쪽 경고]", "가짜 원인 13 " + PAD, "가짜 조치 13")]
+              row(240, 1, "[두 쪽 경고]", "가짜 원인 13 " + PAD, "가짜 조치 13"),
+              row(215, 1, "[미확인 경고]", "가짜 원인 14", "가짜 조치 14", models=LASER, source="unresolved"),
+              {**row(215, 2, "[글 조각 경고]", "가짜 원인 15", "가짜 조치 15"), "chunk_type": "text"},
+              row(250, 1, "[가짜 알림 20]", "가짜 원인 20 " + PAD * 3, "가짜 조치 20"),
+              row(250, 2, "[겹친 경고]", "가짜 원인 21 " + PAD * 3, "가짜 조치 21"),
+              row(250, 3, "[겹친 경고]", "가짜 원인 22 " + PAD * 3, "가짜 조치 22"),
+              row(260, 1, "[세 쪽 경고]", "가짜 원인 23 " + PAD, "가짜 조치 23"),
+              row(270, 1, "[세 쪽 경고]", "가짜 원인 24 " + PAD, "가짜 조치 24"),
+              row(280, 1, "[가짜 알림 25]", "가짜 원인 25 " + PAD * 3, "가짜 조치 25"),
+              row(280, 2, "[세 쪽 경고]", "가짜 원인 26 " + PAD * 3, "가짜 조치 26"),
+              row(300, 1, "[가짜 알림 30]", "가짜 원인 30 " + PAD * 3, "가짜 조치 30"),
+              row(300, 2, "[짧은 경고]", "가짜 원인 31 " + PAD, "가짜 조치 31"),
+              row(300, 3, "[가짜 알림 32]", "메뉴 리포트 " + PAD, "가짜 조치 32")]
     return pages + table
 
 
@@ -296,6 +318,19 @@ class Trigger(unittest.TestCase):
         self.assertEqual(ids(one["rows"]), pages(220, 230, 240))
         self.assertEqual(one["pages"], [("laser_ko", 220), ("laser_ko", 230)])
 
+    def test_rows_follow_the_order_the_question_quotes_them(self):
+        # 문서에서는 200쪽 행이 210쪽 행보다 앞이다. 질문이 먼저 옮긴 문구의 행이 앞에 온다(자리를 보장하는 쪽의 순서).
+        later_first = match_of(self.world, f"{MODEL} 에 [시험 알림] 과 [시험 경고!] 메시지가 나오면 {REST}")
+        self.assertEqual(ids(later_first["rows"]), ["laser_ko:p0210:003", ROW])
+        self.assertEqual(later_first["pages"], [("laser_ko", 210), ("laser_ko", 200)])
+        earlier_first = match_of(self.world, f"{MODEL} 에 [시험 경고!] 와 [시험 알림] 메시지가 나오면 {REST}")
+        self.assertEqual(ids(earlier_first["rows"]), [ROW, "laser_ko:p0210:003"])
+
+    def test_brackets_are_read_from_the_question_as_written(self):
+        # 모델 이름이 대괄호 안에 함께 있으면 그 문구는 행의 문구와 같지 않다(모델 이름을 지우고 맞추지 않는다).
+        self.assertIsNone(match_of(self.world, f"[{MODEL} 시험 경고!] 메시지가 나오면 {REST}"))
+        self.assertIsNotNone(match_of(self.world, f"[{MODEL}] 에 [시험 경고!] 메시지가 나오면 {REST}"))
+
 
 # ---------------------------------------------------------------- 4. 자리 바꾸기
 def fixed_selection(selected, fill_order):
@@ -396,6 +431,71 @@ class Swap(unittest.TestCase):
         self.assertEqual(out, [0, 1, 2, 6, 7, place])         # 이미 고른 쪽이라 고르기는 그대로
         self.assertEqual(fill, [6, 7])                         # 꼬리 병합 replace 가 뺄 수 있는 자리에서 표 쪽을 뺀다
         self.assertEqual((match["selected"], match["replaced"]), ([], []))
+
+    def test_latest_pick_leaves_even_when_it_is_not_the_highest_number(self):
+        world = swap_world()
+        place = world.at(200)
+        fill: list[int] = []
+        # 낱말 채움이 8 → 9 → 6 순으로 골랐다. 가장 나중에 고른 6번이 빠진다(번호가 가장 큰 9번이 아니다).
+        _, _, out, match = self.indices(world, selection=fixed_selection([0, 1, 2, 6, 8, 9], [8, 9, 6]), fill=fill)
+        self.assertEqual(out, [0, 1, 2, 8, 9, place])
+        self.assertEqual(match["replaced"], [world.contexts[6]["chunk_id"]])
+        self.assertEqual(fill, [8, 9])
+
+    def test_numbers_come_back_in_ascending_order(self):
+        # 표 쪽이 후보 가운데(6번째)에 있다. 자리를 받아도 보내는 순서는 검색 순서(작은 번호부터)다.
+        world = World([*TEXT_PAGES[:5], "laser_ko:p0200:001", *TEXT_PAGES[5:]])
+        place = world.at(200)
+        self.assertEqual(place, 5)
+        _, _, out, match = self.indices(world, selection=fixed_selection([0, 1, 2, 8, 9, 10], [9, 10, 8]))
+        self.assertEqual(out, [0, 1, 2, place, 9, 10])
+        self.assertEqual(match["replaced"], [world.contexts[8]["chunk_id"]])
+        with patch.object(op, "_budget_context_indices", fixed_selection([0, 1, 2, 8, 9, 10], [9, 10, 8])):
+            on, _, trace = grounded(world, **{KEY: True})
+        self.assertEqual([c["page_pdf"] for c in on], [world.contexts[i]["page_pdf"] for i in out])
+        numbers = [entry["context_number"] for entry in trace["generation_context_chunk_ids"][0]]
+        self.assertEqual(numbers, [i + 1 for i in out])
+
+    def test_same_page_number_in_another_document_is_not_the_row_page(self):
+        other = {**text(200, 1, "토너 드럼 용지 걸림 화면 메뉴 리포트 " + PAD, section=("장", "다른 문서 절")),
+                 "chunk_id": "inkjet_ko:p0200:001", "document_id": "inkjet_ko"}
+        world = World([*TEXT_PAGES, other["chunk_id"]], extra=[other])     # 표 쪽(laser_ko 200쪽)은 후보에 없다
+        self.assertEqual(world.contexts[-1]["document_id"], "inkjet_ko")
+        fill: list[int] = []
+        _, _, out, match = self.indices(world, selection=fixed_selection([0, 1, 2, 6, 7, 8], [6, 7, 8]), fill=fill)
+        self.assertEqual(out, [0, 1, 2, 6, 7, 8])
+        self.assertEqual((match["selected"], match["replaced"], fill), ([], [], [6, 7, 8]))
+        # 그 다른 문서의 200쪽을 보내더라도 그 묶음에 일치 행을 넣지 않는다(요청이 끌 때와 같다).
+        there = len(world.contexts) - 1
+        with patch.object(op, "_budget_context_indices", fixed_selection([0, 1, 2, 6, 7, there], [6, 7, there])):
+            off, _, _ = grounded(world)
+            on, _, trace = grounded(world, **{KEY: True})
+        self.assertEqual(on[-1]["chunk_id"], other["chunk_id"])
+        self.assertEqual(on, off)
+        self.assertEqual((trace["message_row_match"]["rows"], trace["message_row_match"]["selected"]), ([ROW], []))
+
+    def test_question_with_two_models_adds_the_page_and_takes_nothing_out(self):
+        world = swap_world()
+        place = world.at(200)
+        both = ["MFC-L2805DW", MODEL]
+        question = f"MFC-L2805DW 와 {MODEL} 에 [시험 경고!] 메시지가 나오면 {REST}"
+        with pipeline(world, **{KEY: True}):
+            match = op._message_row_match(question, world.contexts, both)
+            base_fill: list[int] = []
+            base = op._budget_context_indices(question, world.contexts, both, base_fill)
+            fill: list[int] = []
+            out = op._message_row_indices(question, world.contexts, both, fill, match=match)
+        self.assertNotIn(place, base)
+        self.assertTrue(base_fill)                                # 뺄 수 있는 낱말 채움 자리가 있는데도
+        self.assertEqual(out, sorted([*base, place]))             # 고른 근거는 모두 남고 표 쪽만 더한다
+        self.assertEqual(fill, base_fill)
+        self.assertEqual((match["selected"], match["replaced"]), (["laser_ko:p0200:001"], []))
+        off, _, _ = grounded(world, question, models=both)
+        on, _, trace = grounded(world, question, models=both, **{KEY: True})
+        self.assertEqual(len(on), len(off) + 1)
+        self.assertEqual([c for c in on if c["page_pdf"] != 200], off)     # 끌 때 보내던 근거는 글자 그대로
+        self.assertTrue({ROW, CONT} <= set(block(on, 200)["context_chunk_ids"]))
+        self.assertEqual(trace["message_row_match"]["replaced"], [])
 
     def test_third_page_of_the_message_gets_no_place(self):
         world = World([*TEXT_PAGES, *pages(240)])             # 일치 행이 있는 세 번째 쪽만 후보에 있다
@@ -536,6 +636,98 @@ class Request(unittest.TestCase):
         self.assertNotIn("행에서 이어짐", after["text"])
         self.assertNotIn("(PDF 201쪽으로 이어짐)", after["text"])
         self.assertEqual(trace["message_row_match"]["continued"], [])
+
+    def test_request_that_already_sends_the_row_is_unchanged(self):
+        # 300쪽: 끌 때도 '질문과 맞는 청크 더하기'(250자)가 짧은 일치 행(둘째 행)을 넣는다. 같은 쪽 셋째 행도 질문 낱말이
+        # 있지만 글자 수가 남지 않아 빠진다. 켜도 그 셋째 행이 더 들어가면 안 된다(줄이기 앞에 일치 행을 먼저 넣으면 들어간다).
+        world = World([TEXT_PAGES[0], "laser_ko:p0300:001", *TEXT_PAGES[1:]])
+        question = f"{MODEL} 에 [짧은 경고] 메시지가 나오면 {REST}"
+        off, off_result, off_trace = grounded(world, question)
+        on, on_result, on_trace = grounded(world, question, **{KEY: True})
+        self.assertNotIn("laser_ko:p0300:002", world.contexts[world.at(300)]["context_chunk_ids"])
+        self.assertEqual(block(off, 300)["context_chunk_ids"], ["laser_ko:p0300:001", "laser_ko:p0300:002"])
+        self.assertEqual(on, off)                                           # 요청이 그대로다
+        self.assertEqual(on_result, off_result)
+        self.assertEqual(on_trace.pop("message_row_match"), {
+            "rows": ["laser_ko:p0300:002"], "pages": [["laser_ko", 300]], "selected": [], "replaced": [],
+            "continued": []})
+        self.assertEqual(on_trace, off_trace)                               # 기록은 message_row_match 만 더 있다
+
+    def test_row_page_outside_the_candidates_sends_the_same_request(self):
+        world = World(TEXT_PAGES)                                           # 표 쪽이 근거 후보에 없다
+        off, off_result, off_trace = grounded(world)
+        on, on_result, on_trace = grounded(world, **{KEY: True})
+        self.assertEqual((on, on_result), (off, off_result))                # 후보에 없는 쪽은 넣지 않는다
+        # 기록의 continued 는 실제로 넣은 행만 적는다(보내지 않은 쪽의 이어지는 행은 적지 않는다)
+        self.assertEqual(on_trace.pop("message_row_match"), {
+            "rows": [ROW], "pages": [["laser_ko", 200]], "selected": [], "replaced": [], "continued": []})
+        self.assertEqual(on_trace, off_trace)
+
+    def test_two_matched_rows_on_one_page_are_both_put_in(self):
+        world = World([TEXT_PAGES[0], "laser_ko:p0250:001", *TEXT_PAGES[1:]])
+        question = f"{MODEL} 에 [겹친 경고] 메시지가 나오면 {REST}"
+        rows = ["laser_ko:p0250:002", "laser_ko:p0250:003"]
+        off, _, _ = grounded(world, question)
+        on, _, trace = grounded(world, question, **{KEY: True})
+        self.assertFalse(set(rows) & set(block(off, 250)["context_chunk_ids"]))   # 끄면 글자 수 한도 밖이라 둘 다 없다
+        self.assertEqual(block(on, 250)["context_chunk_ids"], ["laser_ko:p0250:001", *rows])
+        self.assertEqual([c for c in on if c["page_pdf"] != 250], [c for c in off if c["page_pdf"] != 250])
+        self.assertEqual(trace["message_row_match"]["rows"], rows)
+
+    def test_sent_third_page_of_the_message_is_left_as_it_is(self):
+        # 자리를 보장하는 쪽은 앞 2쪽(260·270쪽)뿐이다. 세 번째 쪽(280쪽)은 이미 보내는 근거여도 행을 넣지 않는다.
+        world = World([TEXT_PAGES[0], "laser_ko:p0280:001", *TEXT_PAGES[1:]])
+        question = f"{MODEL} 에 [세 쪽 경고] 메시지가 나오면 {REST}"
+        off, _, off_trace = grounded(world, question)
+        on, _, on_trace = grounded(world, question, **{KEY: True})
+        self.assertNotIn("laser_ko:p0280:002", block(off, 280)["context_chunk_ids"])
+        self.assertEqual(on, off)
+        self.assertEqual(on_trace.pop("message_row_match"), {
+            "rows": ["laser_ko:p0260:001", "laser_ko:p0270:001", "laser_ko:p0280:002"],
+            "pages": [["laser_ko", 260], ["laser_ko", 270]], "selected": [], "replaced": [], "continued": []})
+        self.assertEqual(on_trace, off_trace)
+
+    def test_next_page_sent_as_a_short_extra_keeps_the_continued_row(self):
+        # 201쪽이 '근거 수 늘리기'로 더한 근거(150자로 짧게 보냄)다. 짧게 줄인 뒤에도 이어지는 행은 그 묶음에 남는다.
+        world = World([TEXT_PAGES[0], "laser_ko:p0200:001", *TEXT_PAGES[1:], "laser_ko:p0201:002"])
+        extra = {"context_budget_extra": 1, "context_budget_extra_min_words": 1, "context_budget_extra_chars": 150}
+        with patch.object(op, "_budget_extra_indices", return_value=[world.at(201)]):
+            off, _, _ = grounded(world, **extra)
+            on, _, trace = grounded(world, **extra, **{KEY: True})
+        self.assertEqual((off[-1]["page_pdf"], on[-1]["page_pdf"]), (201, 201))
+        self.assertIn("trimmed_from", off[-1])                           # 끄면 짧게 줄이면서 이어지는 행이 빠진다
+        self.assertEqual(off[-1]["context_chunk_ids"], ["laser_ko:p0201:002"])
+        self.assertEqual(on[-1]["context_chunk_ids"], [CONT, "laser_ko:p0201:002"])
+        self.assertIn(f"{MARK} 조치: 가짜 조치 5 뒷부분", on[-1]["text"])
+        self.assertNotIn(CONT, block(on, 200)["context_chunk_ids"])       # 두 번 보내지 않는다
+        self.assertIn(ROW, block(on, 200)["context_chunk_ids"])
+        self.assertEqual(trace["message_row_match"]["continued"], [CONT])
+
+    def test_continued_row_follows_the_asked_models_of_its_row(self):
+        table_second = [TEXT_PAGES[0], "laser_ko:p0200:001", *TEXT_PAGES[1:]]
+        # 질문 모델 둘 가운데 행(GROUP)에 든 것은 MFC-L2885DW 하나다. 이어지는 행(GROUP)에 그 모델이 있으므로 넣는다
+        # (행에 없는 HL-L2464DW 가 이어지는 행에 없다고 빼지 않는다).
+        world = World(table_second)
+        question = f"{MODEL} 과 HL-L2464DW 에 [시험 경고!] 메시지가 나오면 {REST}"
+        on, _, trace = grounded(world, question, models=(MODEL, "HL-L2464DW"), **{KEY: True})
+        self.assertTrue({ROW, CONT} <= set(block(on, 200)["context_chunk_ids"]))
+        self.assertEqual(trace["message_row_match"]["continued"], [CONT])
+        # 행에 든 질문 모델이 둘인데 이어지는 행에는 하나만 있으면 넣지 않는다(둘 다 있어야 한다).
+        world = World(table_second, chunks=manual(continued_models=["MFC-L2805DW"]))
+        question = f"MFC-L2805DW 와 {MODEL} 에 [시험 경고!] 메시지가 나오면 {REST}"
+        on, _, trace = grounded(world, question, models=("MFC-L2805DW", MODEL), **{KEY: True})
+        self.assertIn(ROW, block(on, 200)["context_chunk_ids"])
+        self.assertNotIn(CONT, block(on, 200)["context_chunk_ids"])
+        self.assertEqual(trace["message_row_match"]["continued"], [])
+
+    def test_trace_without_a_retrieval_record_still_sends_the_row(self):
+        world = swap_world()
+        with pipeline(world, **{KEY: True}) as generator:
+            trace = Trace()
+            self.assertIsNone(trace.retrieval)
+            op._generate_grounded(Q, world.contexts, [MODEL], trace)
+        self.assertIsNone(trace.retrieval)
+        self.assertTrue({ROW, CONT} <= set(block(generator.generate.call_args.args[1], 200)["context_chunk_ids"]))
 
     def test_extras_come_after_the_swapped_selection(self):
         world = swap_world()
@@ -727,6 +919,31 @@ class Brochures(unittest.TestCase):
         self.assertEqual(trace["brochure_tail_selection"]["replaced"], [7, 8])   # 다른 낱말 채움 두 자리
         self.assertEqual(len(on), len(off))
         self.assertEqual((trace["message_row_match"]["selected"], trace["message_row_match"]["replaced"]), ([], []))
+
+    def test_tail_replace_that_takes_the_next_page_out_keeps_the_continued_row(self):
+        # 201쪽(중심 = 둘째 행)이 낱말 채움으로 고른 근거이고 표 쪽(200쪽)은 고르지 않았다. 낱말 채움 순서는 201쪽 → 6 → 7.
+        world = self.world([*TEXT_PAGES, "laser_ko:p0201:002", "laser_ko:p0200:001"])
+        next_page = world.at(201)
+        fixed = fixed_selection([0, 1, 2, 6, 7, next_page], [next_page, 6, 7])
+        with patch.object(op, "_budget_context_indices", fixed):
+            append, _, append_trace = self.grounded(world, True, merge="tail", tail_mode="append")
+            replace, _, trace = self.grounded(world, True, merge="tail", tail_mode="replace")
+        # append: 표 쪽이 7번 자리를 받고 201쪽은 남는다. 이어지는 행은 201쪽 묶음에 둔다.
+        self.assertEqual([c["page_pdf"] for c in append[:-2]], [100, 101, 102, 106, 201, 200])
+        self.assertIn(CONT, block(append, 201)["context_chunk_ids"])
+        self.assertNotIn(CONT, block(append, 200)["context_chunk_ids"])
+        self.assertEqual(append_trace["message_row_match"]["continued"], [CONT])
+        # replace: 브로슈어 2개가 남은 낱말 채움 두 자리(201쪽·6번)를 쓴다. 201쪽 묶음이 빠지므로 이어지는 행은 표 쪽
+        # 묶음에 둔다(빠질 묶음에 넣으면 기록에는 남고 요청에서는 사라진다).
+        self.assertEqual(trace["brochure_tail_selection"]["replaced"], [next_page + 1, 7])
+        self.assertEqual([c["page_pdf"] for c in replace[:-2]], [100, 101, 102, 200])
+        self.assertEqual(ids(replace[-2:]), ids(BROCHURE))
+        sent = block(replace, 200)
+        self.assertTrue({ROW, CONT} <= set(sent["context_chunk_ids"]))
+        self.assertIn(f"{MARK} 조치: 가짜 조치 5 뒷부분", sent["text"])
+        self.assertEqual(trace["message_row_match"], {
+            "rows": [ROW], "pages": [["laser_ko", 200]], "selected": ["laser_ko:p0200:001"],
+            "replaced": [world.contexts[7]["chunk_id"]], "continued": [CONT]})
 
     def test_unified_selection_gives_the_row_page_a_place_among_manual_contexts(self):
         world = self.world([*TEXT_PAGES, "laser_ko:p0200:001"], tail=False)
