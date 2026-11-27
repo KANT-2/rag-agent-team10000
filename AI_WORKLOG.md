@@ -2805,3 +2805,16 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
 - 변경: `reports/1127_day5_generation_check.md`(새 파일, 원문 문장 없이 값·chunk_id·쪽만): 브로슈어 답변 규칙 검토, 기대 답 재검토(F25-08·ext-no_evidence-005, 영우 의견 반영 전 제안), 지시문 줄일 6곳(실측 토큰, 답 불변은 미확인), 화면 변경. 작성 뒤 병합된 PR #57·#58·#59 와 '-' 규칙 시험 결과(전체 89.5→93.8, 요청이 바뀐 36문항 88.9→93.1, AI 채점·사람 확인 전)를 후속으로 덧붙였다.
 - 검증: 문서라 테스트 대상 아님(미실행). 보고서의 수치는 각각의 PR·기록에 있는 실측과 같은 값만 옮겼다.
 - 다음: 조영우 확인. 지시문 줄이기 6곳은 끔/켬 실제 API 비교 전까지 적용하지 않는다.
+
+### 2026-11-27 — Claude (조영우 요청) · Day-5 브로슈어로 정답이 생긴 기대 답 2개 수정 + 질문 원문 대조에 브로슈어 포함
+
+- 배경: 장충만이 켠 서버로 확인해 F25-08·ext-no_evidence-005의 '근거 없음' 기대 답이 브로슈어(공지 #735) 기준으로 틀렸다고 보고했다. 팀 결정은 F25-08 수정, ext-no_evidence-005 ①안(답을 브로슈어 번호로 수정)이다.
+- 변경 파일(브랜치 `eval/1127-brochure-expected-answers`, 기준 `80d5503`):
+  - `eval/fresh30_1125_questions.jsonl` F25-08: 유형 no_evidence → spec. 정답 요점 2개(ESAT 기준 ISO/IEC 24734 최대 16.0 ipm 흑백·15.5 ipm 컬러 / 에코 모드 최대 27.0 ppm 흑백·23.0 ppm 컬러), 정답 쪽 BRO-INKJET-T830 p6.
+  - `eval/extended_questions.jsonl` ext-no_evidence-005: 유형 no_evidence → spec. 정답 요점 '브로슈어에 적힌 브라더 고객센터 번호는 1577-3340', 정답 쪽 BRO-LASER-L2805 p6. '고장 접수 전용' 여부는 자료에 없다고 verify_note에 적었다. 문항 ID는 그대로 두었다.
+  - `eval/*.checks.json`: 두 문항은 terms(원문 문자열)로 바꿨다. ext-no_evidence-001(DCP-T830DW 무상 보증 기간)은 브로슈어에 '무상 보증 기간이 남아 있어도…' 문장만 있고 기간 값은 없어 근거 없음을 유지한다. 그래서 absent 단어를 '보증 기간은' 등 값을 말하는 표현으로 좁혔다.
+  - `scripts/verify_questions.py`: configs/brochures.yaml의 브로슈어 2종도 읽는다. '근거 없음' 단어 확인은 질문 모델이 그 브로슈어 대상 모델과 겹칠 때만 브로슈어 쪽을 본다.
+  - `tests/test_questions.py`: 유형 비율 ±3%p 검사의 경계값이 소수 오차(0.28−0.25=0.030000000000000027)로 실패해서 `delta=0.03 + 1e-9`로 고쳤다. 기준은 그대로다. 연습 50의 유형은 spec 14·howto 12·model_diff 10·complex 10·no_evidence 4다.
+- 검증(실측): 브로슈어 PDF(공지 SHA 일치)·조각에서 값과 각주를 확인했다(`inkjet_bro_ko:p0006:005`·`006`·`037`, `laser_bro_ko:p0006:001`). `verify_questions.py` 결과는 dev 10/10, extended 50/50, fresh30 30/30, heldout 40/40, high_difficulty 20/20 통과다. 브로슈어를 넣기 전 이 스크립트로는 근거 없음 문항 5개가 걸렸고, 대상 모델 제한 뒤 남은 것이 위 2개 수정 대상과 ext-no_evidence-001 단어 조정이다(F25-16·ho-no_evidence-002는 브로슈어 대상이 아닌 모델이라 그대로 근거 없음). 전체 테스트 `Ran 613 tests ... OK`.
+- 영향: 평가 파일·검증 스크립트·테스트만 바뀐다. 서버 답에는 영향이 없다. 앞으로 fresh30·연습 50을 채점하면 두 문항의 기준이 달라져 이전 기록과 바로 비교할 수 없다.
+- 다음: 장충만이 새 기대 답 기준으로 다시 확인한다.
