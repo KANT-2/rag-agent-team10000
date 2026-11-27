@@ -22,9 +22,12 @@ tests/test_brochure_pipeline.py 와 같은 가짜 조각(설명서·가이드·�
 10. 끄면 브로슈어 파일·configs/brochures.yaml·꼬리 색인을 열지 않는다(budget·standard profile 모두). 켜도 브로슈어로
     보내지 않는 질문은 끈 때와 같다.
 11. 설명서 벡터 검색이 실패하면 꼬리는 키워드 채널만 쓴다(임베딩을 다시 부르지 않는다).
+12. 켠 서버의 warmup 기록 brochure_search 와 scripts/run_eval.py 의 data_identity.brochures.search 는 확인한 search 값
+    (question_terms 뺌, JSON)이고, merge·tail_*·asked_model_cells 가 다르면 실행 설정 해시가 다르다. 끄면 두 키가 없다.
 """
 from __future__ import annotations
 
+import json
 import os
 import sys
 import tempfile
@@ -218,7 +221,8 @@ class UnifiedUnchanged(unittest.TestCase):
             with patch.object(op, "_generator", return_value=generator):
                 times = op.warmup()
             self.assertEqual(sorted(key for key in times if key.startswith("brochure")),
-                             ["brochure_bm25_ms", "brochure_chunks", "brochure_routing", "brochure_vector_from_cache"])
+                             ["brochure_bm25_ms", "brochure_chunks", "brochure_routing", "brochure_search",
+                              "brochure_vector_from_cache"])
             self.assertEqual(op._bm25_brochures.cache_info().currsize, 0)
             contexts = [{"chunk_id": "x", "document_type": "product_brochure_pdf"}]
             self.assertIsNone(op._brochure_tail_start(contexts))   # unified 는 끝의 브로슈어 근거도 따로 다루지 않는다
@@ -664,6 +668,63 @@ class TailOffAndFallback(unittest.TestCase):
             self.assertEqual(r["brochure_tail_candidates"]["vector_original"], [])
             self.assertTrue(r["brochure_tail_candidates"]["bm25_original"])
             self.assertEqual(encoder.calls, [])   # 질의 임베딩을 다시 부르지 않는다
+
+
+
+# ---------------------------------------------------------------- 12. 설정 기록·해시
+SEARCH_KEYS = ["asked_model_cells", "merge", "routing", "tail_contexts", "tail_k", "tail_min_words", "tail_mode"]
+
+
+class SearchIdentity(unittest.TestCase):
+    def warm(self) -> dict:
+        fake = FakeOpenAI()
+        with patch.dict(sys.modules, {"openai": fake}):
+            generator = op._generator.__wrapped__()
+        with patch.object(op, "_generator", return_value=generator):
+            return op.warmup()
+
+    def identity(self, search: dict | None) -> tuple[dict, str]:
+        """(data_identity, run_config_hash). search=None 이면 브로슈어를 끈다."""
+        from brag.runner import run_config_hash
+        from scripts import run_eval
+
+        with Box(search is not None, search=search):
+            op._vector()
+            if op._use_brochures():
+                op._vector_brochures()
+            identity = run_eval.official_data_identity(op)
+            digest = run_config_hash("brag.official_pipeline:answer", op.CONFIG, {"timeout_s": 60, "max_retries": 1},
+                                     {"data_identity": identity})
+        return identity, digest
+
+    def test_warmup_records_checked_search_values(self):
+        with Box(True, search={"tail_mode": "replace", "asked_model_cells": False}):
+            times = self.warm()
+            settings = B.search_settings()
+        recorded = times["brochure_search"]
+        self.assertEqual(sorted(recorded), SEARCH_KEYS)   # question_terms 는 남기지 않는다
+        self.assertEqual(recorded, {key: settings[key] for key in SEARCH_KEYS})
+        self.assertEqual((recorded["merge"], recorded["tail_mode"], recorded["asked_model_cells"]),
+                         ("tail", "replace", False))
+        self.assertEqual(json.loads(json.dumps(recorded)), recorded)   # JSON 으로 그대로 쓸 수 있다
+        with Box(False):
+            self.assertNotIn("brochure_search", self.warm())
+
+    def test_data_identity_search_changes_config_hash(self):
+        off, off_hash = self.identity(None)
+        self.assertNotIn("brochures", off)
+        on, on_hash = self.identity({})   # 저장소 configs/brochures.yaml 그대로
+        self.assertEqual(on["brochures"]["search"], {key: B.SEARCH_DEFAULTS[key] for key in SEARCH_KEYS})
+        self.assertEqual(json.loads(json.dumps(on)), on)
+        cells, cells_hash = self.identity({"asked_model_cells": False})
+        mode, mode_hash = self.identity({"tail_mode": "replace"})
+        # search 값만 다르고 조각·색인 기록은 같다
+        for other in (cells, mode):
+            self.assertEqual({k: v for k, v in other["brochures"].items() if k != "search"},
+                             {k: v for k, v in on["brochures"].items() if k != "search"})
+        self.assertEqual(len({off_hash, on_hash, cells_hash, mode_hash}), 4)
+        self.assertEqual(self.identity({})[1], on_hash)   # 같은 설정이면 같은 해시
+        self.assertEqual(self.identity(None)[1], off_hash)
 
 
 if __name__ == "__main__":
