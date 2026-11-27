@@ -358,3 +358,10 @@ RAG League 공지 #725·#727(2026-11-25)의 "호출별 공급자 요청 ID·호�
 | `model`, `purpose` | 모델 ID, 호출 목적 |
 | `input_tokens`, `output_tokens`, `total_tokens` | 공급자 usage 그대로(임베딩은 `prompt_tokens`를 `input_tokens`로) |
 | `reason` | usage 를 받지 못한 이유 |
+
+## 7. 선택 근거 보완 (2026-11-27, 기본 꺼짐)
+
+- `retrieval.context_brochure_min_hits`: 기존 쪽 묶음을 만든 후 브로슈어의 상위 직접 검색 hit 중 빠진 청크만 추가한다. 기존 본문 청크·각주·인용을 제거하지 않는다. 다른 모델 제외 목록을 유지하며 설명서·가이드에는 적용하지 않는다. `0`은 기존 조립 그대로다.
+- `retrieval.context_same_page_procedure_chars`: budget 프로필의 단일 모델 절차 질문에서, 선택된 설명서 표 앵커와 같은 문서·쪽·절의 번호 절차를 한 근거 묶음에만 추가한다. 적용 모델·범위 출처가 같고 단계가 1부터 연속해야 한다. 단계 누락·중복·재시작, 다음 쪽으로 계속되는 번호 절차, 설정 메뉴 표는 건너뛴다. 파서의 `subsection`은 그림 번호를 포함할 수 있어 절차 경계로 사용하지 않는다. 값은 추가할 원본 청크의 글자 수 합 한도이며 `0`은 끔이다.
+- 청크 파일과 레코드 형식은 변경하지 않는다. 보완된 `context_chunk_ids`에는 실제 본문에 추가한 원본 ID, `citation_chunk_ids`에는 그 인용 출처를 함께 넣는다. 생성 함수 호출 전에 처리하므로 `generation_context_chunk_ids`·실제 입력·반환 `sent_contexts`가 같은 근거를 가리킨다. 기존 근거 번호·앵커·선택 순서는 유지한다.
+- 후보 값은 `configs/mixed_evidence.yaml`의 `3`·`600`이다. 실제 답변 정확도 검증 전 공식 기본값은 `0`·`0`으로 둔다. 전후 검색 검증은 PR #61의 도구·개발 자료가 준비된 환경에서 `python scripts/check_mixed_evidence.py`로 수행한다. 이 명령은 외부 API를 차단하고 저장 질의 벡터만 사용한다. 설정·코드 해시와 실패 기록, 실제 전달 원문은 무시되는 `runs/`에 보관한다.

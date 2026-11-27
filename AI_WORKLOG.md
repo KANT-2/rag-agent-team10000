@@ -2848,3 +2848,11 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
   - `tests/test_retrieval_validation.py`: 스냅샷 생성·덮어쓰기 거부·누락 안내·Windows 경로·검사 예외 기록(이전 성공 latest 교체)·브로슈어 로더 교체 테스트 5개.
 - 검증(실측, 로컬 데이터 복사본, API 호출 0): 스냅샷 없이 `--audit-only` → 안내 문구·`audit_status: error`·코드 1. 스냅샷 생성 62개, 재실행 거부(코드 1). `--audit-only` pass(4,278개, 색인 3개 reused, 보호 파일 변경 0, PDF 대조 49건 pass). 색인 ID 순서를 일부러 바꾸면 `error`(ValueError)로 기록·코드 1, 되돌리면 pass. `OPENAI_API_KEY` 없이 전체 비교: 수정 전 코드는 `OpenAIError`로 비교 실패, 수정 후 `complete`(질의 벡터 누락 0/305, 임베딩 호출 0)·코드 0. 전체 테스트 `Ran 644 tests ... OK`(데이터 있는 사본).
 - 남은 일: 다른 PC에서 실제로 따라 해 보기는 미실행. 비교 수치 자체(보고서의 21/27 등)는 다시 내지 않았다.
+
+### 2026-11-27 — Claude (조영우 요청) · Codex 중단 작업 이어서: 복합 근거 보완(기본 꺼짐)을 최신 main 위로 옮기고 재검증
+
+- 배경: Codex(양성용 요청)의 "복합 근거 보완 구현"이 구현·오프라인 검증 뒤 PR 게시 전에 사용량 제한으로 멈췄다. 로컬 작업 전체는 14:26 stash `backup-local-work-before-main-a4f1a66`(main 체크아웃)에 보존돼 있다. stash 는 건드리지 않고 파일만 읽어 옮겼다.
+- 변경 파일(브랜치 `feat/1127-mixed-evidence`, 기준 `a4f1a66`): `src/brag/context_evidence.py`(새), `src/brag/official_pipeline.py`(쪽 묶음·tail 묶음에 브로슈어 최소 hit, 생성 직전 같은 쪽 번호 절차 보완 연결), `configs/official.yaml`(`context_brochure_min_hits: 0`, `context_same_page_procedure_chars: 0` — 기본 꺼짐), `configs/mixed_evidence.yaml`(후보 3·600), `scripts/check_mixed_evidence.py`, `tests/test_context_evidence.py`, `docs/data_contract.md` 7절, `reports/2026-11-27_mixed_evidence_implementation.md`.
+- 검증(실측, 로컬 데이터 사본, API 0회): 전체 테스트 659개 통과. 끔/켬 비교 140문항 — 복합 6/8→8/8, 추가 정답형 23/27→26/27, 기존 Hit 79/79 유지, 근거 글자 +1.20%, 바뀐 문항 63, 하락·새 누락 0. Codex 의 e60418d 기준 기록과 같은 값.
+- 운영 영향: 기본값이 0 이라 머지해도 서버 답은 바뀌지 않는다(코드상 0 이면 기존 build_page_contexts 결과를 그대로 돌려주고 절차 보완도 부르지 않는다. Codex 는 구버전에서 끔 결과 1120행이 수정 전과 같음을 확인했고, 이번에는 끔 상태 요청 동일성을 따로 재지 않았다). 켜려면 실제 생성 비교 후 팀 결정.
+- 남은 일: 실제 API 답변 비교(켬 판단 전 필수), V27-06, HTTP 테스트 정체. 커밋은 로컬만, push·PR 은 조영우 확인 후.

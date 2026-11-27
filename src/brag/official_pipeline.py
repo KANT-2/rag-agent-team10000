@@ -34,6 +34,7 @@ from .models import (catalog, companion_documents, detect_models, document_for, 
                      primary_document, strip_models)
 from .openai_models import BUDGET_PROMPT_OPTIONS, OpenAIEmbedder, OpenAIResponseGenerator
 from .query_embedding_cache import QueryEmbeddingCache
+from .context_evidence import build_page_contexts_with_brochure_hits, supplement_same_page_procedure
 from .retrieval import BM25Retriever, VectorRetriever, load_chunks, rrf_fuse
 from .support_scope import apply_family_scope_notes, apply_feature_note_scope, supported_scope_exclusion
 from .textproc import hangul_words, query_tokens, query_words, quoted_terms, tokenize
@@ -121,7 +122,8 @@ def _validate_retrieval_config(cfg: dict) -> None:
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise ValueError(f"retrieval.context_group_tail_chars 는 0 이상의 정수여야 합니다: {value!r}")
     # 2026-11-26 근거 수 늘리기(context_budget_extra·_min_words·_chars, 기본값 0 = 지금과 같은 글자)
-    for key in ("context_budget_extra", "context_budget_extra_min_words", "context_budget_extra_chars"):
+    for key in ("context_budget_extra", "context_budget_extra_min_words", "context_budget_extra_chars",
+                "context_brochure_min_hits", "context_same_page_procedure_chars"):
         value = cfg.get(key, 0)
         if isinstance(value, bool) or not isinstance(value, int) or value < 0:
             raise ValueError(f"retrieval.{key} 는 0 이상의 정수여야 합니다: {value!r}")
@@ -1608,12 +1610,13 @@ def _contexts(final: list[dict], by_id: dict, targets: list[str] | tuple = ()) -
             # 질문 모델이 없는 브로슈어 청크는 브로슈어 쪽 채움에서도 뺀다(2026-11-26, 끄면 넘기지 않는다).
             **({"drop_ids": drop} if (drop := _brochure_drop_ids(tuple(targets))) else {}),
         )
-        contexts = build_page_contexts(
+        contexts = build_page_contexts_with_brochure_hits(
             [dict(item, chunk_id=item.get("context_anchor_id", item["chunk_id"])) for item in selected],
-            by_id, _page_index(), **options,
+            by_id, _page_index(), minimum_hits=cfg.get("context_brochure_min_hits", 0), **options,
         )
         if tail:
-            contexts += build_page_contexts([dict(item) for item in tail], by_id, _page_index(),
+            contexts += build_page_contexts_with_brochure_hits([dict(item) for item in tail], by_id, _page_index(),
+                                            minimum_hits=cfg.get("context_brochure_min_hits", 0),
                                             **{**options, "top_pages": 0})
         return contexts
     return [by_id[item["chunk_id"]] for item in selected] + [by_id[item["chunk_id"]] for item in tail]
@@ -1974,6 +1977,10 @@ def _budget_selected(question: str, contexts: list[dict], indices: list[int], ba
                     prune_page_context(c, by_id, words, extra=extras(c, n), prune=keep_full > 0 and n >= keep_full)
                     for n, c in enumerate(selected)]
     render = _render_options(procedure)
+    procedure_chars = CONFIG["retrieval"].get("context_same_page_procedure_chars", 0)
+    if procedure_chars > 0 and procedure and len(models) == 1:
+        selected = supplement_same_page_procedure(
+            selected, _chunks()[1], _page_index(), models[0], procedure_chars, render)
     if render != DEFAULT_RENDER:
         # 토큰 절약 A안·표 칸(2026-11-26): 고르기·줄이기가 끝난 근거의 표시와 표 행 줄만 다시 쓴다
         # (보내는 청크·순서는 그대로. 같은 쪽 다른 청크에서 더한 각주 줄의 출처만 footnote_chunk_ids·인용 뒤에 붙는다).
