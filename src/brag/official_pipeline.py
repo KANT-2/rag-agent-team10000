@@ -88,6 +88,9 @@ def _validate_retrieval_config(cfg: dict) -> None:
     if not isinstance(cfg.get("include_brochure_documents", False), bool):
         raise ValueError(
             f"retrieval.include_brochure_documents 는 boolean 이어야 합니다: {cfg['include_brochure_documents']!r}")
+    extra = cfg.get("brochure_context_extra", 2)
+    if type(extra) is not int or not 0 <= extra <= 2:
+        raise ValueError(f"retrieval.brochure_context_extra 는 0~2 정수여야 합니다: {extra!r}")
     if not isinstance(cfg.get("context_scope_source_names", True), bool):
         raise ValueError(
             f"retrieval.context_scope_source_names 는 boolean 이어야 합니다: {cfg['context_scope_source_names']!r}")
@@ -1190,6 +1193,26 @@ def _spec_row_match(question: str, model: str, contexts: list[dict]) -> tuple[in
     return None
 
 
+def _preserve_manual_ranking(ranked: list[dict], by_id: dict[str, dict], limit: int) -> list[dict]:
+    """브로슈어 검색의 상위 5위는 그대로 두고 뒤쪽에 설명서·가이드 근거 자리를 보호한다.
+
+    브로슈어가 상위 후보를 채워 설명서 페이지가 생성 후보에서 빠지는 문제를 막는다.
+    원래 순위 목록의 청크는 하나도 버리지 않으며, 질문이 브로슈어를 명시하면 이 함수를 호출하지 않는다.
+    """
+    head = ranked[:min(5, limit)]
+    tail = ranked[len(head):]
+    brochures = [item for item in tail if is_brochure(by_id[item["chunk_id"]])]
+    if not brochures or len(head) >= limit:
+        return ranked
+    manuals = [item for item in tail if not is_brochure(by_id[item["chunk_id"]])]
+    early = sum(is_brochure(by_id[item["chunk_id"]]) for item in head)
+    slots = min(len(brochures), max(0, CONFIG["retrieval"].get("brochure_context_extra", 2) - early),
+                limit - len(head))
+    manual_slots = max(0, limit - len(head) - slots)
+    return [*head, *manuals[:manual_slots], *brochures[:slots],
+            *manuals[manual_slots:], *brochures[slots:]]
+
+
 def retrieve(question: str, found: dict, trace: Trace, *, manual_chunk: dict | None = None) -> list[dict]:
     cfg = CONFIG["retrieval"]
     try:
@@ -1339,6 +1362,8 @@ def retrieve(question: str, found: dict, trace: Trace, *, manual_chunk: dict | N
     # 두 PDF의 모델을 비교하는 질문은 문서마다 근거 자리를 남긴다(한쪽 PDF 근거가 통째로 빠지는 일 방지).
     ranked = balance_documents(ranked, by_id, documents, cfg["final_k"])
     ranked = balance_models(ranked, by_id, found["targets"], cfg["final_k"], int(cfg.get("model_balance_min", 0) or 0))
+    if brochure_docs and not mentions_brochure(question):
+        ranked = _preserve_manual_ranking(ranked, by_id, cfg["final_k"])
     final = [dict(item) for item in ranked[:cfg["final_k"]]]
     single_model = found["targets"][0] if len(found["targets"]) == 1 else None
     procedure_model = single_model if _is_procedure_question(question) else None
@@ -1701,6 +1726,37 @@ def _budget_context_indices(question: str, contexts: list[dict], models: list[st
     return sorted(selected)
 
 
+def _brochure_safe_budget_indices(question: str, contexts: list[dict], models: list[str]) -> list[int]:
+    """일반 질문의 설명서·가이드 근거를 먼저 선정하고 관련 브로슈어를 후순위로 추가한다.
+
+    브로슈어가 생성 budget 상위 세 자리를 차지해 설명서 근거가 빠지는 회귀를 방지한다.
+    브로슈어를 직접 요청한 질문은 원래 선택을 보존한다.
+    선택 결과는 원본 contexts의 인덱스이므로 인용 번호 역변환은 유지된다.
+    """
+    baseline = _budget_context_indices(question, contexts, models)
+    brochures = [i for i, c in enumerate(contexts) if is_brochure(c)]
+    if not brochures or mentions_brochure(question):
+        return baseline
+    manual_positions = [i for i, c in enumerate(contexts) if not is_brochure(c)]
+    if not manual_positions:
+        return baseline
+    manual_selected = _budget_context_indices(question, [contexts[i] for i in manual_positions], models)
+    chosen = [manual_positions[i] for i in manual_selected]
+    cap = CONFIG["retrieval"].get("brochure_context_extra", 2)
+    if not cap:
+        return chosen
+    title_matches, body_matches, _ = _budget_fill_signals(question, contexts)
+    relevant = [i for i in brochures if title_matches[i] or body_matches[i]]
+    distinct, seen_docs = [], set()
+    for i in relevant:
+        doc = contexts[i].get("document_id")
+        if doc not in seen_docs:
+            distinct.append(i)
+            seen_docs.add(doc)
+    extra = (distinct + [i for i in relevant if i not in distinct])[:cap]
+    return [*chosen, *extra]
+
+
 def _render_options(procedure: bool = False) -> RenderOptions:
     """보낼 근거 글의 표시 방식(retrieval.context_tag_runs·context_scope_source_names·context_table_cells·
     context_row_continuation·context_footnote_marks·context_footnote_chars·context_prereq_step). 모두 기본값이면
@@ -1732,7 +1788,7 @@ def _generate_grounded(question: str, contexts: list[dict], models: list[str], t
     generator = _generator()
     profile = CONFIG["generation"].get("context_profile")
     if profile == "budget":
-        indices = _budget_context_indices(question, contexts, models)
+        indices = _brochure_safe_budget_indices(question, contexts, models)
         # 근거 수 늘리기(2026-11-26, context_budget_extra): 긴 질문이면 한도 때문에 남긴 후보를 낱말 채움 순서로 몇 개 더
         # 보낸다(질문 모델을 빼는 원문 명시 범위의 후보는 건너뜀). 고른 근거는 번호·순서 그대로 두고 그 뒤에 붙인다.
         # 끄면(0) 빈 목록이다.
