@@ -55,6 +55,16 @@ documents:
       6: [[0, 0, 596, 842]]
 # 공식 경로(official_pipeline)가 어떤 질문에서 브로슈어를 함께 검색할지(2026-11-26). configs/official.yaml 의
 # retrieval.include_brochure_documents 가 true 일 때만 읽는다. scripts/build_brochure_chunks.py 는 이 블록을 읽지 않는다.
+# 아래 merge·tail_* (2026-11-26)는 찾은 브로슈어 근거를 설명서 근거와 합치는 방식이다. 값이 틀리거나 모르는 키가 있으면
+# 켰을 때 서버가 시작하지 않는다(brag.brochures.search_settings).
 search:
   question_terms: [브로슈어, 카탈로그]   # 질문이 브로슈어를 지정했다고 보는 말
   routing: covered                      # covered = 질문 모델이 모두 브로슈어 모델일 때 / mentioned = 질문이 브로슈어를 말할 때만
+  # unified = 설명서·가이드·브로슈어를 한 색인에서 함께 찾는다(8457ee5 동작, 기본값).
+  # tail = 설명서 검색·근거·근거 고르기는 브로슈어를 끈 때와 똑같이 두고, 브로슈어만 따로 찾아 그 뒤에 붙인다.
+  #   실제 API 측정 전이다(제안). 아래 tail_* 는 tail 일 때만 쓴다.
+  merge: unified
+  tail_k: 3            # 브로슈어만 찾은 순위에서 남길 쪽 수(질문 모델이 없는 브로슈어 청크를 뺀 뒤). 검색 순위 끝에 붙는다
+  tail_contexts: 2     # 생성에 보낼 브로슈어 근거의 최대 수(0 이상, tail_k 이하)
+  tail_mode: replace   # replace = budget 낱말 채움으로 고른 설명서 근거 가운데 가장 나중 것의 자리를 쓴다(근거 수 그대로) / append = 뒤에 더한다
+  tail_min_words: 1    # 브로슈어 근거가 질문 낱말(절 제목·글 토큰)을 이만큼 이상 담을 때만 보낸다(0 = 모두)
