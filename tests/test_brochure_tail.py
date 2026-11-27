@@ -375,11 +375,15 @@ class Selection(unittest.TestCase):
                 patch.object(op, "_page_index", return_value=self.index), \
                 patch.object(op, "_brochure_drop_ids", return_value=frozenset()), \
                 patch.object(B, "_config", return_value=search_config(**search)):
+            # _spec_row_label_patterns(lru_cache)는 바꿔 끼운 _chunks 로 채워질 수 있으므로 앞뒤로 비운다(가짜 조각의
+            # 행 제목이 다음 테스트로 새지 않게, 2026-11-27)
             B.search_settings.cache_clear()
+            op._spec_row_label_patterns.cache_clear()
             try:
                 yield generator
             finally:
                 B.search_settings.cache_clear()
+                op._spec_row_label_patterns.cache_clear()
 
     def grounded(self, contexts, profile="budget", answer=None, **search):
         with self.patched(profile, answer, **search) as generator:
@@ -725,6 +729,24 @@ class SearchIdentity(unittest.TestCase):
         self.assertEqual(len({off_hash, on_hash, cells_hash, mode_hash}), 4)
         self.assertEqual(self.identity({})[1], on_hash)   # 같은 설정이면 같은 해시
         self.assertEqual(self.identity(None)[1], off_hash)
+
+    def test_key_missing_from_file_is_recorded_with_its_checked_default(self):
+        # 파일의 search 에 없는 키도 search_settings() 가 확인한 값(SEARCH_DEFAULTS)으로 남긴다. 파일의 search 블록을
+        # 그대로 옮기지 않는다(2026-11-27 리뷰).
+        from scripts import run_eval
+
+        bare = {**REAL, "search": {k: v for k, v in REAL["search"].items() if k != "tail_min_words"}}
+        self.assertNotIn("tail_min_words", bare["search"])
+        box = Box(True)
+        box.patches.append(patch.object(B, "_config", return_value=bare))   # Sandbox 의 _config 패치보다 나중에 시작
+        with box:
+            times = self.warm()
+            identity = run_eval.official_data_identity(op)
+        default = B.SEARCH_DEFAULTS["tail_min_words"]
+        self.assertEqual(times["brochure_search"]["tail_min_words"], default)
+        self.assertEqual(identity["brochures"]["search"]["tail_min_words"], default)
+        self.assertEqual(sorted(identity["brochures"]["search"]), SEARCH_KEYS)
+        self.assertEqual(identity["brochures"]["search"], times["brochure_search"])
 
 
 if __name__ == "__main__":

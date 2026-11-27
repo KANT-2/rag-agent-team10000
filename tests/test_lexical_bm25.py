@@ -1,7 +1,9 @@
 """질문 쪽 정규화·사양 행 신호 (2026-11-23 어휘 검색 점검). 실행: python -m unittest discover -s tests -v"""
+import re
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
@@ -65,11 +67,23 @@ class QueryTokenizerBM25(unittest.TestCase):
 
 
 class SpecLabelChannel(unittest.TestCase):
+    """사양 표 행 제목 패턴(_spec_row_label_patterns, 실제 청크에서 모으는 lru_cache)을 테스트 안에서 정해 둔다
+    (2026-11-27). 앞선 테스트가 남긴 캐시나 실제 청크 파일이 있는지에 따라 결과가 바뀌지 않게 한다."""
+
+    QUESTION = "MFC-T930DW 팩스 주소록에는 번호를 몇 개까지 저장할 수 있나요?"
+
     def test_weight_from_config(self):
         cfg = op.CONFIG["retrieval"]
-        self.assertEqual(op._spec_label_weight("MFC-L2805DW의 소비 전력은 얼마입니까?"), float(cfg["spec_label_weight"]))
-        self.assertEqual(op._spec_label_weight("MFC-T930DW 팩스 주소록에는 번호를 몇 개까지 저장할 수 있나요?"),
-                         float(cfg.get("spec_label_default_weight", 0.0)))
+        with patch.object(op, "_spec_row_label_patterns", return_value=()):   # 행 제목 없음(청크 파일이 없을 때와 같다)
+            self.assertEqual(op._spec_label_weight("MFC-L2805DW의 소비 전력은 얼마입니까?"),
+                             float(cfg["spec_label_weight"]))
+            self.assertEqual(op._spec_label_weight(self.QUESTION), float(cfg.get("spec_label_default_weight", 0.0)))
+
+    def test_row_label_in_question_uses_row_match_weight(self):
+        # 질문에 사양 표의 행 제목이 그대로 있으면 spec_label_row_match_weight(실제 청크에는 '주소록' 행 제목이 있다)
+        cfg = op.CONFIG["retrieval"]
+        with patch.object(op, "_spec_row_label_patterns", return_value=(re.compile(r"주\s*소\s*록"),)):
+            self.assertEqual(op._spec_label_weight(self.QUESTION), float(cfg["spec_label_row_match_weight"]))
 
 
 if __name__ == "__main__":
