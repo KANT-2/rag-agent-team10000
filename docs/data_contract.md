@@ -148,6 +148,40 @@ PDF를 실제로 열어본 뒤 데이터 담당이 수정한다. 바꿀 때는 �
 - **알려진 한계**: 아이콘은 모양을 적어 둔 3개만 읽는다(가이드 PDF 가 바뀌어 그림이 달라지면 `(아이콘)` 으로 돌아간다). 그 밖의 그림 속 글자는 읽지 못한다. 그림만 있는 하위 단계(예: 2-A, 2-B)는 내용이 없다.
 - **공식 근거 표기**: 가이드 조각을 인용하면 `document_id` 는 `QSG-INKJET-CVT830` / `QSG-LASER-CVL2480`, 쪽은 가이드 PDF 의 `page_pdf` 다(`app/team_agent_api.py`).
 
+### 2.2 제품 브로슈어 조각
+
+`python scripts/build_brochure_chunks.py --download`로 공식 원본의 SHA-256과 페이지 수를 확인한 뒤 `data/processed/brochure_chunks.jsonl`을 만든다. 출처 설정은 `configs/brochures.yaml`에 있다. 기존 사용자 설명서와 빠른 설정 가이드는 각각의 파일을 사용한다.
+
+| 내부 ID | 공식 인용 ID | 대상 모델 |
+| --- | --- | --- |
+| `inkjet_bro_ko` | `BRO-INKJET-T830` | DCP-T730DW, DCP-T830DW, MFC-T930DW |
+| `laser_bro_ko` | `BRO-LASER-L2805` | MFC-L2805DW |
+
+- 사양표는 `chunk_type=table_row`, `models_source=table_cell_models`다. `cells`의 첫 키 `항목` 뒤에 모델명과 값이 들어간다. 합쳐진 값 칸은 가로 좌표가 덮는 대상 모델 열에 각각 매핑한다. 표의 대시 표기는 원문 그대로 보존한다.
+- `footnote_chunk_ids`는 해당 값의 조건이 있는 원본 각주 청크를 가리킨다. 각주를 답에 쓰면 각주 청크의 실제 `page_pdf`도 인용한다. 예를 들어 잉크젯 7쪽 표의 각주 본문은 6쪽이다. `footnote_key`는 원문 각주 기호다.
+- 대상 밖 모델에만 붙은 각주는 출력에서 제외한다. 행 이름에 붙은 로마 숫자 각주는 표시용 `text`에서 `(각주 iii)`처럼 분리하고 `cells`의 원래 항목 이름을 보존한다.
+- 제품 소개에서 특정 모델이 명시된 경우를 제외하면 범위를 `unresolved`로 기록한다. 소개용 사진과 제품군 홍보 문구로 개별 모델 사양을 확정하기 어려울 때는 표의 모델 열과 조건을 확인한다.
+- 검색 통합 시 `official_document_id`와 `page_pdf`를 제출 인용에 사용한다. 브로슈어를 지정한 질문에서 매뉴얼과 값이 다르면 질문이 지정한 출처와 측정 조건을 기준으로 삼는다.
+
+**공식 경로 검색 통합 (2026-11-26, `retrieval.include_brochure_documents`, 기본 `false`)**
+
+조각 파일의 형식은 바꾸지 않는다. 아래는 공식 경로(`brag.official_pipeline`)가 파일을 읽은 뒤 메모리에서 쓰는 규칙이다.
+
+- **스위치**: `configs/official.yaml`의 `retrieval.include_brochure_documents`. `false`이면 브로슈어 조각 파일과 `configs/brochures.yaml`을 열지 않고 브로슈어 추가 전(a3a23e3)과 같은 요청을 보낸다. `true`인데 파일이 없거나 옛 파일이면(등록 안 된 문서 ID, 바뀐 공식 ID, 겹치는 청크 ID, 없는 각주 ID) `warmup()`이 멈추고 API 서버도 시작하지 않는다. 만드는 명령은 오류 문장에 나온다.
+- **메모리 보기(로더)**: 파일 바이트는 그대로 두고 메모리에서만 두 필드를 바꾼다.
+  - `footnote_chunk_ids` → `note_chunk_ids`. 3.1절의 `footnote_chunk_ids`(근거 글 뒤에 더한 각주 줄의 출처 기록)와 이름이 겹치지 않게 한다.
+  - `models_source` → `brochure_listed`. 원래 값은 `brochure_models_source`에 남긴다. 그래서 브로슈어 청크는 설명서의 범위 규칙(`[범위 근거: 원문 명시]`, 모델 묶음, 기능 범위 안내)을 타지 않는다. 프롬프트에는 `[브로슈어 기재 모델: …; 다른 모델 미지원 근거 아님]`이 붙고, 원래 값이 `unresolved`이면 `(모델 범위 미확정)`이 더 붙는다.
+- **어떤 질문에서 브로슈어를 찾나** (`configs/brochures.yaml`의 `search`, 스위치를 켰을 때만 읽는다):
+  - `question_terms`(지금 `브로슈어`, `카탈로그`): 질문에 이 말이 있으면 브로슈어를 지정한 질문으로 본다.
+  - `routing: covered`(지금 값): 질문 모델이 모두 어떤 브로슈어의 대상 모델이면 그 브로슈어를 함께 찾는다. 대상 밖 모델이 하나라도 있으면(예: DCP-T835DW, MFC-L2885DW, DCP-T530DW) 브로슈어를 지정하지 않는 한 찾지 않는다.
+  - `routing: mentioned`: 브로슈어를 지정한 질문에서만 찾는다.
+  - 브로슈어를 지정한 질문은 질문 모델 가운데 하나라도 대상 모델인 브로슈어를 찾는다. 질문 모델이 없으면 브로슈어를 지정했을 때만 두 브로슈어를 모두 찾는다.
+- **질문 모델 거르기**: 함께 찾을 때 `applicable_models`에 질문 모델이 하나도 없는 브로슈어 청크(예: DCP-T830DW 질문의 6쪽 DCP-T730DW 행)는 검색 채널마다 `k + 뺄 개수`개를 찾은 뒤 빼고 다시 번호를 매긴다. 그래서 순위·근거 묶음·같은 쪽 채움·프롬프트·기록·인용 어디에도 없다. 벡터 순위는 그 청크가 없는 색인에서 찾은 것과 같다. BM25는 IDF·평균 길이와 질의 정규화 어휘(`bm25_query_normalize`)에 그 청크가 들어 있다는 점이 다르다(11/26 실측: 브로슈어로 보내는 허용 문항 211개에서 질의 토큰 차이 0).
+- **코드가 쓰는 답에는 쓰지 않는다**: 사양 행 직답, 직접 사양 값, 두 설명서 비교 키는 브로슈어 행을 읽지 않는다. 브로슈어 행의 칸은 `항목 | 모델 열…`이라 위치로 읽으면 다른 모델의 값이 된다. 브로슈어를 지정한 질문은 표 사실 찾기와 표 직답을 건너뛰고 생성 모델이 답한다. 브로슈어 근거에는 다음 쪽 이어짐, 쪽을 넘은 행, 앞쪽 범위 안내를 붙이지 않는다(6쪽 표와 7쪽 표는 같은 절 경로지만 다른 표다).
+- **각주와 인용**: 브로슈어 근거를 보낼 때, 근거 청크의 `note_chunk_ids`가 가리키는 각주 글을 `(각주, PDF n쪽) …` 줄로 붙인다. 그 각주 청크는 보낸 근거 기록(`generation_context_chunk_ids`의 `chunk_ids`와 `footnote_chunk_ids`)과 인용 가능 목록에 들어간다. 이미 묶음에 든 청크와 질문 모델이 없는 각주는 붙이지 않는다. **잉크젯 7쪽 행이 6쪽 각주를 가리키면, 7쪽 행을 인용한 답의 인용과 공식 evidence에 6쪽이 함께 나간다**(`BRO-INKJET-T830` p7 + p6). 레이저는 각주가 같은 5쪽에 있다.
+- **공식 ID**: 스위치를 켜면 로더가 `inkjet_bro_ko → BRO-INKJET-T830`, `laser_bro_ko → BRO-LASER-L2805`를 공식 ID 표에 더한다. `models.official_document_ids()`는 설명서·가이드 4종 그대로다. API의 `retrieved_chunk_ids`는 `BRO-INKJET-T830#p7#25` 꼴이다. 이 두 ID와 형식은 공지 #735를 옮긴 Codex의 `brochures.yaml` 값이고, 이 문서를 쓴 Claude는 원 공지를 직접 확인하지 않았다.
+- **프롬프트 규칙**(budget 지시, 브로슈어 근거를 보낼 때만 붙음, 실제 API로 시험하지 않은 문안, 제안): 질문이 브로슈어·카탈로그를 지정하면 브로슈어 값을 답한다. 지정하지 않았는데 설명서와 값이 다르면 설명서 값을 먼저 쓰고 `브로슈어 표기: …`를 덧붙인다. `최대`·`약`·`~까지`와 각주의 측정 조건은 빼거나 바꾸지 않는다. 브로슈어 표에 모델이 없다는 것만으로 미지원이라고 하지 않는다.
+
 ## 3. 검색 로그 (`runs/<run_id>/retrieval.jsonl`, 커밋 안 함)
 
 질문 1개당 1줄. 원문 텍스트는 넣지 않고 chunk_id와 점수만 남긴다.
@@ -181,6 +215,17 @@ PDF를 실제로 열어본 뒤 데이터 담당이 수정한다. 바꿀 때는 �
 }
 ```
 
+**브로슈어를 함께 찾은 질문의 키 (2026-11-26, `retrieval.include_brochure_documents`를 켰을 때만)**
+
+| 필드 | 자료형 | 의미 |
+| --- | --- | --- |
+| `search_documents` | `list[str]` | 실제로 찾은 문서. 설명서, 같은 제품군 가이드, 함께 찾은 브로슈어 순서다(예: `["inkjet_ko", "inkjet_qsg_ko", "inkjet_bro_ko"]`) |
+| `brochure_documents` | `list[str]` | 함께 찾은 브로슈어의 내부 ID(질문 모델 순서) |
+| `brochure_dropped` | `int` | 질문 모델이 없어 뺀 브로슈어 청크 수. 검색 채널마다 같은 목록을 뺀다(2.2절 질문 모델 거르기) |
+
+- 브로슈어를 찾지 않은 질문과 스위치를 끈 실행에는 `brochure_documents`·`brochure_dropped`가 없다. 기록 모양이 브로슈어 추가 전과 같다.
+- 평가 실행 기록 `runs/<run_id>/run_meta.json`의 `data_identity.brochures`: 켠 실행만 브로슈어 조각 파일과 벡터 저장본의 해시를 남긴다(`chunks_sha256`, `chunk_count`, `document_ids`, `index_file` 등 `data_identity.companions`와 같은 모양). 설정 해시에도 들어간다.
+
 ### 3.1 생성 근거와 원본 청크 인용 규약
 
 | 필드 | 자료형 | 의미 |
@@ -189,9 +234,10 @@ PDF를 실제로 열어본 뒤 데이터 담당이 수정한다. 바꿀 때는 �
 | `context_chunk_ids` | `list[list[str]]` | 각 생성 근거를 구성하는 원본 청크 ID 목록 |
 | `citation_chunk_ids` | `list[list[str]]` | 각 생성 근거에서 인용 가능한 원본 청크 ID 목록. 앵커 우선, 중복 ID 제거 |
 | `restored_spec_chunk_id` | `str` | 생성 이후 사양표 행에서 답을 복원한 경우, 값을 가져온 원본 행의 청크 ID |
-| `generation_context_chunk_ids` | `list[list[{context_number, chunk_ids}]]` | (budget 경로, 2026-11-25) 생성 호출마다 실제로 보낸 근거. `context_number`는 위 세 필드의 1부터 센 근거 번호, `chunk_ids`는 근거 줄이기(`context_prune_from_rank`)·더하기(`context_match_chars`) 뒤 청크 ID. 생성 모델이 쓴 답의 인용은 이 청크에서만 만든다. 단, 코드가 원래 근거에서 찾아 만든 답(사양 행 구제·범위 제외·직접 사양·표 사실·부분 사실)과 미지원 답의 범위 쪽 보강(`_complete_alternative_citation`)은 원래 근거 묶음을 쓴다 |
+| `generation_context_chunk_ids` | `list[list[{context_number, chunk_ids, footnote_chunk_ids?}]]` | (budget 경로, 2026-11-25) 생성 호출마다 실제로 보낸 근거. `context_number`는 위 세 필드의 1부터 센 근거 번호, `chunk_ids`는 근거 줄이기(`context_prune_from_rank`)·더하기(`context_match_chars`) 뒤 청크 ID. 근거 글의 표 행 뒤에 같은 쪽 다른 청크의 각주 줄을 더했으면(`context_footnote_chars`, 2026-11-26) 그 줄을 준 청크 ID도 `chunk_ids` 뒤에 넣고 `footnote_chunk_ids`에 따로 적는다(더한 줄이 없는 근거에는 이 키가 없고 모양이 전과 같다). 긴 질문에서 한도 밖 후보를 더 보낸 근거(`context_budget_extra`, 2026-11-26)는 고른 근거 뒤 번호로 붙고, 짧게 줄인 뒤(`context_budget_extra_chars`) 실제로 보낸 청크 ID만 적는다. 생성 모델이 쓴 답의 인용은 이 청크에서만 만든다. 단, 코드가 원래 근거에서 찾아 만든 답(사양 행 구제·범위 제외·직접 사양·표 사실·부분 사실)과 미지원 답의 범위 쪽 보강(`_complete_alternative_citation`)은 원래 근거 묶음을 쓴다 |
 
 - 생성 근거의 세 목록은 모델에 전달한 순서에 대응한다.
+- 표 직답 경로(`answer_route: "spec_row_first"`)는 근거가 행 하나다. `context_chunk_ids`·`citation_chunk_ids`는 `[[행 ID]]`이고, 확인 호출에 보낸 행 글에 같은 쪽 다른 청크의 각주 줄을 더했으면 `[[행 ID, *각주 출처 ID]]`이다.
 - 청크 단위 근거는 별도 구성 정보가 없으면 대표 청크 ID 하나를 사용한다.
 - 페이지 단위 근거는 같은 페이지의 표 행, 안내문, 각주와 앞 페이지에서 가져온 모델 적용 범위 안내를 포함할 수 있다.
 - `citation_chunk_ids`는 생성 모델이 최종 선택한 인용 목록 자체가 아니라 각 근거에서 인용 가능한 원본 청크 목록이다.
@@ -210,6 +256,17 @@ PDF 101쪽의 표를 설명하기 위해 PDF 100쪽의 모델 적용 범위 안�
 
 공식 응답은 선택된 근거의 앵커를 우선 인용하고 남은 자리에 보조 페이지를 포함한다. 문서 ID와 PDF 페이지의 조합으로 중복을 제거하며 최대 5개 페이지를 반환한다. 제한을 초과한 보조 근거도 내부 청크 추적 정보에는 보존된다.
 
+**각주 줄 출처의 인용 규칙 (2026-11-26, 양성용 리뷰 P1)**
+
+`retrieval.context_footnote_chars`(공식 설정 200)는 근거 묶음에 각주 줄이 없는 표 행 각주 번호의 각주 줄(`주N) …`)을 같은 쪽·같은 절·소제목의 다른 청크에서 가져와 행 뒤에 더한다.
+
+- 더한 각주 줄은 생성 모델에 보낸 근거다. 그 줄을 준 청크(출처)는 (1) `generation_context_chunk_ids`(표 직답 경로는 `context_chunk_ids`)에 기록하고 (2) 생성 단계 근거 묶음의 `citation_chunk_ids` 맨 뒤에 붙어 보조 인용으로 쓸 수 있다. trace 의 `citation_chunk_ids` 는 budget 경로에서 원래 묶음 그대로이고, 표 직답 경로만 `[[행, *출처]]`이다.
+- 출처는 늘 그 근거의 표 행과 같은 문서·같은 PDF 쪽이다. 그 행이 같은 근거의 인용 목록에서 먼저 나오므로, 공식 응답 evidence(문서 ID·PDF 쪽으로 중복 제거, 앞 5개)와 `evidence_first_ranking`의 순위 다시 매기기는 바뀌지 않는다. 답변의 내부 `citations` 목록에만 그 청크가 하나 더 붙는다.
+- 행 자신이나 이미 `context_chunk_ids`에 든 청크는 새 출처가 아니다(그 글은 이미 보냈다). 같은 각주 줄을 한 번만 쓰는 정리로 실제로 쓰이지 않은 줄의 청크도 넣지 않는다.
+- 생성 모델에 보내는 근거의 `context_chunk_ids`와 글에는 넣지 않는다(프롬프트 글자가 바뀌지 않는다). 생성 단계의 근거 묶음에는 `footnote_chunk_ids`가 따로 붙는다.
+- 예시(가상 청크 ID): 근거 묶음이 표 행 `laser_ko:p0100:004` 하나이고, 그 행의 '3mm 2'의 각주 줄 `주2) …`이 같은 쪽 글 조각 `laser_ko:p0100:007`에만 있으면, 보낸 글에 그 줄이 붙고 기록은 `{"context_number": 1, "chunk_ids": ["laser_ko:p0100:004", "laser_ko:p0100:007"], "footnote_chunk_ids": ["laser_ko:p0100:007"]}`, 인용 가능 목록은 `["laser_ko:p0100:004", "laser_ko:p0100:007"]`이다.
+- 아직 기록하지 않는 것(2026-11-26 확인): 표 칸 열 이름(`context_table_cells: "labeled"`, 머리글 행 청크: 지금 자료에서는 같은 쪽이지만 코드는 앞 3쪽까지 찾는다)과 쪽 넘김 행 표시(`context_row_continuation`, 앞쪽 행의 행 이름·모델 묶음)도 다른 청크의 짧은 글을 행 줄에 쓴다. 이 둘의 출처 기록은 따로 정한다(앞쪽 행을 인용하면 공식 evidence 쪽이 바뀔 수 있다).
+
 ## 4. 답변 로그 (`runs/<run_id>/answers.jsonl`)
 
 평가 실행기(`scripts/run_eval.py`, `src/brag/runner.py`)가 자동으로 쓴다. 파이프라인은 직접 쓰지 않는다. 파이프라인 함수 모양은 `src/brag/tracing.py` 맨 위 설명을 따른다.
@@ -227,6 +284,8 @@ PDF 101쪽의 표를 설명하기 위해 PDF 100쪽의 모델 적용 범위 안�
   "tokens": {"input": 0, "output": 0, "total": 0, "measured": true},
   "cost": 0.0, "cost_currency": "USD",
   "calls": [{"model": "...", "purpose": "generation", "input_tokens": 0, "output_tokens": 0, "cost": 0.0, "measured": true}],
+  "embedding_calls": [{"model": "text-embedding-3-small", "input_tokens": 0, "total_tokens": 0, "request_id": "...", "reason": null, "called_at": "..."}],
+  "failed_calls": [{"model": "gpt-6-luna", "reason": "HTTP 503", "request_id": "...", "called_at": "..."}],
   "cache_hit": false,
   "query_original": "...", "query_used": "... (리라이트 결과)",
   "meta": {"generator": "모델 이름@버전", "prompt_version": "p1"}
@@ -242,6 +301,8 @@ PDF 101쪽의 표를 설명하기 위해 PDF 100쪽의 모델 적용 범위 안�
   - `timeout`: 60초 초과
 - 재시도는 네트워크·5xx 오류(`RetryableError`)에 한해 1회. 재시도 시간·토큰·비용도 합산한다.
 - `cost`는 파이프라인이 준 값이 없으면 `configs/eval.yaml`의 단가로 계산한다. 단가가 없으면 `null`(미산정)이다.
+- `embedding_calls`(2026-11-26 추가)는 질의 임베딩 호출(`Trace.add_embedding_call`)이다. `tokens`·`cost`·`calls`에는 넣지 않는다(공식 usage는 생성 호출만 합산). 실패한 호출은 `reason`이 있고 토큰은 `null`이다. 질문 임베딩 캐시가 적중해 호출하지 않았으면 빈 목록이다. 지표(`metrics.json`의 `usage`)에는 `embedding_calls`·`embedding_input_tokens`·`embedding_calls_without_usage`로 센다. 이 필드가 없는 이전 실행은 0이 아니라 `null`(미기록)로 둔다.
+- `failed_calls`(2026-11-26 추가)는 usage를 받지 못한 생성 호출(연결 오류·시간 초과·HTTP 오류·usage 누락, `Trace.add_failed_call`)이다. `reason`에 사유를 남기고 `tokens`·`cost`·`calls`에는 넣지 않는다(공지 11/25: 0으로 보지 않고 누락 사유를 기록). 재시도 전 실패도 남는다. 지표 `usage`에는 `failed_generation_calls`·`questions_with_failed_calls`로 세고, 이 필드가 없는 이전 실행은 `null`(미기록)이다.
 - 지표 계산(`scripts/score_run.py`)은 이 파일과 `retrieval.jsonl`을 읽는다. Hit@k는 `retrieval.jsonl`의 순위 목록을 쓴다. 우선순위는 `reranked` → `fused` → `vector` → `bm25`이며, chunk_id의 쪽 번호를 정답 근거 쪽과 비교한다.
 
 ## 5. 평가 질문 (`eval/*.jsonl`)
@@ -264,6 +325,7 @@ RAG League 공지 #725·#727(2026-11-25)의 "호출별 공급자 요청 ID·호�
   - `kind: "generation"`, `usage_received: true` — 생성 모델(gpt-6-luna) 호출. Agent API `usage` 합계에 들어가는 호출이다.
   - `kind: "generation"`, `usage_received: false` — usage 를 받지 못한 생성 호출(연결 오류·시간 초과·HTTP 오류·usage 누락). `reason`에 사유. 합계에 넣지 않는다.
   - `kind: "embedding"` — 질의 임베딩 호출(text-embedding-3-small, 과금). Agent API `usage`는 생성 모델만 받으므로 합계에 넣지 않고 로그에만 남긴다. 실패하면 `usage_received: false`와 `reason`.
+  - `retrieval.query_embedding_cache`를 켜면 질의 벡터는 Git에서 제외한 `indexes/query_embeddings.sqlite3`에 저장된다. 키는 임베딩 입력 원문·모델·벡터 차원·출력 정규화 버전을 해시하며 질의 원문은 DB에 저장하지 않는다. 캐시 적중으로 생략한 호출은 공급자 호출 로그에 추가하지 않는다. 생성 호출 및 응답의 답변 캐시 표시(`cache_hit`)는 기존 방식으로 기록한다.
   - 서버 시작 때 청크 색인을 만드는 임베딩(`build_official_index.py`, `warmup`)은 평가 요청이 아니라서 범위 밖이다.
 - **필드**
 

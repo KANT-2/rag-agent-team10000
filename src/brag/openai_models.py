@@ -10,6 +10,7 @@ import json
 import re
 from typing import Iterable
 
+from .brochures import is_brochure
 from .generate import (
     ANSWER_SCHEMA, DEFAULT_NO_EVIDENCE_ANSWER, EXPLICIT_MODEL_SOURCES, build_prompt, parse_output,
 )
@@ -38,22 +39,6 @@ OFFICIAL_SYSTEM_PROMPT = """당신은 Brother 프린터·복합기 기술지원 
 4. 질문에 필요한 정보만 답합니다. 요청한 동작과 측정 항목을 표 제목·행 이름과 대조하고, 급지 가능 길이와 실제 스캔 길이처럼 다른 수치를 구분합니다. 답변은 실제 결론이나 첫 조치로 시작합니다. 메뉴 경로를 설명할 때는 원문에 있는 첫 진입 메뉴나 버튼부터 마지막 대상 메뉴와 실행 버튼까지 순서대로 표시합니다. 조작 대상과 방향이 모호하면 확인되는 동작까지만 안내합니다.
 5. 답은 짧게 쓰되 질문에 직접 필요한 핵심은 빠뜨리지 않습니다: 절차는 근거에 있는 모든 단계와 누르는 버튼·선택 항목(예: a/b 버튼, [예]/[아니요])을 순서대로, 값에는 붙은 조건·각주·예외를, 여러 모델을 물으면 각 모델의 값이나 지원 여부(미지원 포함)를 모두 적습니다. 근거가 다음 쪽으로 이어지면 이어지는 단계까지 포함합니다.
 6. 질문이 일상 표현이거나 모델명이 없어도 [근거]에서 질문이 뜻하는 기능·항목을 찾아 답합니다. 모델명이 없으면 근거의 적용 모델을 보고 모든 대상 모델에 같으면 하나로, 모델마다 다르면 모델별로 나눠 답합니다. 모델명이 없다는 이유만으로 "no_evidence"로 답하지 않습니다. 여러 근거 중 질문에 직접 맞는 근거만 used_evidence에 넣습니다."""
-# 실험용 프롬프트 추가 규칙(기본 꺼짐). BRAG_OFFICIAL_PROMPT_VARIANT=compose 이면 유형별 답 구성 규칙을 붙인다.
-ANSWER_COMPOSITION_RULE = """
-7. 답 구성: 절차는 근거의 단계 순서대로 모든 단계를 쓰고 각 단계의 버튼·선택 항목·입력값과 마지막 확인·실행 버튼까지 포함합니다. 값은 그 값에 붙은 기준·조건·각주를 한 구절로 함께 씁니다. 지원 여부나 여러 모델을 비교하면 각 모델의 결과를 모두 쓰고, 미지원 모델은 근거에 대체 방법이 있으면 함께 씁니다. 모델명이 없으면 그 기능이 실린 설명서의 대상 모델만 다루고, 기능이 없는 대상 모델은 해당 없음으로 밝힙니다. 근거에 없는 모델이나 다른 설명서의 모델은 쓰지 않습니다."""
-import os as _os  # noqa: E402
-
-# 답하는 방식만 보여 주는 예시(값·모델은 자리표시). 실제 설명서 값을 넣지 않아 다른 질문에 사실을 옮길 위험이 없다.
-ANSWER_EXAMPLES = """
-[답 예시 — 형식만 참고, 내용은 실제 [근거]로 답한다]
-예1 절차. 질문: 모델 A에서 기능 X를 켜는 방법은? [근거] (모델 A/모델 B) 1. [메뉴]를 누릅니다. 2. [설정] > [X]를 선택합니다. 3. a 또는 b를 눌러 [켜기]를 선택한 다음 OK를 누릅니다. 4. [중지]를 누릅니다.
-좋은 답: [메뉴] > [설정] > [X]를 선택하고 a 또는 b로 [켜기]를 고른 뒤 OK를 누르고, 마지막에 [중지]를 누릅니다. (중간 선택 버튼과 마지막 버튼까지 모두 쓴다)
-예2 값. 질문: 모델 A의 ADF 최대 매수는? [근거] ADF 용지 용량: 최대 N매(80 g/m² 용지 기준)
-좋은 답: 최대 N매이며, 80 g/m² 용지 기준입니다. (값에 붙은 기준·각주를 함께 쓴다)
-예3 비교. 질문: 모델 A와 모델 B 중 기능 Y를 지원하는 모델은? [근거] 기능 Y (모델 B/모델 C) … 기능 Y가 없는 모델은 수동 방법 Z를 사용합니다.
-좋은 답: 모델 B는 기능 Y를 지원하고, 모델 A는 적용 모델 목록에 없어 지원하지 않습니다. 모델 A는 근거에 나온 수동 방법 Z를 사용할 수 있습니다. (모든 비교 대상의 결과와 근거의 대체 방법)
-예4 모델 그룹별 절차. 질문: 메뉴 W로 가는 경로는? [근거] (모델 A) [메뉴] > [W] … (모델 C/모델 D) [설정] > [모든 설정] > [W]
-좋은 답: 모델 A는 [메뉴] > [W], 모델 C·D는 [설정] > [모든 설정] > [W]입니다. (그룹마다 해당 절차만, 섞지 않는다)"""
 
 # 고정 오답 분석(2026-11-24): 같은 이름·비슷한 값의 다른 항목을 고르는 오류가 대부분이었다.
 DISAMBIGUATION_RULES = """
@@ -62,13 +47,8 @@ DISAMBIGUATION_RULES = """
 [답 예시 5 — 같은 이름 구분] 질문: 번호를 다시 입력하라는 확인창은 어떤 설정에서 나옵니까? [근거 1] Home > 팩스 > 제어판 설정 > [다이얼 제한] … [근거 2] Home > PC-FAX > Windows > 주소록 > [다이얼 제한] 확인란: 키보드로 입력한 번호를 다시 입력하게 합니다.
 좋은 답: 컴퓨터의 PC-FAX 화면에서 [다이얼 제한] 확인란을 선택하면, 키보드로 입력한 번호를 다시 입력하라는 확인창이 나옵니다. (질문의 '키보드로 입력'·'확인창'은 컴퓨터 화면이라 근거 2만 쓴다)"""
 
-_PROMPT_VARIANTS = set(filter(None, (_os.environ.get("BRAG_OFFICIAL_PROMPT_VARIANT") or "").split(",")))
 # 실험 11(2026-11-24) 채택: 고정 오답 평균 0.25→0.38(2회 모두 상승), 맞던 문항 유지 → 기본 프롬프트에 포함.
 OFFICIAL_SYSTEM_PROMPT = OFFICIAL_SYSTEM_PROMPT + DISAMBIGUATION_RULES
-if "compose" in _PROMPT_VARIANTS:
-    OFFICIAL_SYSTEM_PROMPT = OFFICIAL_SYSTEM_PROMPT + ANSWER_COMPOSITION_RULE
-if "fewshot" in _PROMPT_VARIANTS:
-    OFFICIAL_SYSTEM_PROMPT = OFFICIAL_SYSTEM_PROMPT + ANSWER_EXAMPLES
 
 MANUAL_FACT_SYSTEM_PROMPT = (
     "Brother 설명서의 근거로 질문에 답합니다. 초안이 근거와 일치하면 해당 문장만 "
@@ -154,7 +134,8 @@ def _compact_prompt(question: str, contexts: list[dict], detected_models: list[s
     if any(context.get("context_chunk_ids") for context in contexts):
         lines.append("페이지 묶음은 개별 행·문단의 적용 모델과 범위 근거만 사용합니다.")
     document_labels = {"laser_ko": "레이저", "inkjet_ko": "잉크젯",
-                       "laser_qsg_ko": "레이저 빠른 설정 가이드", "inkjet_qsg_ko": "잉크젯 빠른 설정 가이드"}
+                       "laser_qsg_ko": "레이저 빠른 설정 가이드", "inkjet_qsg_ko": "잉크젯 빠른 설정 가이드",
+                       "laser_bro_ko": "레이저 브로슈어", "inkjet_bro_ko": "잉크젯 브로슈어"}   # 브로슈어: 2026-11-26
     for number, context in enumerate(contexts, 1):
         parts = (context.get("section_path") or [])[-2:]   # 절 경로는 마지막 두 단계만
         if short_headers and parts:
@@ -167,7 +148,9 @@ def _compact_prompt(question: str, contexts: list[dict], detected_models: list[s
         lines.append(header.rstrip() if short_headers else header)
         if not context.get("context_chunk_ids"):
             scope = ", ".join(context.get("applicable_models") or []) or "대상 모델 없음(범위 밖 모델 전용)"
-            if context.get("models_source") in {"document_default", "unresolved"}:
+            if is_brochure(context):   # 청크 그대로 보내는 브로슈어 근거(2026-11-26): 모델을 제한하지 않는다
+                scope += " (브로슈어 기재 모델, 다른 모델 미지원 근거 아님)"
+            elif context.get("models_source") in {"document_default", "unresolved"}:
                 scope += " (문서 기본 범위, 본문 모델 언급 확인)"
             elif context.get("models_source") in EXPLICIT_MODEL_SOURCES:
                 scope += " (원문에 명시된 모델 목록)"
@@ -179,14 +162,15 @@ def _compact_prompt(question: str, contexts: list[dict], detected_models: list[s
 
 def build_official_prompt(
     question: str, contexts: list[dict], detected_models: list[str], *, compact: bool = False,
-    short_headers: bool = False,
+    short_headers: bool = False, scope_crossref: bool = False,
 ) -> str:
     scope = []
-    confirmed = []
+    # scope_crossref(2026-11-26, generation.budget_prompt.scope_crossref): 한 근거의 모델 목록에 없는 모델이 다른 근거의
+    # 명시 모델 목록에는 있으면 그 근거 번호를 알려 준다. 비교 질문에서 모델마다 다른 행(예: 수동 급지 슬롯 vs
+    # 다용도 용지함)을 쓸 때 '목록에 없음'을 '미지원'으로 읽는 오답을 줄인다. 끄면 지금과 같은 글자.
+    explicit = {number: explicit_feature_scope(context) for number, context in enumerate(contexts, 1)}
     for number, context in enumerate(contexts, 1):
-        if context.get("confirmed_fact"):
-            confirmed.append(f"[근거 {number}] {context['confirmed_fact']}")
-        models = explicit_feature_scope(context)
+        models = explicit[number]
         if models is None:
             continue
         # 다른 설명서(잉크젯↔레이저)의 절은 그 모델에 대해 아무것도 말하지 않는다. 같은 설명서 모델만 비교한다.
@@ -202,16 +186,23 @@ def build_official_prompt(
                 # 행 이름 칸을 모두(각주 번호 뺌) 쓴다. 그 행만 빠졌다는 뜻이 되게 한다.
                 title = " | ".join(LABEL_MARKS_RE.sub("", cell).strip() for cell in cells[:-1] if cell) or title
             label = f" (행·절: {title})" if title else ""
-            scope.append(f"[근거 {number}] 검색된 원문 행·소절의 모델 목록에 없음: {', '.join(missing)}{label}")
+            note = f"[근거 {number}] 검색된 원문 행·소절의 모델 목록에 없음: {', '.join(missing)}{label}"
+            if scope_crossref:
+                refs = []
+                for model in missing:
+                    others = [str(other) for other, found in explicit.items()
+                              if other != number and found and model in found]
+                    if others:
+                        refs.append(f"{model}이(가) 명시된 다른 근거: {', '.join(others)}(질문 기능과 같은 행·절일 때만 그 근거를 씀)")
+                if refs:
+                    note += " — " + "; ".join(refs)
+            scope.append(note)
     if compact:
         prompt = _compact_prompt(question, contexts, detected_models, short_headers=short_headers)
     else:
         prompt = build_prompt(question, contexts, detected_models, prompt_version="p3")
     if scope:
         prompt += "\n\n모델별 정보 (질문한 기능과 같은 행·소절에만 적용)\n" + "\n".join(scope)
-    if confirmed:
-        prompt += ("\n\n표에서 확인한 질문 항목과 근거를 포함하고 나머지 요청에도 답하세요.\n"
-                   + "\n".join(confirmed))
     return prompt
 
 
@@ -234,12 +225,22 @@ NO_CONTEXT_SYSTEM_PROMPT = '근거가 없습니다. status는 "no_evidence", ans
 BUDGET_COMPLETE_RULE = (
     "\n값에 붙은 조건·각주·측정 기준·권장 사항, 절차의 시작 전 확인과 실패 시 조치도 쓰고, 미지원이면 근거의 "
     "지원 모델·대체 방법도 쓰세요. 여러 요청은 모두 답하세요.")
+# 제품 브로슈어 근거(2026-11-26, retrieval.include_brochure_documents)를 보낼 때만 budget 지시에 더하는 규칙.
+# 실제 API로 시험하지 않은 문안이다(제안). 브로슈어 근거가 없는 요청에는 붙지 않으므로 끄면 지금과 같은 글자다.
+BUDGET_BROCHURE_RULE = (
+    "\n브로슈어 근거(머리에 '브로슈어')는 제품 소개 자료입니다. 질문이 브로슈어·카탈로그를 지정하면 브로슈어 값을 답하세요. "
+    "지정하지 않았는데 설명서와 브로슈어 값이 다르면 설명서 값을 먼저 쓰고 '브로슈어 표기: …'를 덧붙이세요(같으면 한 번만). "
+    "값에 붙은 '최대'·'약'·'~까지'와 각주의 측정 조건은 빼거나 바꾸지 말고 함께 쓰세요. 표의 모델 열 값이 소개 문구보다 "
+    "우선합니다. 브로슈어 표에 모델이 없다는 것만으로 미지원이라고 하지 마세요.")
 # generation.budget_prompt 의 키(모두 false 면 지금과 같은 글자를 보낸다).
-BUDGET_PROMPT_OPTIONS = ("short_headers", "minimal_no_context", "complete_answers")
+BUDGET_PROMPT_OPTIONS = ("short_headers", "minimal_no_context", "complete_answers", "scope_crossref")
 
 
 class OpenAIEmbedder:
     """text-embedding-3-small 배치 임베더. 반환 벡터는 float32 numpy 배열이다."""
+
+    # 출력 정규화를 바꾸면 벡터를 재사용하지 않도록 이 버전도 바꾼다.
+    normalization = "l2-float32-v1"
 
     def __init__(self, model: str, batch_size: int = 128, timeout_s: float = 45, client=None, sdk=None):
         if sdk is None:
@@ -337,10 +338,13 @@ class OpenAIResponseGenerator:
             instructions = MANUAL_FACT_SYSTEM_PROMPT
         else:
             prompt = build_official_prompt(question, contexts, detected_models, compact=self.compact_context,
-                                           short_headers=bool(self.prompt_options.get("short_headers")))
+                                           short_headers=bool(self.prompt_options.get("short_headers")),
+                                           scope_crossref=bool(self.prompt_options.get("scope_crossref")))
             system = BUDGET_SYSTEM_PROMPT if self.budget_context else OFFICIAL_SYSTEM_PROMPT
             if self.budget_context and contexts and self.prompt_options.get("complete_answers"):
                 system += BUDGET_COMPLETE_RULE   # 근거 없는 거부 호출에는 붙이지 않는다(출력을 쓰지 않음)
+            if self.budget_context and any(is_brochure(context) for context in contexts):
+                system += BUDGET_BROCHURE_RULE   # 브로슈어 근거를 보낼 때만(2026-11-26)
             items = BUDGET_ITEM_INSTRUCTIONS if self.budget_context else ANSWER_ITEMS_INSTRUCTIONS
             instructions = system + (items if item_output else "")
             if not contexts and self.prompt_options.get("minimal_no_context"):

@@ -2,7 +2,7 @@
 
 예 (저장소 루트, 가상환경 켠 상태):
     python scripts/run_eval.py --questions eval/questions.example.jsonl
-    python scripts/run_eval.py --questions eval/dev_questions.jsonl --pipeline brag.pipeline:answer --run-id 1123_B_rrf60
+    python scripts/run_eval.py --questions eval/dev_questions.jsonl --pipeline brag.answer:answer --run-id 1123_B_rrf60
 
 - --pipeline 은 '모듈:함수'. 함수 모양은 src/brag/tracing.py 맨 위 설명을 따른다.
 - verified=false 인 질문(사람이 정답을 확인하지 않은 질문)은 기본적으로 빠진다. --include-unverified 로 포함.
@@ -55,6 +55,21 @@ def collect_data_identity(chunks_path, index_path):
     }
 
 
+def official_data_identity(mod) -> dict:
+    """공식 경로(brag.official_pipeline) 실행의 데이터 기록: 설명서 청크·색인 해시. 빠른 설정 가이드·제품 브로슈어를 함께
+    검색한 실행은 그 청크·색인도 companions·brochures 로 남긴다(설정 해시에 반영, 브로슈어는 2026-11-26)."""
+    data_identity = collect_data_identity(mod.CHUNKS_PATH, mod._vector_cache_path())
+    if mod._use_companions():
+        data_identity["companions"] = collect_data_identity(
+            mod.COMPANION_CHUNKS_PATH, mod._vector_cache_path(mod.COMPANION_CHUNKS_PATH)
+        )
+    if mod._use_brochures():
+        data_identity["brochures"] = collect_data_identity(
+            mod.BROCHURE_CHUNKS_PATH, mod._vector_cache_path(mod.BROCHURE_CHUNKS_PATH)
+        )
+    return data_identity
+
+
 def main() -> int:
     # 공식 API와 동일하게 로컬 .env를 읽되 기존 환경변수를 우선한다.
     load_dotenv(ROOT / ".env", override=False)
@@ -98,15 +113,9 @@ def main() -> int:
         warm["total_ms"] = round((time.perf_counter() - t0) * 1000)
         print(f"워밍업 완료: {warm}")
     if official:
-        data_identity = collect_data_identity(
-            mod.CHUNKS_PATH, mod._vector_cache_path()
-        )
+        data_identity = official_data_identity(mod)
         if data_identity["chunks_sha256"] != chunks_before:
             raise RuntimeError("Chunks changed during warmup")
-        if mod._use_companions():  # 빠른 설정 가이드를 함께 검색한 실행은 그 청크·색인도 기록(설정 해시에 반영)
-            data_identity["companions"] = collect_data_identity(
-                mod.COMPANION_CHUNKS_PATH, mod._vector_cache_path(mod.COMPANION_CHUNKS_PATH)
-            )
 
         print(f"Data identity: {data_identity}")
 
