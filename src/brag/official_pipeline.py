@@ -202,6 +202,14 @@ def _use_brochures() -> bool:
     return bool(CONFIG["retrieval"].get("include_brochure_documents", False))
 
 
+def brochure_search_identity() -> dict:
+    """configs/brochures.yaml 의 search 값(search_settings, 확인을 마친 값)에서 question_terms 를 뺀 dict(JSON 으로 쓸 수 있다,
+    2026-11-27). 브로슈어를 켠 서버의 warmup 기록(brochure_search)과 scripts/run_eval.py 의 data_identity.brochures.search 에
+    남겨, merge·tail_mode·tail_k·tail_contexts·tail_min_words·asked_model_cells 를 바꾸면 실행 설정 해시가 바뀌게 한다.
+    브로슈어를 켰을 때만 부른다(끄면 configs/brochures.yaml 을 열지 않는다)."""
+    return {key: value for key, value in search_settings().items() if key != "question_terms"}
+
+
 @lru_cache(maxsize=1)
 def _main_chunks() -> list[dict]:
     # 'MFC 모델에서 사용할 수 있습니다' 같은 묶음 범위 안내를 읽어 들일 때 반영한다(조각 파일·임베딩 저장본은 그대로).
@@ -711,6 +719,7 @@ def warmup() -> dict:
         times["brochure_chunks"] = len(_brochure_chunks())
         settings = search_settings()
         times["brochure_routing"] = settings["routing"]
+        times["brochure_search"] = brochure_search_identity()   # 확인한 search 값(question_terms 뺌, 2026-11-27)
         if settings["merge"] == "tail":
             # 꼬리 병합(2026-11-26): 설명서 쪽은 위의 색인을 그대로 쓰고, 브로슈어만의 색인을 따로 만든다.
             times["brochure_merge"] = "tail"
