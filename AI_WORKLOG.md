@@ -2798,3 +2798,10 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
 - 변경: `app/screen_b.py` 의 `DOC_ID` 에 `inkjet_qsg_ko → QSG-INKJET-CVT830`, `laser_qsg_ko → QSG-LASER-CVL2480` 두 줄. `tests/test_screen_doc_ids.py`(새 파일): `eval/*.jsonl` 의 정답 문서 ID 가 모두 `DOC_NAME` 의 공식 ID 로 이어지는지 확인.
 - 검증(실측): 새 테스트 통과. 전체 `unittest discover` 553개 중 오류 3개는 모두 이 환경에 `pymupdf` 가 없어 `test_brochure_ingest`·`test_guide_chunks`·`test_ingest` 를 불러오지 못한 것이고 그 밖의 실패는 없다(이 변경과 무관, 다른 환경에서는 미실행). 화면을 브라우저로 띄워 보지는 않았다.
 - 미해결: 없음. 다음: 조영우 리뷰 후 병합. 서버 재시작 필요 없음.
+
+### 2026-11-27 — Claude (장충만 요청) · 생성·화면 점검 보고서 커밋
+
+- 브랜치 `docs/1127-generation-check`(`80d5503` 위). 문서만 추가한다(코드·설정 변경 없음).
+- 변경: `reports/1127_day5_generation_check.md`(새 파일, 원문 문장 없이 값·chunk_id·쪽만): 브로슈어 답변 규칙 검토, 기대 답 재검토(F25-08·ext-no_evidence-005, 영우 의견 반영 전 제안), 지시문 줄일 6곳(실측 토큰, 답 불변은 미확인), 화면 변경. 작성 뒤 병합된 PR #57·#58·#59 와 '-' 규칙 시험 결과(전체 89.5→93.8, 요청이 바뀐 36문항 88.9→93.1, AI 채점·사람 확인 전)를 후속으로 덧붙였다.
+- 검증: 문서라 테스트 대상 아님(미실행). 보고서의 수치는 각각의 PR·기록에 있는 실측과 같은 값만 옮겼다.
+- 다음: 조영우 확인. 지시문 줄이기 6곳은 끔/켬 실제 API 비교 전까지 적용하지 않는다.
