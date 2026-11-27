@@ -22,6 +22,7 @@ from .brochures import (BROCHURE_TYPE, brochure_family, brochure_official_ids, b
 from .context_builder import (BROCHURE_TAG_HEAD, DEFAULT_RENDER, MATCH_TIEBREAKS, TABLE_CELLS, TAG_RUNS, PageIndex,
                               RenderOptions,
                               alternative_table_rows, attach_brochure_notes, build_page_contexts, diversify_pages,
+                              keep_asked_model_cells,
                               group_tail_chunks,
                               matching_page_chunks, named_table_rows, page_hits, page_of, parallel_table_rows,
                               prune_page_context, render_page_context, rewrites_rows, scoped_table_rows,
@@ -2017,6 +2018,16 @@ def _brochure_tail_picks(question: str, contexts: list[dict]) -> tuple[list[int]
     return picks, skipped
 
 
+def _brochure_send_contexts(items: list[dict], models: list[str]) -> list[dict]:
+    """브로슈어 근거를 생성에 보내기 직전의 마지막 손질(브로슈어를 켰을 때만 부른다).
+    1. 각주 붙이기(attach_brochure_notes, 2026-11-26): 행이 가리키는 다른 쪽 각주 글을 붙인다.
+    2. 질문 모델 칸만 남기기(search.asked_model_cells, 2026-11-27): 표 행에서 질문 모델이 없는 모델 칸을 뺀다
+       (keep_asked_model_cells). 청크·인용 ID 는 그대로다.
+    바뀐 것이 없으면 items 를 그대로(같은 목록) 돌려준다."""
+    noted = attach_brochure_notes(items, _chunks()[1], _brochure_drop_ids(tuple(models)))
+    return keep_asked_model_cells(noted, models) if search_settings()["asked_model_cells"] else noted
+
+
 def _generate_with_brochure_tail(question: str, contexts: list[dict], start: int, models: list[str],
                                  trace: Trace) -> dict:
     """꼬리 병합(search.merge: tail, 2026-11-26)의 생성. contexts[:start] 는 설명서·가이드 근거(브로슈어를 끈 때와 같은
@@ -2034,7 +2045,6 @@ def _generate_with_brochure_tail(question: str, contexts: list[dict], start: int
     settings = search_settings()
     manual, brochures = contexts[:start], contexts[start:]
     picks, skipped = _brochure_tail_picks(question, brochures)
-    drop = _brochure_drop_ids(tuple(models))
     by_id = _chunks()[1]
 
     def record(numbers: list[int], replaced: list[int]) -> None:
@@ -2066,7 +2076,7 @@ def _generate_with_brochure_tail(question: str, contexts: list[dict], start: int
         if render != DEFAULT_RENDER:
             added = [render_page_context(c, by_id, render, _page_index()) for c in added]
         numbers = indices + [start + j for j in picks]
-        selected = attach_brochure_notes(selected + added, by_id, drop)
+        selected = _brochure_send_contexts(selected + added, models)
         record(numbers, replaced)
         if trace.retrieval is not None:
             trace.retrieval.setdefault("generation_context_chunk_ids", []).append(
@@ -2075,7 +2085,7 @@ def _generate_with_brochure_tail(question: str, contexts: list[dict], start: int
 
     def send(count: int) -> dict:
         numbers = list(range(count)) + [start + j for j in picks]
-        noted = attach_brochure_notes([contexts[n] for n in numbers], by_id, drop)
+        noted = _brochure_send_contexts([contexts[n] for n in numbers], models)
         return finish(generator.generate(question, noted, models, trace), numbers, noted)
 
     record(list(range(len(manual))) + [start + j for j in picks], [])
@@ -2108,7 +2118,7 @@ def _generate_grounded(question: str, contexts: list[dict], models: list[str], t
         selected = _budget_selected(question, contexts, indices, base_count, models)
         if _use_brochures():
             # 브로슈어 각주(2026-11-26): 마지막 표시 뒤에 행이 가리키는 각주 글을 붙인다(보낸 근거 기록·인용에도 들어간다).
-            selected = attach_brochure_notes(selected, _chunks()[1], _brochure_drop_ids(tuple(models)))
+            selected = _brochure_send_contexts(selected, models)
         if trace.retrieval is not None:
             # 생성 호출에 실제로 보낸 근거의 청크 ID(줄이기·더하기 뒤). 원래 묶음은 context_chunk_ids 에 남는다.
             # 표 행 뒤에 같은 쪽 다른 청크의 각주 줄을 더한 근거는 그 출처 청크도 넣는다(_sent_context_ids).
@@ -2121,8 +2131,7 @@ def _generate_grounded(question: str, contexts: list[dict], models: list[str], t
 
     def send(items: list[dict]) -> dict:
         # 브로슈어 각주(2026-11-26)를 붙였으면 인용이 붙인 묶음에서 나오도록 sent_contexts 로 돌려준다(끄면 그대로 보낸다).
-        noted = (attach_brochure_notes(items, _chunks()[1], _brochure_drop_ids(tuple(models)))
-                 if _use_brochures() else items)
+        noted = _brochure_send_contexts(items, models) if _use_brochures() else items
         result = generator.generate(question, noted, models, trace)
         if noted is not items:
             result["sent_contexts"] = dict(enumerate(noted, 1))

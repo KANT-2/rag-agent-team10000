@@ -29,8 +29,8 @@ MERGE_MODES = ("unified", "tail")
 # (보내는 근거 수 그대로) / append = 고른 설명서 근거 뒤에 더한다(근거 수·토큰이 는다)
 TAIL_MODES = ("replace", "append")
 # search 블록의 키와, 파일에 없을 때 쓰는 값(파일에 쓴 값과 같다). 모르는 키는 오타로 보고 멈춘다.
-SEARCH_DEFAULTS = {"routing": "covered", "merge": "unified", "tail_k": 3, "tail_contexts": 2, "tail_mode": "replace",
-                   "tail_min_words": 1}
+SEARCH_DEFAULTS = {"routing": "covered", "merge": "tail", "tail_k": 3, "tail_contexts": 2, "tail_mode": "append",
+                   "tail_min_words": 1, "asked_model_cells": True}
 
 
 def is_brochure(chunk: dict) -> bool:
@@ -90,13 +90,15 @@ def search_settings() -> dict:
     """configs/brochures.yaml 의 search. 처음 쓸 때 값을 모두 확인한다(잘못된 값·모르는 키 → ValueError).
     공식 경로는 브로슈어를 켰을 때 warmup() 에서 한 번 불러 잘못된 값이면 서버를 시작하지 않는다.
 
-    돌려주는 값: question_terms(튜플), routing, merge, tail_k, tail_contexts, tail_mode, tail_min_words.
+    돌려주는 값: question_terms(튜플), routing, merge, tail_k, tail_contexts, tail_mode, tail_min_words, asked_model_cells.
     tail_* 는 merge: tail 일 때만 쓰지만 merge: unified 에서도 확인한다(나중에 tail 로 바꿀 때 오타가 숨지 않게).
     - tail_k(1 이상): 브로슈어만 찾은 순위에서 남길 쪽 수(질문 모델이 없는 브로슈어 청크를 뺀 뒤).
     - tail_contexts(0 이상, tail_k 이하): 생성에 보낼 브로슈어 근거의 최대 수(0 = 순위 기록에만 남기고 보내지 않음).
     - tail_mode: replace 또는 append(TAIL_MODES).
     - tail_min_words(0 이상): 브로슈어 근거가 질문 낱말(_budget_fill_signals 와 같은 제목·글 토큰)을 이만큼 이상 담을 때만
-      보낸다(0 = 모두)."""
+      보낸다(0 = 모두).
+    - asked_model_cells(true/false, 2026-11-27): 보내는 브로슈어 표 행에서 질문 모델이 없는 모델 칸을 뺀다
+      (context_builder.keep_asked_model_cells). false 면 행을 그대로 보낸다."""
     search = _config().get("search") or {}
     if not isinstance(search, dict):
         raise ValueError(f"{BROCHURES.name}: search 는 키-값 묶음이어야 합니다: {search!r}")
@@ -120,9 +122,13 @@ def search_settings() -> dict:
     tail_contexts = _whole("tail_contexts", values["tail_contexts"], 0)
     if tail_contexts > tail_k:
         raise ValueError(f"{BROCHURES.name}: search.tail_contexts 는 tail_k({tail_k}) 이하여야 합니다: {tail_contexts}")
+    if not isinstance(values["asked_model_cells"], bool):
+        raise ValueError(f"{BROCHURES.name}: search.asked_model_cells 는 true 또는 false 여야 합니다: "
+                         f"{values['asked_model_cells']!r}")
     return {"question_terms": tuple(t.strip() for t in terms), "routing": routing, "merge": values["merge"],
             "tail_k": tail_k, "tail_contexts": tail_contexts, "tail_mode": values["tail_mode"],
-            "tail_min_words": _whole("tail_min_words", values["tail_min_words"], 0)}
+            "tail_min_words": _whole("tail_min_words", values["tail_min_words"], 0),
+            "asked_model_cells": values["asked_model_cells"]}
 
 
 def mentions_brochure(question: str) -> bool:

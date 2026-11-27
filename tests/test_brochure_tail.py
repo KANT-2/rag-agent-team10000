@@ -4,8 +4,10 @@ tests/test_brochure_pipeline.py 와 같은 가짜 조각(설명서·가이드·�
 돌린다(API 키·원문 불필요, 네트워크 호출 없음). 근거 고르기는 _generate_grounded 를 가짜 생성기로 직접 부른다.
 
 확인하는 것:
-1. search 의 새 키(merge·tail_k·tail_contexts·tail_mode·tail_min_words): 모르는 키·잘못된 값은 ValueError, 켠 서버는 warmup 과
-   API 시작에서 멈춘다(끄면 읽지 않는다). 저장소 기본값은 merge: unified, include_brochure_documents: false.
+1. search 의 새 키(merge·tail_k·tail_contexts·tail_mode·tail_min_words·asked_model_cells): 모르는 키·잘못된 값은 ValueError,
+   켠 서버는 warmup 과 API 시작에서 멈춘다(끄면 읽지 않는다). 저장소 기본값(2026-11-27, PR #55)은
+   include_brochure_documents: true, merge: tail, tail_mode: append, asked_model_cells: true.
+   Box(True) 처럼 search 를 주지 않으면 tests/test_brochure_pipeline.Sandbox 가 merge 를 unified 로 고정한다.
 2. merge: unified 는 tail_* 값과 상관없이 같은 요청이고, 꼬리 색인·꼬리 기록을 만들지 않는다(8457ee5 동작).
 3. merge: tail 은 설명서 쪽 검색 후보·순위·근거·보낸 근거·프롬프트·질의 임베딩을 브로슈어를 끈 때와 똑같이 두고, 브로슈어만
    찾은 쪽을 그 뒤에 붙인다(순위 번호도 이어진다).
@@ -134,22 +136,25 @@ class Settings(unittest.TestCase):
                 B.search_settings.cache_clear()
 
     def test_committed_defaults(self):
+        # 2026-11-27(PR #55): 켬 + tail + append + 질문 모델 칸만 남기기
         self.assertEqual(B.search_settings(), {
-            "question_terms": ("브로슈어", "카탈로그"), "routing": "covered", "merge": "unified", "tail_k": 3,
-            "tail_contexts": 2, "tail_mode": "replace", "tail_min_words": 1})
+            "question_terms": ("브로슈어", "카탈로그"), "routing": "covered", "merge": "tail", "tail_k": 3,
+            "tail_contexts": 2, "tail_mode": "append", "tail_min_words": 1, "asked_model_cells": True})
         official = yaml.safe_load((ROOT / "configs" / "official.yaml").read_text(encoding="utf-8"))
-        self.assertIs(official["retrieval"]["include_brochure_documents"], False)
+        self.assertIs(official["retrieval"]["include_brochure_documents"], True)
         # 파일에 키가 없으면 같은 기본값(SEARCH_DEFAULTS)을 쓴다
         bare = self.settings({"question_terms": ["브로슈어"]})
         self.assertEqual({key: bare[key] for key in B.SEARCH_DEFAULTS}, B.SEARCH_DEFAULTS)
-        self.assertEqual(bare["merge"], "unified")
+        self.assertEqual((bare["merge"], bare["tail_mode"], bare["asked_model_cells"]), ("tail", "append", True))
 
     def test_bad_values_rejected(self):
         cases = [({"tail_kk": 3}, "tail_kk"), ({"merge": "both"}, "merge"), ({"merge": None}, "merge"),
                  ({"tail_mode": "insert"}, "tail_mode"), ({"tail_k": 0}, "tail_k"), ({"tail_k": True}, "tail_k"),
                  ({"tail_k": "3"}, "tail_k"), ({"tail_k": 2.0}, "tail_k"), ({"tail_contexts": -1}, "tail_contexts"),
                  ({"tail_contexts": 4}, "tail_contexts"), ({"tail_k": 1, "tail_contexts": 2}, "tail_contexts"),
-                 ({"tail_min_words": -1}, "tail_min_words"), ({"tail_min_words": False}, "tail_min_words")]
+                 ({"tail_min_words": -1}, "tail_min_words"), ({"tail_min_words": False}, "tail_min_words"),
+                 ({"asked_model_cells": "yes"}, "asked_model_cells"), ({"asked_model_cells": 1}, "asked_model_cells"),
+                 ({"asked_model_cells": None}, "asked_model_cells")]
         for search, key in cases:
             with self.subTest(search), self.assertRaises(ValueError) as caught:
                 self.settings({**REAL["search"], **search})
@@ -417,7 +422,7 @@ class Selection(unittest.TestCase):
         self.assertGreaterEqual(len(fill), 2)
         self.assertTrue(set(fill) <= set(base) and not {0, 1, 2} & set(fill) and extra)
         [off], _, _ = self.grounded(manual, merge="unified")
-        [sent], result, r = self.grounded(manual + tail, merge="tail")   # 기본 tail_mode: replace
+        [sent], result, r = self.grounded(manual + tail, merge="tail", tail_mode="replace")
         replaced = fill[-2:]
         kept = [manual[i]["chunk_id"] for i in base + extra if i not in replaced]
         self.assertEqual(ids(sent[:-2]), kept)

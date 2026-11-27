@@ -54,6 +54,10 @@ CACHED = ("_main_chunks", "_companion_chunks", "_brochure_chunks", "_chunks", "_
           "_vector_all", "_page_index", "_spec_bm25", "_spec_bm25_all", "_section_bm25", "_question_bm25",
           "_procedure_index", "_spec_row_label_patterns", "_brochure_drop_ids", "_embedder")
 BROCHURE_CACHED = ("_config", "brochure_documents", "search_settings")
+# 이 파일의 테스트는 한 색인 방식(search.merge: unified, 8457ee5 동작)을 확인한다. 저장소 기본값은 2026-11-27부터 tail 이라
+# Sandbox 가 merge 만 unified 로 고정한다(다른 search 값은 파일 그대로). tail 은 tests/test_brochure_tail.py 가 확인한다.
+_REAL_BROCHURES = B._config.__wrapped__()
+UNIFIED_BROCHURES = {**_REAL_BROCHURES, "search": {**_REAL_BROCHURES["search"], "merge": "unified"}}
 
 
 def clear():
@@ -187,6 +191,7 @@ class Sandbox:
             # 설명서·가이드 ID 만 둔 채로 시작하고(앞선 테스트가 실제 파일로 켠 로더를 돌렸어도), 켠 로더가 더한
             # 브로슈어 ID 는 테스트 뒤에 되돌린다.
             patch.dict(op.OFFICIAL_DOCUMENT_IDS, official_document_ids(), clear=True),
+            patch.object(B, "_config", return_value=UNIFIED_BROCHURES),
         ]
 
     def __enter__(self):
@@ -870,11 +875,13 @@ class BrochureManualEvidenceRegression(unittest.TestCase):
                 patch.object(op, "_generator", return_value=generator), \
                 patch.object(op, "_render_options", return_value=cb.DEFAULT_RENDER), \
                 patch.object(op, "_use_brochures", return_value=True), \
+                patch.object(op, "search_settings", return_value={**op.search_settings(), "merge": "unified"}), \
                 patch.object(op, "_chunks", return_value=(
                     contexts, {c["chunk_id"]: c for c in contexts})), \
                 patch.object(op, "_brochure_drop_ids", return_value=frozenset()), \
                 patch.object(op, "attach_brochure_notes", side_effect=lambda items, *_: items):
             # 가짜 청크와 제외 ID를 함께 주입해 운영 companion/brochure 파일에 접근하지 않는다.
+            # 한 색인 방식(unified)의 근거 고르기를 본다(2026-11-27부터 저장소 기본값은 tail).
             result = op._generate_grounded("DCP-T830DW 용지 급지 인쇄 방법", contexts, [T830], trace)
         sent = generator.generate.call_args.args[1]
         self.assertFalse(op.is_brochure(sent[0]))

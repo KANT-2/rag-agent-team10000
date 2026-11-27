@@ -1242,3 +1242,56 @@ def attach_brochure_notes(contexts: list[dict], by_id: dict, drop_ids=frozenset(
                     "citation_chunk_ids": [*cited, *(n for n in notes if n not in cited)]})
         changed = True
     return out if changed else contexts
+
+
+# 브로슈어 표 행의 모델 칸(2026-11-27): '행 이름 | 모델[ / 모델]: 값 | …'. 칸 머리의 모델 이름(한 개 이상, ' / ' 로 묶음).
+BROCHURE_CELL = re.compile(rf"^\s*({MODEL_CODE.pattern}(?:\s*/\s*{MODEL_CODE.pattern})*)\s*:\s", re.IGNORECASE)
+
+
+def _cell_models(cell: str) -> set[str] | None:
+    """칸이 모델 이름으로 시작하면 그 모델들(대문자), 아니면 None."""
+    m = BROCHURE_CELL.match(cell)
+    return {x.strip().upper() for x in m.group(1).split("/")} if m else None
+
+
+def _asked_cells_line(line: str, asked: set[str]) -> str:
+    """한 줄이 브로슈어 표 행이면 질문 모델(asked)이 없는 모델 칸을 뺀 줄. 그 밖에는 그대로.
+    - 모델 이름으로 시작하는 칸이 둘 이상인 행만 다룬다(행 이름 | 칸 | 칸 …).
+    - 여러 모델이 같은 값을 쓰는 칸('DCP-T830DW / MFC-T930DW: 128MB')은 질문 모델이 하나라도 있으면 남긴다.
+    - 모델 이름으로 시작하지 않는 칸은 늘 남긴다. 질문 모델 칸이 하나도 남지 않으면 행을 그대로 둔다."""
+    if " | " not in line:
+        return line
+    label, *cells = line.split(" | ")
+    groups = [_cell_models(cell) for cell in cells]
+    if sum(g is not None for g in groups) < 2:
+        return line
+    kept = [cell for cell, g in zip(cells, groups) if g is None or g & asked]
+    if len(kept) == len(cells) or not any(g and g & asked for g in groups):
+        return line
+    return " | ".join([label, *kept])
+
+
+def keep_asked_model_cells(contexts: list[dict], models) -> list[dict]:
+    """보내는 브로슈어 근거의 표 행에서 질문 모델(models)이 없는 모델 칸을 뺀다(2026-11-27, configs/brochures.yaml 의
+    search.asked_model_cells). 예: MFC-T930DW 질문에 '디스플레이 | DCP-T830DW: 한 줄 LCD(영문 16자) | MFC-T930DW: 1.8" 컬러
+    LCD(한글)' → '디스플레이 | MFC-T930DW: 1.8" 컬러 LCD(한글)'. 공지 #735 가 강조한 열 구분을 지키고 다른 모델 값을 읽는 일을
+    막는다. 청크 파일·검색·근거 고르기·인용 ID 는 그대로이고 보낼 글만 바꾼다.
+
+    마지막 표시와 각주 붙이기(attach_brochure_notes) 뒤에 부른다. 브로슈어가 아닌 근거, 질문 모델이 없는 질문, 비교 질문의
+    질문 모델 칸은 바꾸지 않는다. 바꾼 근거가 없으면 contexts 를 그대로(같은 목록) 돌려준다(브로슈어를 끄면 늘 그렇다)."""
+    asked = {str(m).upper() for m in models or ()}
+    if not asked:
+        return contexts
+    out, changed = [], False
+    for context in contexts:
+        if not is_brochure(context):
+            out.append(context)
+            continue
+        lines = (context.get("text") or "").split("\n")
+        kept = [_asked_cells_line(line, asked) for line in lines]
+        if kept == lines:
+            out.append(context)
+            continue
+        out.append({**context, "text": "\n".join(kept)})
+        changed = True
+    return out if changed else contexts
