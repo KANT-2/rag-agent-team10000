@@ -41,7 +41,8 @@ DOC_NAME = {
     "BRO-LASER-L2805": "흑백 레이저 제품 브로슈어",
 }
 DOC_ID = {"inkjet_ko": "MAN-INKJET-CVT830", "laser_ko": "MAN-LASER-CVL2508",
-          "inkjet_bro_ko": "BRO-INKJET-T830", "laser_bro_ko": "BRO-LASER-L2805"}   # 문항 파일의 내부 ID → 공식 ID
+          "inkjet_bro_ko": "BRO-INKJET-T830", "laser_bro_ko": "BRO-LASER-L2805",
+          "inkjet_qsg_ko": "QSG-INKJET-CVT830", "laser_qsg_ko": "QSG-LASER-CVL2480"}   # 문항 파일의 내부 ID → 공식 ID
 EXAMPLES = {
     "정답형 · 사양 조회": "HL-L2464DW의 기본 메모리 용량은 얼마인가요?",
     "미지원 기능 질문": "MFC-L2805DW에 NFC(카드 인증) 기능이 있나요?",
