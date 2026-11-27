@@ -658,8 +658,9 @@ class _RetryQueryEncode:
       그때의 남은 시간으로 새로 잰다.
     - 시도마다 OpenAIEmbedder 가 trace.embedding_calls 에 한 줄씩 남긴다(실패한 시도도 지우지 않는다). retried 는 다시 부른
       횟수(0 또는 1)다.
-    - 다시 부른 호출도 실패하면(어떤 API 오류든) RetryableError 를 올린다. retrieve() 는 다시 부르지 않았을 때처럼 키워드
-      검색으로 이어 간다(vector_fallback). 다시 부른 호출만 4xx 로 실패해도 질문이 검색 오류로 바뀌지 않게 하려는 것이다."""
+    - 다시 부른 호출도 실패하면(4xx 같은 API 오류든, 깨진 응답 본문을 읽다 난 예외 같은 예상 밖 오류든) RetryableError 를
+      올린다. retrieve() 는 다시 부르지 않았을 때처럼 키워드 검색으로 이어 간다(vector_fallback). 다시 부른 호출만 실패해도
+      질문이 검색 오류·파이프라인 오류로 바뀌지 않게 하려는 것이다(첫 호출의 예상 밖 오류는 그 전처럼 그대로 올라간다)."""
 
     def __init__(self, encode, trace: Trace, delay_s: float):
         self.encode, self.trace, self.delay_s = encode, trace, delay_s
@@ -684,7 +685,9 @@ class _RetryQueryEncode:
             kwargs = {**kwargs, "timeout": self.trace.call_timeout(CONFIG["embedding"]["query_timeout_s"])}
         try:
             return self.encode(texts, **kwargs)
-        except RetrievalError as exc:
+        except RetryableError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - 다시 부른 호출의 4xx(RetrievalError)와 예상 밖 오류(응답 형식 등)
             raise RetryableError(f"{first} (다시 부른 호출: {exc})", stage="retrieval") from exc
 
 

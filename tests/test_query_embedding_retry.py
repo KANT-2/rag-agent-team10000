@@ -7,7 +7,8 @@ retrieve() 를 돌리고 확인한다.
 1. 첫 호출이 성공하면 호출 1번, 기록 1줄, 쉬지 않음, 검색 기록에 vector_retries 없음.
 2. 연결 오류 한 번 뒤 성공하면 호출 2번, 두 시도 모두 기록, 벡터 순위를 씀(vector_fallback 아님).
 3. 두 번 다 실패하면 지금처럼 키워드 검색으로 이어 감(vector_fallback), 두 시도 모두 기록.
-4. 401·403·400·429 는 다시 부르지 않는다(RetrievalError 그대로). 5xx·시간 초과는 다시 부른다.
+4. 401·403·400·429 는 다시 부르지 않는다(RetrievalError 그대로). 5xx·시간 초과는 다시 부른다. 다시 부른 호출이 API 오류가
+   아닌 예외로 실패해도 키워드 검색으로 이어 간다(첫 호출의 그런 예외는 그 전처럼 그대로 올라간다).
 5. 남은 질문 시간이 query_timeout_s 의 두 배보다 적으면 다시 부르지 않는다.
 6. query_retries 0 이면 그 전과 같다. 설정 값 검사.
 7. 질의 임베딩 캐시를 켜도 같은 규칙이고, 실패한 시도는 캐시에 남지 않는다.
@@ -245,6 +246,26 @@ class ClientErrorsAreNotRetried(unittest.TestCase):
                                  ["연결·시간 초과: FakeConnection", f"HTTP {status}"])
                 self.assertTrue(run.trace.retrieval["vector_fallback"])
                 self.assertEqual([item["chunk_id"] for item in ranking], ["laser_ko:p0100:001"])
+
+    def test_unexpected_error_on_the_retry_keeps_the_keyword_fallback(self):
+        """첫 호출이 연결 오류, 다시 부른 호출이 API 오류가 아닌 예외(깨진 응답 본문을 읽다 난 오류 등)여도 다시 부르지
+        않았을 때처럼 키워드 검색으로 이어 간다(2026-11-27 리뷰)."""
+        for error in (RuntimeError("bad body"), AttributeError("'str' object has no attribute 'data'"),
+                      ValueError("Expecting value")):
+            with self.subTest(error=type(error).__name__), Run([FakeConnection("reset"), error]) as run:
+                ranking = run.retrieve()
+                self.assertEqual(len(run.client.requests), 2)
+                self.assertTrue(run.trace.retrieval["vector_fallback"])
+                self.assertEqual(run.trace.retrieval["vector_retries"], 1)
+                self.assertEqual([item["chunk_id"] for item in ranking], ["laser_ko:p0100:001"])
+
+    def test_unexpected_error_on_the_first_call_still_raises(self):
+        """첫 호출의 예상 밖 오류는 그 전처럼 그대로 올라간다(다시 부르지 않음)."""
+        with Run([RuntimeError("bad body")]) as run:
+            with self.assertRaises(RuntimeError):
+                run.retrieve()
+        self.assertEqual(len(run.client.requests), 1)
+        run.sleep.assert_not_called()
 
 
 class TimeBudget(unittest.TestCase):
