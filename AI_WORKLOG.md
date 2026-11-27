@@ -2798,3 +2798,11 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
 - 변경: `app/screen_b.py` 의 `DOC_ID` 에 `inkjet_qsg_ko → QSG-INKJET-CVT830`, `laser_qsg_ko → QSG-LASER-CVL2480` 두 줄. `tests/test_screen_doc_ids.py`(새 파일): `eval/*.jsonl` 의 정답 문서 ID 가 모두 `DOC_NAME` 의 공식 ID 로 이어지는지 확인.
 - 검증(실측): 새 테스트 통과. 전체 `unittest discover` 553개 중 오류 3개는 모두 이 환경에 `pymupdf` 가 없어 `test_brochure_ingest`·`test_guide_chunks`·`test_ingest` 를 불러오지 못한 것이고 그 밖의 실패는 없다(이 변경과 무관, 다른 환경에서는 미실행). 화면을 브라우저로 띄워 보지는 않았다.
 - 미해결: 없음. 다음: 조영우 리뷰 후 병합. 서버 재시작 필요 없음.
+
+### 2026-11-27 — Claude (조영우 요청) · 2차 제출 후보: 브로슈어 '-' 칸 규칙 켜기 (초안 PR, 1차 제출 뒤 머지)
+
+- 배경: PR #59(장충만)로 '-' 칸 규칙 스위치가 기본 꺼짐으로 들어왔다. 요청이 바뀐 36문항만 다시 집계하면 끔 88.9 → 켬 93.1, 내린 문항 0이었다(AI 채점, 장충만 실측). 함정 31의 잘못 단정은 끔·켬 모두 0, 토큰은 약 +1%다. 조영우가 2차 후보에 넣기로 했다.
+- 변경 파일(브랜치 `perf/1127-brochure-dash-rule-on`, 기준 `80d5503`): `configs/official.yaml`(`generation.budget_prompt.brochure_dash_rule: true`), `tests/test_brochure_pipeline.py`(지시문 끝 비교가 설정값에 따라 '-' 규칙 문장을 기대하도록 함, 일반 질문에는 붙지 않는지도 확인), `AI_WORKLOG.md`.
+- 검증(실측, 생성 API 없이 저장 벡터·가짜 생성기): 이 설정 = PR #59 시험의 켬 설정으로, eval 428문항 요청 428/428 같다. main과 다른 문항은 201개이고 모두 브로슈어 근거가 붙는 요청이다. 전체 테스트 `Ran 613 tests ... OK`. 고친 테스트는 규칙을 끈 설정에서도 통과한다.
+- 주의: 포털은 제출 시점의 main 최신 커밋을 쓴다. 그래서 **1차 제출이 접수된 뒤에 머지**한다. 머지 뒤에는 서버 재시작(안중섭)과 사전 테스트를 해야 한다.
+- 다음: 1차 제출 → 이 PR 머지 → 서버 재시작 → 2차 제출(22:00 전).
