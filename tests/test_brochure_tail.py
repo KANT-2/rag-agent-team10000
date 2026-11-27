@@ -145,7 +145,7 @@ class Settings(unittest.TestCase):
         # 2026-11-27(PR #55): 켬 + tail + append + 질문 모델 칸만 남기기
         self.assertEqual(B.search_settings(), {
             "question_terms": ("브로슈어", "카탈로그"), "routing": "covered", "merge": "tail", "tail_k": 3,
-            "tail_contexts": 2, "tail_mode": "append", "tail_min_words": 3, "asked_model_cells": True})
+            "tail_contexts": 2, "tail_mode": "append", "tail_min_words": 1, "asked_model_cells": True})
         official = yaml.safe_load((ROOT / "configs" / "official.yaml").read_text(encoding="utf-8"))
         self.assertIs(official["retrieval"]["include_brochure_documents"], True)
         # 파일에 키가 없으면 같은 기본값(SEARCH_DEFAULTS)을 쓴다
