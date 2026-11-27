@@ -3031,5 +3031,6 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
 - 변경: `configs/brochures.yaml` `search.tail_min_words` 3→1(주석에 사유), `tests/test_brochure_tail.py` 공식 기본값 테스트(`Settings.test_committed_defaults`)의 기대값 3→1. 가짜 조각 테스트의 `tail_min_words: 1` 고정은 그대로.
 - 검증(실측): 전체 `unittest discover` 634개 중 오류 3개는 이 PC 에 `pymupdf` 가 없어 `test_brochure_ingest`·`test_guide_chunks`·`test_ingest` 를 불러오지 못한 것이고 그 밖의 실패는 없다(다른 환경에서는 미실행). 되돌림 코드의 생성 요청(486문항)은 `main` 에서 값만 1로 바꾼 코드와 486/486 같고, 현재 `main` 과는 159문항이 다르다. V27-18·V27-26 에 브로슈어 근거가 다시 붙는다(14·8개).
 - 얻는 것을 포기한 것: #66 의 토큰 −1.6%(약 +0.3점 추정).
+- 독립 표본 사용 기록(조영우 리뷰 요청): 이 비교에 H26-16·H26-23 을 썼다(실제 API 3 vs 1, 각 2회). 이후 미사용 독립 표본(H26) 집계에서 이 둘은 제외한다. 이미 두 번 쓴 H26-11~22 중 H26-16·H26-23 이 포함된 것과는 별개로, 이번 사용도 기록해 둔다.
 - 미해결: 되돌린 조합(#67 켬·캐시 켬)의 실제 API 점수는 재지 않았다. '브로슈어를 직접 말한 질문만 완화'(2번)는 Final 전 후보로 남긴다.
 - 다음: 조영우 리뷰·머지. 머지하면 `main` HEAD 가 바뀌므로 안중섭이 새 커밋으로 서버를 다시 켜고 사전 테스트 후 2차 제출.
