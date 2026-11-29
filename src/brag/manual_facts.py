@@ -190,7 +190,8 @@ def _tray_capacity_fact(request: re.Match[str], model: str, document: str, chunk
     multipurpose = request["tray"] == "다용도"
     tray_label = "다용도 용지함" if multipurpose else "용지함"
     display_label = tray_label if multipurpose else "기본 용지함"
-    matches: dict[tuple[str, str], ManualFact] = {}
+    chunks = tuple(chunks)
+    matches: dict[tuple[str, str, str], ManualFact] = {}
     for chunk in chunks:
         if (chunk.get("document_id") != document or chunk.get("chunk_type") != "table_row"
                 or chunk.get("subsection") != "인쇄 용지 사양" or model not in (chunk.get("applicable_models") or ())):
@@ -207,7 +208,30 @@ def _tray_capacity_fact(request: re.Match[str], model: str, document: str, chunk
             continue
         count, weight = limit.groups()
         answer = f"{model}의 {display_label}에는 {weight} g/m² 일반 용지를 최대 {count}매 넣을 수 있습니다."
-        matches.setdefault((count, weight), ManualFact(chunk, f"{count}매", answer))
+        reference = re.search(r"\s(\d+)$", cells[2])
+        qualifier = ""
+        evidence = chunk
+        if reference:
+            prefix = re.compile(rf"^주\s*{reference[1]}\s*\)\s*")
+            notes = {prefix.sub("", note).strip() for note in chunk.get("footnotes", ())
+                     if prefix.match(note) and prefix.sub("", note).strip()}
+            if len(notes) != 1:
+                return None
+            qualifier = next(iter(notes))
+            sources = [source for source in chunks
+                       if source.get("document_id") == document
+                       and source.get("section_path") == chunk.get("section_path")
+                       and source.get("subsection") == chunk.get("subsection")
+                       and source.get("chunk_type") == "text"
+                       and source.get("page_pdf") in {chunk["page_pdf"], chunk["page_pdf"] + 1}
+                       and any(prefix.match(line) and prefix.sub("", line).strip() == qualifier
+                               for line in source["text"].splitlines())]
+            if not sources:
+                return None
+            source_ids = [chunk["chunk_id"], *(source["chunk_id"] for source in sources)]
+            evidence = {**chunk, "citation_chunk_ids": source_ids, "context_chunk_ids": source_ids}
+            answer += f" 단, {qualifier}"
+        matches.setdefault((count, weight, qualifier), ManualFact(evidence, f"{count}매", answer))
     return next(iter(matches.values())) if len(matches) == 1 else None
 
 

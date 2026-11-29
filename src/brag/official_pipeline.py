@@ -2461,8 +2461,14 @@ def answer(question: dict, trace: Trace) -> dict:
     citations = []
     if generated["status"] == "answered":
         cited_from = citation_contexts(contexts, sent, generated.get("issues"))
-        if partial_index is not None:   # 코드가 찾은 부분 답의 근거는 원래 묶음 그대로
-            cited_from = [*cited_from[:partial_index - 1], contexts[partial_index - 1], *cited_from[partial_index:]]
+        if partial_index is not None:   # 코드가 찾은 부분 답의 근거는 원래 묶음과 검증된 각주
+            partial_context = contexts[partial_index - 1]
+            source_ids = partial_fact.chunk.get("citation_chunk_ids")
+            if source_ids:
+                original_ids = partial_context.get("citation_chunk_ids") or [partial_context["chunk_id"]]
+                partial_context = {**partial_context,
+                                   "citation_chunk_ids": list(dict.fromkeys([*original_ids, *source_ids]))}
+            cited_from = [*cited_from[:partial_index - 1], partial_context, *cited_from[partial_index:]]
         used = _complete_alternative_citation(
             cited_from, generated["used_evidence"], generated["answer"],
             (trace.retrieval or {}).get("alternative_scope_pair") or {},

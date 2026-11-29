@@ -24,6 +24,34 @@ def tearDownModule():
     _BROCHURE_OFF.stop()
 
 
+class PartialManualFactCitations(unittest.TestCase):
+    def test_partial_tray_answer_cites_verified_note_and_other_answer(self):
+        from brag.manual_facts import ManualFact
+        from brag.tracing import Trace
+
+        row = {"chunk_id": "inkjet_ko:p0040:001", "document_id": "inkjet_ko", "page_pdf": 40}
+        note = {"chunk_id": "inkjet_ko:p0041:001", "document_id": "inkjet_ko", "page_pdf": 41}
+        other = {"chunk_id": "inkjet_ko:p0042:001", "document_id": "inkjet_ko", "page_pdf": 42}
+        sources = {c["chunk_id"]: c for c in (row, note, other)}
+        fact = ManualFact({**row, "citation_chunk_ids": [row["chunk_id"], note["chunk_id"]]},
+                          "80매", "최대 80매이며 큰 용지는 1매만 넣습니다.")
+        question = "DCP-T830DW 다용도 용지함에 최대 몇 매 넣나요? 무선 연결 방법은 무엇인가요?"
+        generated = {"status": "answered", "answer": "무선 메뉴를 사용하세요.",
+                     "used_evidence": [2], "served_model": "offline"}
+        with patch.dict(_official.CONFIG["retrieval"], structured_spec_context=True), \
+                patch.dict(_official.CONFIG["grounding"], check=False), \
+                patch.object(_official, "_base_chunks", return_value=[]), \
+                patch.object(_official, "_chunks", return_value=(list(sources.values()), sources)), \
+                patch.object(_official, "find_manual_fact", side_effect=[None, fact]), \
+                patch.object(_official, "retrieve", return_value=[{"chunk_id": row["chunk_id"]}]), \
+                patch.object(_official, "_contexts", return_value=[row, other]), \
+                patch.object(_official, "_generate_grounded", return_value=generated):
+            result = _official.answer({"question": question}, Trace())
+        self.assertIn("1매", result["answer"])
+        self.assertIn("무선 메뉴", result["answer"])
+        self.assertEqual({c["pdf_page"] for c in result["citations"]}, {40, 41, 42})
+
+
 class AdaptiveGeneration(unittest.TestCase):
     def setUp(self):
         self.model = "MFC-T930DW"

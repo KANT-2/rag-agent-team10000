@@ -59,8 +59,8 @@ class ManualFacts(unittest.TestCase):
                     "subsection": "인쇄 용지 사양", "applicable_models": [model]}
         base = {**template, "cells": {"col1": "용지 입력", "col2": "용지함",
                                      "col3": "최대 용지용량", "col4": "최대 120매, 80gsm 일반 용지"}}
-        multi = {**template, "cells": {"col1": "용지 입력", "col2": f"다용도 용지함 2 ({model})",
-                                      "col3": "최대 용지용량 3", "col4": "최대 40매, 80gsm 일반 용지"}}
+        multi = {**template, "cells": {"col1": "용지 입력", "col2": f"다용도 용지함 ({model})",
+                                      "col3": "최대 용지용량", "col4": "최대 40매, 80gsm 일반 용지"}}
         question = f"{model}에서 기본 용지함에 80 g/m² 일반 용지를 몇 장까지 넣나요?"
         fact = find_manual_fact(question, model, [multi, base])
         self.assertIs(fact.chunk, base)
@@ -68,6 +68,28 @@ class ManualFacts(unittest.TestCase):
         self.assertIs(find_manual_fact(question.replace("기본", "다용도"), model, [base, multi]).chunk, multi)
         self.assertIsNone(find_manual_fact(question.replace("80", "120"), model, [base, multi]))
         self.assertIsNone(find_manual_fact(question + " 실제로 몇 장 들어 있나요?", model, [base, multi]))
+
+    def test_multipurpose_tray_keeps_capacity_note_and_cites_its_page(self):
+        model = "DCP-T830DW"
+        note_text = "주3) 큰 용지는 한 번에 1매만 넣을 수 있습니다."
+        row = {"document_id": "inkjet_ko", "chunk_type": "table_row",
+               "chunk_id": "inkjet_ko:p0040:001", "page_pdf": 40,
+               "section_path": ["사양", "인쇄 용지 사양"], "subsection": "인쇄 용지 사양",
+               "applicable_models": [model], "footnotes": [note_text],
+               "cells": {"a": "용지 입력", "b": "다용도 용지함",
+                         "c": "최대 용지용량 3", "d": "최대 80매, 80gsm 일반 용지"}}
+        source = {"document_id": "inkjet_ko", "chunk_type": "text",
+                  "chunk_id": "inkjet_ko:p0041:001", "page_pdf": 41,
+                  "section_path": row["section_path"], "subsection": row["subsection"],
+                  "text": note_text}
+        question = f"{model} 다용도 용지함에 최대 몇 매 넣나요?"
+        fact = find_manual_fact(question, model, [row, source])
+        self.assertIsNotNone(fact)
+        self.assertIn("80매", fact.answer)
+        self.assertIn("1매", fact.answer)
+        self.assertEqual(fact.chunk["citation_chunk_ids"], [row["chunk_id"], source["chunk_id"]])
+        self.assertEqual(fact.chunk["context_chunk_ids"], [row["chunk_id"], source["chunk_id"]])
+        self.assertIsNone(find_manual_fact(question, model, [row]))
 
     def test_model_swap_selects_a_different_number_from_the_same_row(self):
         row = specification("중량(비품 포함)", "• (HL-L2464DW) 10.1 kg • (DCP-L2640DW) 11.4 kg")
