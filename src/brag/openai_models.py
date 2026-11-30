@@ -6,6 +6,8 @@
 """
 from __future__ import annotations
 
+from .country_scope import mask_country_rows
+
 import json
 import re
 from typing import Iterable
@@ -256,8 +258,9 @@ BUDGET_BROCHURE_DASH_RULE = (
     "\n브로슈어 사양표에서 질문 모델의 칸 값이 '-'이면 그 모델에는 그 기능이 없다는 뜻이므로 "
     "'해당 기능 없음(표에 -)'이라고 쓰세요. 표에 그 항목의 행 자체가 없으면 이 규칙을 쓰지 마세요.")
 # generation.budget_prompt 의 키(모두 false 면 지금과 같은 글자를 보낸다).
+
 BUDGET_PROMPT_OPTIONS = ("short_headers", "minimal_no_context", "complete_answers", "scope_crossref",
-                         "brochure_dash_rule")
+                         "brochure_dash_rule", "country_scope_filter")
 
 
 class OpenAIEmbedder:
@@ -366,7 +369,10 @@ class OpenAIResponseGenerator:
             prompt = f"질문: {question}\n[근거 1] {context['text']}\n답변 초안: {prepared}"
             instructions = MANUAL_FACT_SYSTEM_PROMPT
         else:
-            prompt = build_official_prompt(question, contexts, detected_models, compact=self.compact_context,
+            prompt_contexts = contexts
+            if self.budget_context and self.prompt_options.get("country_scope_filter"):
+                prompt_contexts = mask_country_rows(question, contexts, detected_models)
+            prompt = build_official_prompt(question, prompt_contexts, detected_models, compact=self.compact_context,
                                            short_headers=bool(self.prompt_options.get("short_headers")),
                                            scope_crossref=bool(self.prompt_options.get("scope_crossref")))
             system = BUDGET_SYSTEM_PROMPT if self.budget_context else OFFICIAL_SYSTEM_PROMPT

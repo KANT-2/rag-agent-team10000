@@ -28,6 +28,8 @@ generation:
     # 브로슈어 사양표 칸이 '-'이면 그 모델에 그 기능이 없다고 답하게 하는 한 문장(2026-11-27 시험, PR #59).
     # 2026-11-27 켬(2차 제출 후보): 요청이 바뀐 36문항 끔 88.9 → 켬 93.1, 내린 문항 0(AI 채점·사람 확인 전, 장충만 실측).
     brochure_dash_rule: true
+    # Experimental condition interpretation rule. Default OFF.
+    country_scope_filter: false
 # 근거 대조 검사(2026-11-26, 1단계 표시만): 답의 수치가 인용한 근거 글에 있는지 글자로 확인해 meta.answer_issues 에
 # grounding:... 표시를 남긴다. 답·인용·토큰은 바뀌지 않는다. false = 끔(지금과 같은 응답).
 grounding:

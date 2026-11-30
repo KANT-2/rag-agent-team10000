@@ -1,0 +1,193 @@
+import copy
+import unittest
+
+from brag.country_scope import (
+    MASK, applies, parse_scope, mask_country_rows, masked_citation_ids
+)
+
+KR = "\ud55c\uad6d"
+IN = "\uc778\ub3c4"
+PH = "\ud544\ub9ac\ud540"
+EX = "\uc81c\uc678"
+INC = "\uc758 \uacbd\uc6b0"
+
+A = "MFC-L2885DW"
+B = "MFC-L2805DW"
+C = "DCP-L2640DW"
+
+FIRST = (
+    f"({IN}, {KR} \ubc0f {PH} {EX}) "
+    f"{C}/DCP-L2680DW/{B}/{A}"
+)
+
+SECOND = (
+    f"({IN}{INC}) DCP-L2605DW/{C}/DCP-L2680DW "
+    f"({PH}{INC}) {C} ({KR}{INC}) {B}"
+)
+
+
+class CountryScopeTests(unittest.TestCase):
+
+    def setUp(self):
+        self.contexts = [{
+            "chunk_id": "fixture",
+            "context_chunk_ids": ["a", "b", "c"],
+            "text": (
+                "Toner\n"
+                "Inbox toner | 5000 | MFC-L2880DWXL\n"
+                f"Inbox toner | 1200 | {FIRST}\n"
+                f"Inbox toner | 3000 | {SECOND}\n"
+                "Unrelated row | 250 | DCP-L2605DW"
+            )
+        }]
+
+    def question(self, model, country=KR):
+        return (
+            country + "\uc5d0\uc11c \uad6c\uc785\ud55c "
+            + model + " inbox toner?"
+        )
+
+    def test_excluded_country(self):
+        self.assertFalse(applies(parse_scope(FIRST), "KR", A))
+
+    def test_correct_country_model(self):
+        self.assertTrue(applies(parse_scope(SECOND), "KR", B))
+
+    def test_wrong_country_model(self):
+        self.assertFalse(applies(parse_scope(SECOND), "KR", A))
+
+    def test_india_and_philippines(self):
+        for country in ("IN", "PH"):
+            self.assertTrue(applies(parse_scope(SECOND), country, C))
+
+    def test_exclusion_outside_country(self):
+        self.assertTrue(applies(parse_scope(FIRST), "AU", A))
+
+    def test_unknown_format(self):
+        self.assertIsNone(parse_scope("unknown " + FIRST))
+
+    def test_negative_query_masks_three_values(self):
+        result = mask_country_rows(
+            self.question(A), self.contexts, [A]
+        )
+        self.assertEqual(result[0]["text"].count(MASK), 3)
+        for value in ("1200", "3000", "5000"):
+            self.assertNotIn(value, result[0]["text"])
+
+    def test_positive_query_preserves_correct_value(self):
+        result = mask_country_rows(
+            self.question(B), self.contexts, [B]
+        )
+        self.assertIn("3000", result[0]["text"])
+        self.assertNotIn("1200", result[0]["text"])
+        self.assertNotIn("5000", result[0]["text"])
+
+    def test_unrelated_row_preserved(self):
+        result = mask_country_rows(
+            self.question(A), self.contexts, [A]
+        )
+        self.assertIn(
+            "Unrelated row | 250 | DCP-L2605DW",
+            result[0]["text"]
+        )
+
+    def test_no_country_unchanged(self):
+        self.assertEqual(
+            mask_country_rows("Inbox toner?", self.contexts, [A]),
+            self.contexts
+        )
+
+    def test_multi_model_unchanged(self):
+        self.assertEqual(
+            mask_country_rows(self.question(A), self.contexts, [A, B]),
+            self.contexts
+        )
+
+    def test_original_context_unchanged(self):
+        original = copy.deepcopy(self.contexts)
+        result = mask_country_rows(
+            self.question(A), self.contexts, [A]
+        )
+        self.assertEqual(self.contexts, original)
+        self.assertEqual(
+            result[0]["context_chunk_ids"],
+            original[0]["context_chunk_ids"]
+        )
+
+
+    def citation_fixture(self):
+        context = {
+            **self.contexts[0],
+            "citation_chunk_ids": ["a", "b", "c"]
+        }
+
+        by_id = {}
+
+        for cid, scope, value in [
+            ("a", "MFC-L2880DWXL", "5000"),
+            ("b", FIRST, "1200"),
+            ("c", SECOND, "3000")
+        ]:
+            by_id[cid] = {
+                "chunk_type": "table_row",
+                "cells": {
+                    "col1": "Inbox toner",
+                    "col2": value,
+                    "col3": scope
+                },
+                "footnotes": ["shared note"]
+            }
+
+        return context, by_id
+
+    def test_remove_masked_citations(self):
+        context, by_id = self.citation_fixture()
+
+        self.assertEqual(
+            masked_citation_ids(
+                self.question(B), context, [B], by_id
+            ),
+            {"a", "b"}
+        )
+
+    def test_no_valid_replacement_keeps_citations(self):
+        context, by_id = self.citation_fixture()
+
+        self.assertEqual(
+            masked_citation_ids(
+                self.question(A), context, [A], by_id
+            ),
+            set()
+        )
+
+    def test_unique_footnote_is_preserved(self):
+        context, by_id = self.citation_fixture()
+        by_id["b"]["footnotes"].append("unique note")
+
+        self.assertEqual(
+            masked_citation_ids(
+                self.question(B), context, [B], by_id
+            ),
+            {"a"}
+        )
+
+    def test_prepared_answer_unchanged(self):
+        context, by_id = self.citation_fixture()
+        context["prepared_answer"] = "draft"
+
+        self.assertEqual(
+            masked_citation_ids(
+                self.question(B), context, [B], by_id
+            ),
+            set()
+        )
+
+    def test_no_country_citation_unchanged(self):
+        context, by_id = self.citation_fixture()
+
+        self.assertEqual(
+            masked_citation_ids(
+                "Inbox toner?", context, [B], by_id
+            ),
+            set()
+        )

@@ -5,6 +5,8 @@ text-embedding-3-small만 사용하는 별도 진입점을 제공한다.
 """
 from __future__ import annotations
 
+from .country_scope import masked_citation_ids
+
 import hashlib
 import json
 import logging
@@ -2779,7 +2781,20 @@ def answer(question: dict, trace: Trace) -> dict:
         anchors, supplementary = [], []
         for index in used:
             context = restored_spec_chunk if restored_spec_chunk is not None else cited_from[index - 1]
+            excluded_ids = set()
+            if (
+                CONFIG["generation"].get("budget_prompt", {}).get("country_scope_filter")
+                and sent and index in sent
+                and fact is None and partial_index is None
+                and restored_spec_chunk is None
+                and not CODE_RESCUE_ISSUES.intersection(generated.get("issues") or ())
+            ):
+                excluded_ids = masked_citation_ids(
+                    text, context, found["targets"], by_id
+                )
             for citation in _citations_for_context(context, by_id):
+                if citation["chunk_id"] in excluded_ids:
+                    continue
                 if citation["chunk_id"] == context["chunk_id"]:
                     anchors.append(citation)
                 else:
