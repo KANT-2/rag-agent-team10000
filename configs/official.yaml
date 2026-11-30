@@ -174,6 +174,8 @@ retrieval:
   # false = 끔(main f73e87e 와 같은 요청). 2026-11-27 실제 API 실측(AI_WORKLOG 23:40 기록: noevA 기본 92.0 → 95.4,
   #   메시지 질문 40개 83.8 → 91.2. 일곱 묶음은 켜도 요청이 같다)을 보고 켰다.
   context_message_row_slot: true
+  # Preserve a relevant omitted fourth QSG context.
+  context_qsg_fourth_slot: false
   route_by_document: true
   # 빠른 설정 가이드 2종(QSG-INKJET-CVT830, QSG-LASER-CVL2480 — 공지 #714)을 같은 제품군 설명서와 함께 검색한다.
   # true = 가이드도 검색. data/processed/companion_chunks.jsonl 이 있어야 한다. 없으면 서버가 시작할 때 오류로 멈춘다
