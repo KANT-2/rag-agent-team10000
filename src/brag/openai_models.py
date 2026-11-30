@@ -364,6 +364,7 @@ class OpenAIResponseGenerator:
     def generate(self, question: str, contexts: list[dict], detected_models: list[str], trace: Trace) -> dict:
         prepared = contexts[0].get("prepared_answer") if len(contexts) == 1 else None
         item_output = bool(contexts) and not prepared
+        masked_evidence = []
         if prepared:
             context = contexts[0]
             prompt = f"질문: {question}\n[근거 1] {context['text']}\n답변 초안: {prepared}"
@@ -372,6 +373,8 @@ class OpenAIResponseGenerator:
             prompt_contexts = contexts
             if self.budget_context and self.prompt_options.get("country_scope_filter"):
                 prompt_contexts = mask_country_rows(question, contexts, detected_models)
+                masked_evidence = [i for i, (before, after) in enumerate(zip(contexts, prompt_contexts), 1)
+                                   if before["text"] != after["text"]]
             prompt = build_official_prompt(question, prompt_contexts, detected_models, compact=self.compact_context,
                                            short_headers=bool(self.prompt_options.get("short_headers")),
                                            scope_crossref=bool(self.prompt_options.get("scope_crossref")))
@@ -449,4 +452,7 @@ class OpenAIResponseGenerator:
         else:
             parsed["answer"] = answer
         parsed["served_model"] = served_model
+        if masked_evidence:
+            # Internal metadata: actual modified contexts, numbered as in the prompt.
+            parsed["country_scope_masked_evidence"] = masked_evidence
         return parsed

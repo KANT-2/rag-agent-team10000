@@ -2,7 +2,7 @@ import copy
 import unittest
 
 from brag.country_scope import (
-    MASK, applies, parse_scope, mask_country_rows, masked_citation_ids
+    MASK, applies, parse_scope, question_country, mask_country_rows, masked_citation_ids
 )
 
 KR = "\ud55c\uad6d"
@@ -191,3 +191,51 @@ class CountryScopeTests(unittest.TestCase):
             ),
             set()
         )
+
+    def test_negated_or_ambiguous_country_never_masks_or_removes_citations(self):
+        context, by_id = self.citation_fixture()
+        for question in (
+            f"한국용이 아닌 {B}의 토너 용량은?",
+            f"한국에서 구입하지 않은 {B}의 토너 용량은?",
+            f"한국에서 구매 안 한 {B}의 토너 용량은?",
+            f"한국 제외 {B}의 토너 용량은?",
+            f"한국용 말고 {B}의 토너 용량은?",
+            f"한국에서 구입 예정인 {B}의 토너 용량은?",
+            f"한국에서 구입한 {B}를 해외에서 쓸 때 토너 용량은?",
+        ):
+            with self.subTest(question=question):
+                self.assertIsNone(question_country(question))
+                self.assertEqual(mask_country_rows(question, [context], [B]), [context])
+                self.assertEqual(masked_citation_ids(question, context, [B], by_id), set())
+
+    def test_explicit_affirmative_country(self):
+        for question in (
+            f"한국에서 구입한 {B}의 토너 용량은?",
+            f"한국에서 구매한 {B}의 토너 용량은?",
+            f"한국용 {B}의 토너 용량은?",
+            f"한국의 경우 {B}의 토너 용량은?",
+        ):
+            with self.subTest(question=question):
+                self.assertEqual(question_country(question), "KR")
+
+    def test_masked_evidence_number_remapping(self):
+        from brag import official_pipeline as op
+        from brag.tracing import Trace
+        trace = Trace()
+        trace.retrieval = {}
+        result = {"country_scope_masked_evidence": [2]}
+        op._record_country_scope_masking(
+            result, [0, 5], [{"chunk_id": "a"}, {"chunk_id": "b"}], trace)
+        self.assertEqual(result["country_scope_masked_evidence"], [6])
+        self.assertEqual(trace.retrieval["country_scope_filter"][0][0]["context_number"], 6)
+        self.assertEqual(trace.retrieval["country_scope_filter"][0][0]["anchor_chunk_id"], "b")
+
+    def test_no_actual_masking_no_metadata(self):
+        from brag import official_pipeline as op
+        from brag.tracing import Trace
+        trace = Trace()
+        trace.retrieval = {}
+        result = {}
+        op._record_country_scope_masking(result, [0], [{"chunk_id": "a"}], trace)
+        self.assertEqual(result, {})
+        self.assertNotIn("country_scope_filter", trace.retrieval)

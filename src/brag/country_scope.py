@@ -74,7 +74,18 @@ def applies(groups, country, model):
     )
 
 
-def question_country(question):
+def question_country(question: str) -> str | None:
+    """Return a country only for an explicit, unambiguous affirmative scope."""
+    # Negation, hypothetical/alternative scope or import/export can reverse the
+    # meaning of a country mention. Preserve the original evidence in doubt.
+    if re.search(
+        r"아니|아닌|않|못|제외|이외|외의|말고|대신|해외|국외|외국|수입|수출|"
+        r"다른\s*(?:국가|나라)|가정|만약|(?:^|\s)안(?:\s|$)|"
+        r"(?:구입|구매|판매)\s*(?:전|예정)",
+        question,
+    ):
+        return None
+
     mentioned = {
         code for name, code in COUNTRIES.items()
         if name in question
@@ -96,8 +107,9 @@ def question_country(question):
 
     for name, code in COUNTRIES.items():
         if re.search(
-            re.escape(name) +
-            r"\s*(?:\uc5d0\uc11c\s*(?:\uad6c\uc785|\uad6c\ub9e4|\ud310\ub9e4)|\uc6a9|\uc758\s*\uacbd\uc6b0)",
+            r"(?<![가-힣A-Za-z0-9])" + re.escape(name) +
+            r"\s*(?:에서\s*(?:구입|구매|판매)(?:한|했|된|되는|하는|(?=\s|$))"
+            r"|용(?=\s|$)|의\s*경우(?=\s|$|[,?:]))",
             question,
         ):
             return code

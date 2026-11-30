@@ -66,6 +66,30 @@ class OpenAIModels(unittest.TestCase):
         self.assertEqual(seen[0]["reasoning"]["effort"], "low")
         self.assertIn("조건이 붙은 설정 메뉴", seen[0]["instructions"])
 
+
+    def test_country_masking_metadata_matches_actual_prompt(self):
+        model = "MFC-L2805DW"
+        context = [{"text": (
+            "토너 | 1200 | (한국 제외) MFC-L2805DW\n"
+            "토너 | 3000 | (한국의 경우) MFC-L2805DW"
+        ), "applicable_models": [model], "models_source": "table_cell_models"}]
+        response = SimpleNamespace(
+            status="completed", model="gpt-6-luna",
+            output_text=json.dumps({"items": [{"topic": "토너", "status": "answered",
+                                                "answer": "3000매", "used_evidence": [1]}]}),
+            usage=SimpleNamespace(input_tokens=120, output_tokens=30),
+        )
+        for budget, enabled, expected in ((True, True, True), (True, False, False), (False, True, False)):
+            with self.subTest(budget=budget, enabled=enabled):
+                seen = []
+                client = SimpleNamespace(responses=SimpleNamespace(create=lambda **kw: seen.append(kw) or response))
+                generator = OpenAIResponseGenerator("gpt-6-luna", client=client, sdk=SDK,
+                    budget_context=budget, prompt_options={"country_scope_filter": enabled})
+                result = generator.generate(f"한국에서 구입한 {model}의 토너 용량은?", context, [model], Trace())
+                self.assertEqual("Value omitted:" in seen[0]["input"], expected)
+                self.assertEqual(result.get("country_scope_masked_evidence"), [1] if expected else None)
+                self.assertIn("3000", seen[0]["input"])
+
     def test_usage_must_contain_real_counts(self):
         payload = {"status": "answered", "answer": "20매입니다.", "used_evidence": [1]}
         for usage in (None, SimpleNamespace(input_tokens=120),
