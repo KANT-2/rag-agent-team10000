@@ -1932,7 +1932,7 @@ def _budget_extra_indices(question: str, contexts: list[dict], selected: list[in
     return added
 
 
-def _budget_context_indices(question: str, contexts: list[dict], models: list[str],
+def _budget_context_indices_base(question: str, contexts: list[dict], models: list[str],
                             fill: list[int] | None = None) -> list[int]:
     """Keep the strongest retrieval results and fill remaining slots with question-matched pages.
     fill(빈 목록)을 주면 맨 끝의 낱말 채움이 고른 번호를 고른 순서대로 그 목록에 더한다(앞 세 근거·모델 근거·비교 짝·
@@ -1993,6 +1993,20 @@ def _budget_context_indices(question: str, contexts: list[dict], models: list[st
         if fill is not None:
             fill.append(index)
     return sorted(selected)
+
+
+def _budget_context_indices(question: str, contexts: list[dict], models: list[str],
+                            fill: list[int] | None = None) -> list[int]:
+    """Preserve a fourth-ranked quick setup guide when omitted."""
+    selected = _budget_context_indices_base(
+        question, contexts, models, fill
+    )
+    if len(contexts) < 4 or 3 in selected:
+        return selected
+    if "_qsg_" not in contexts[3].get("document_id", ""):
+        return selected
+    return sorted(selected + [3])
+
 
 
 # ---------------------------------------------------------------- 인용한 메시지 행의 쪽 자리 (2026-11-27)
