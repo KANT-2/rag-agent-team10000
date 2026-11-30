@@ -3208,3 +3208,30 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
   - 발동하면 근거가 한도보다 1개 많아져 그 질문의 토큰이 는다. 증가량 미측정.
   - 개선 근거는 2문항 관찰뿐이고 Answer/Evidence 채점 미완료. 별도 40문항에서는 한 번도 발동하지 않았다.
 - 다음: FINAL 제출(13:00)이 끝난 뒤 양성용이 위 미해결을 보고 머지 여부 결정. 머지하면 서버를 새 커밋으로 다시 띄워야 한다.
+
+
+### 2026-11-30T14:33+09:00 ChatGPT - PR #76 review follow-up
+
+- Scope: official.yaml, official_pipeline.py, QSG unittest.
+- Default OFF; model scope, relevance, message and extra evidence guards.
+- Existing six cases retained. Additional regression cases added.
+- Offline verification pending. No API calls or commits.
+
+
+### 2026-11-30T15:41+09:00 — ChatGPT · 양성용 요청 · PR #76 최종 오프라인 검증
+
+- 설정 스위치 기본값 false 유지.
+- 모델 적용 범위 및 근거 관련성 검증 추가.
+- 개발 165문항, 회귀 40문항 오프라인 검증 완료.
+- MAIN/OFF 동일 205/205문항.
+- QSG 누락 복구 F25-20, F25-27.
+- 정답 근거 페이지 227/238 → 229/238.
+- 검색 순위, 기존 근거 및 PR #75 변경 0건.
+- 입력 글자 수 1050034 → 1051686.
+- 근거 번호 매핑 오류 0건.
+- QSG 테스트 18개 및 전체 unittest 807개 통과.
+- 전체 테스트 7.342초, git diff --check 통과.
+- 실제 API 호출 없음. Answer, Evidence, False Answer, 실제 토큰 및 API 지연 시간 미측정.
+- 남은 위험: F25-27의 LAN 적용 확인용 행은 생성 입력에 전달되지 않음.
+- 기본 OFF 상태로 재리뷰 권장. ON 적용 보류.
+- 커밋, Push, 병합 미실행.
