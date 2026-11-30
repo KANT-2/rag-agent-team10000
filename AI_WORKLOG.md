@@ -3193,3 +3193,18 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
 - 검증(실측): 전체 단위 테스트 789개 OK(켠 상태). 켠 설정을 읽은 값과 `src/` 는 실제 API 로 잰 비교 브랜치 `r10m`(`413da08`)과 같다. `runner.config_hash(configs/official.yaml)`: main `f73e87e` 0ea7bde4ec50 → 이 브랜치 bc2f4b3eb3e2.
 - 미해결: 팀 체크리스트(PR #72 `reports/1130_final_checklist.md`)대로 11/30 13:00 최종 제출은 `f73e87e` 로 하고, 이 PR 은 그 뒤에 리뷰·머지한다. PR #72 와는 `AI_WORKLOG.md` 끝에 덧붙인 기록끼리 겹쳐서, #72 가 먼저 머지되면 이 PR 을 그 위에 맞추어야 한다. PR #73·main 과는 겹치지 않는다(`git merge-tree` 실측).
 - 다음: 양성용 리뷰(검색·근거 고르기), 장충만·조영우 확인. 머지하면 포털이 기록하는 main 커밋이 바뀌므로, 그 뒤 제출이 있으면 서버 PC 를 새 커밋으로 다시 띄운다.
+
+### 2026-11-30 12:35 KST — Claude (요청: 조영우, 장충만 부재로 대리 리뷰) · PR #76 리뷰와 테스트 파일 unittest 전환 (브랜치 `perf/1130-answer-quality`, 작성자 양성용)
+
+- 한 일: PR #76(4번째 검색 근거가 빠른 설정 가이드인데 근거 고르기에서 빠지면 다시 넣음)을 장충만 몫(생성 컨텍스트 구성·호환성)과 조영우 몫(평가·회귀 테스트)을 합쳐 리뷰했다(조영우 계정의 '댓글' 리뷰, 승인 아님). 리뷰에서 찾은 테스트 문제를 고쳐 커밋 `61a77ba` 로 올렸다. `src/brag/official_pipeline.py` 는 건드리지 않았다.
+- 변경 파일: `tests/test_budget_qsg_preservation.py`(pytest → `unittest.TestCase` + `subTest` + `mock.patch.object`, 케이스 6개·기대값 그대로), `AI_WORKLOG.md`(이 기록).
+- 검증(실측):
+  - 고치기 전: venv 에 pytest 가 없어 팀 명령 `python -B -m unittest discover -s tests` 에서 `test_budget_qsg_preservation` import 오류 1건, 새 케이스 6개는 실행되지 않았다. 케이스 6개를 pytest 없이 손으로 돌리면 6/6 기대값과 같았다.
+  - 고친 뒤: `python -B -m unittest tests.test_budget_qsg_preservation` OK. 일부러 `return sorted(selected + [3])` 를 `return selected` 로 바꾸면 2개 케이스가 실패한다(되돌려 둠).
+  - 전체: 데이터·색인이 없는 임시 worktree 에서 Ran 790, 실패 5건. 같은 환경의 main(`8ab1535`)에서도 같은 5건이 나므로 이 PR 때문이 아니다. 데이터가 있는 환경의 전체 통과는 미실행.
+  - 실제 문서 ID `laser_qsg_ko`·`inkjet_qsg_ko` 에 `_qsg_` 가 들어 있어 조건이 실제 데이터와 맞다. F25-20·F25-27 은 `eval/fresh30_1125_questions.jsonl` 의 개발 문항이다(FINAL 문항 아님).
+- 미해결(리뷰에 남김):
+  - 설정 스위치가 없어 항상 켜진다(#75 와 달리 `configs/` 에 값이 없어 설정 해시로 전·후를 구분할 수 없음). 제안: `retrieval.context_qsg_fourth_slot`.
+  - 발동하면 근거가 한도보다 1개 많아져 그 질문의 토큰이 는다. 증가량 미측정.
+  - 개선 근거는 2문항 관찰뿐이고 Answer/Evidence 채점 미완료. 별도 40문항에서는 한 번도 발동하지 않았다.
+- 다음: FINAL 제출(13:00)이 끝난 뒤 양성용이 위 미해결을 보고 머지 여부 결정. 머지하면 서버를 새 커밋으로 다시 띄워야 한다.
