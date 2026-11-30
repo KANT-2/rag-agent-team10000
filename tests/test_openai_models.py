@@ -88,6 +88,8 @@ class OpenAIModels(unittest.TestCase):
                 result = generator.generate(f"한국에서 구입한 {model}의 토너 용량은?", context, [model], Trace())
                 self.assertEqual("Value omitted:" in seen[0]["input"], expected)
                 self.assertEqual(result.get("country_scope_masked_evidence"), [1] if expected else None)
+                self.assertEqual(result.get("country_scope_masked_rows"),
+                    {1: [context[0]["text"].splitlines()[0]]} if expected else None)
                 self.assertIn("3000", seen[0]["input"])
 
     def test_usage_must_contain_real_counts(self):

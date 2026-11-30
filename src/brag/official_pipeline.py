@@ -5,7 +5,7 @@ text-embedding-3-small만 사용하는 별도 진입점을 제공한다.
 """
 from __future__ import annotations
 
-from .country_scope import masked_citation_ids
+from .country_scope import masked_chunk_ids, masked_citation_ids
 
 import hashlib
 import json
@@ -2446,20 +2446,33 @@ def _brochure_send_contexts(items: list[dict], models: list[str]) -> list[dict]:
     return keep_asked_model_cells(noted, models) if search_settings()["asked_model_cells"] else noted
 
 
-def _record_country_scope_masking(result: dict, numbers: list[int], selected: list[dict], trace: Trace) -> None:
-    """Translate generator-local context numbers; log actual masking, not guessed rows."""
+def _record_country_scope_masking(result: dict, numbers: list[int], selected: list[dict], trace: Trace,
+                                  by_id: dict | None = None) -> None:
+    """Translate generator-local context numbers and record uniquely matched original rows."""
     local = result.pop("country_scope_masked_evidence", [])
+    local_rows = result.pop("country_scope_masked_rows", {})
     masked = [i for i in local if type(i) is int and 1 <= i <= len(numbers)]
     if not masked:
         return
     result["country_scope_masked_evidence"] = [numbers[i - 1] + 1 for i in masked]
+    mapped_rows = {numbers[i - 1] + 1: local_rows[i] for i in masked if local_rows.get(i)}
+    if mapped_rows:
+        result["country_scope_masked_rows"] = mapped_rows
     if trace.retrieval is not None:
-        trace.retrieval.setdefault("country_scope_filter", []).append([
-            {"context_number": numbers[i - 1] + 1,
-             "anchor_chunk_id": selected[i - 1].get("chunk_id"),
-             "reason": "country_model_value_masked"}
-            for i in masked
-        ])
+        if by_id is None:
+            by_id = _chunks()[1] if mapped_rows else {}
+        entries = []
+        for i in masked:
+            lines = local_rows.get(i, [])
+            ids = masked_chunk_ids(selected[i - 1], lines, by_id) if lines else []
+            entries.append({
+                "context_number": numbers[i - 1] + 1,
+                "anchor_chunk_id": selected[i - 1].get("chunk_id"),
+                "masked_chunk_ids": ids,
+                "unresolved_row_count": len(lines) - len(ids),
+                "reason": "country_model_value_masked",
+            })
+        trace.retrieval.setdefault("country_scope_filter", []).append(entries)
 
 
 def _generate_with_brochure_tail(question: str, contexts: list[dict], start: int, models: list[str],
@@ -2491,7 +2504,7 @@ def _generate_with_brochure_tail(question: str, contexts: list[dict], start: int
             }
 
     def finish(result: dict, numbers: list[int], sent: list[dict]) -> dict:
-        _record_country_scope_masking(result, numbers, sent, trace)
+        _record_country_scope_masking(result, numbers, sent, trace, by_id)
         result["used_evidence"] = [numbers[i - 1] + 1 for i in result["used_evidence"]]
         result["sent_contexts"] = {n + 1: context for n, context in zip(numbers, sent)}
         return result
@@ -2803,15 +2816,20 @@ def answer(question: dict, trace: Trace) -> dict:
             if (
                 CONFIG["generation"].get("context_profile") == "budget"
                 and CONFIG["generation"].get("budget_prompt", {}).get("country_scope_filter")
-                and index in generated.get("country_scope_masked_evidence", ())
+                and index in generated.get("country_scope_masked_rows", {})
                 and sent and index in sent
                 and fact is None and partial_index is None
                 and restored_spec_chunk is None
                 and not CODE_RESCUE_ISSUES.intersection(generated.get("issues") or ())
             ):
                 excluded_ids = masked_citation_ids(
-                    text, context, found["targets"], by_id
+                    text, context, found["targets"], by_id,
+                    masked_lines=generated["country_scope_masked_rows"][index],
                 )
+                if excluded_ids and trace.retrieval is not None:
+                    trace.retrieval.setdefault("country_scope_excluded_citations", []).append({
+                        "context_number": index, "chunk_ids": sorted(excluded_ids),
+                    })
             for citation in _citations_for_context(context, by_id):
                 if citation["chunk_id"] in excluded_ids:
                     continue

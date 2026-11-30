@@ -2,7 +2,8 @@ import copy
 import unittest
 
 from brag.country_scope import (
-    MASK, applies, parse_scope, question_country, mask_country_rows, masked_citation_ids
+    MASK, applies, parse_scope, question_country, mask_country_rows,
+    masked_citation_ids, masked_chunk_ids, masked_row_lines
 )
 
 KR = "\ud55c\uad6d"
@@ -130,6 +131,9 @@ class CountryScopeTests(unittest.TestCase):
         ]:
             by_id[cid] = {
                 "chunk_type": "table_row",
+                "document_id": "laser_ko",
+                "page_pdf": 630,
+                "subsection": "toner",
                 "cells": {
                     "col1": "Inbox toner",
                     "col2": value,
@@ -239,3 +243,51 @@ class CountryScopeTests(unittest.TestCase):
         op._record_country_scope_masking(result, [0], [{"chunk_id": "a"}], trace)
         self.assertEqual(result, {})
         self.assertNotIn("country_scope_filter", trace.retrieval)
+
+    def test_exact_value_required_for_citation_mapping(self):
+        context, by_id = self.citation_fixture()
+        by_id["d"] = copy.deepcopy(by_id["b"])
+        by_id["d"]["cells"]["col2"] = "9999"
+        context["context_chunk_ids"] = ["a", "b", "c", "d"]
+        context["citation_chunk_ids"] = ["a", "b", "c", "d"]
+        lines = masked_row_lines(context, mask_country_rows(self.question(B), [context], [B])[0])
+        self.assertEqual(masked_chunk_ids(context, lines, by_id), ["a", "b"])
+        self.assertEqual(masked_citation_ids(self.question(B), context, [B], by_id,
+                                           masked_lines=lines), {"a", "b"})
+
+    def test_ambiguous_identical_source_preserved(self):
+        context, by_id = self.citation_fixture()
+        by_id["d"] = copy.deepcopy(by_id["b"])
+        context["context_chunk_ids"] = ["a", "b", "c", "d"]
+        context["citation_chunk_ids"] = ["a", "b", "c", "d"]
+        self.assertEqual(masked_citation_ids(self.question(B), context, [B], by_id), {"a"})
+
+    def test_other_subsection_cannot_replace_citation(self):
+        context, by_id = self.citation_fixture()
+        by_id["c"]["subsection"] = "different"
+        self.assertEqual(masked_citation_ids(self.question(B), context, [B], by_id), set())
+
+    def test_no_actual_masked_lines_keeps_citations(self):
+        context, by_id = self.citation_fixture()
+        self.assertEqual(masked_citation_ids(self.question(B), context, [B], by_id,
+                                           masked_lines=[]), set())
+
+    def test_unmatched_rendered_value_keeps_original_citation(self):
+        context, by_id = self.citation_fixture()
+        context["text"] = context["text"].replace("1200", "1200 (note)")
+        self.assertEqual(masked_citation_ids(self.question(B), context, [B], by_id), {"a"})
+
+    def test_masked_source_ids_logged_and_context_numbers_remapped(self):
+        from brag import official_pipeline as op
+        from brag.tracing import Trace
+        context, by_id = self.citation_fixture()
+        lines = masked_row_lines(context, mask_country_rows(self.question(B), [context], [B])[0])
+        trace = Trace()
+        trace.retrieval = {}
+        result = {"country_scope_masked_evidence": [1], "country_scope_masked_rows": {1: lines}}
+        op._record_country_scope_masking(result, [4], [context], trace, by_id)
+        self.assertEqual(result["country_scope_masked_rows"], {5: lines})
+        entry = trace.retrieval["country_scope_filter"][0][0]
+        self.assertEqual(entry["context_number"], 5)
+        self.assertEqual(entry["masked_chunk_ids"], ["a", "b"])
+        self.assertEqual(entry["unresolved_row_count"], 0)

@@ -1,6 +1,7 @@
 """Conservative country/model scope filtering for generation prompts."""
 
 import re
+from collections import Counter, defaultdict
 
 COUNTRIES = {
     "\ud55c\uad6d": "KR",
@@ -172,8 +173,57 @@ def mask_country_rows(question, contexts, models):
     return output
 
 
-def masked_citation_ids(question, context, models, by_id):
-    """Exclude masked rows only when applicable evidence remains."""
+def masked_row_lines(before: dict, after: dict) -> list[str]:
+    """Record the original lines whose values were actually masked."""
+    original = before["text"].splitlines()
+    modified = after["text"].splitlines()
+    if len(original) != len(modified):
+        return []
+    return [
+        old for old, new in zip(original, modified)
+        if old != new and MASK in new
+    ]
+
+
+def _matched_rows(context: dict, lines: list[str], by_id: dict) -> dict:
+    """Resolve complete rendered rows to unique source IDs; preserve ambiguous rows."""
+    counts = Counter(context["text"].splitlines())
+    sources = defaultdict(list)
+    members = context.get("context_chunk_ids") or context.get("citation_chunk_ids") or [context["chunk_id"]]
+    for cid in dict.fromkeys(members):
+        row = by_id.get(cid)
+        if not row or row.get("chunk_type") != "table_row":
+            continue
+        cells = list((row.get("cells") or {}).values())
+        if len(cells) == 3 and all(isinstance(cell, str) and cell for cell in cells):
+            sources[" | ".join(cells)].append((cid, row))
+    matched = {}
+    for line in dict.fromkeys(lines):
+        if counts[line] == 1 and len(sources[line]) == 1:
+            cid, row = sources[line][0]
+            matched[cid] = row
+    return matched
+
+
+def masked_chunk_ids(context: dict, lines: list[str], by_id: dict) -> list[str]:
+    """Resolved source IDs of masked rows, for diagnostic logs."""
+    return sorted(_matched_rows(context, lines, by_id))
+
+
+def _table_location(row: dict) -> tuple:
+    return (row.get("document_id"), row.get("page_pdf"),
+            row.get("subsection"), tuple(row.get("section_path") or ()))
+
+
+def _notes(row: dict) -> set[str] | None:
+    notes = row.get("footnotes", [])
+    if not isinstance(notes, (list, tuple)) or not all(isinstance(note, str) for note in notes):
+        return None
+    return set(notes)
+
+
+def masked_citation_ids(question, context, models, by_id, *, masked_lines=None):
+    """Exclude uniquely identified masked rows only with applicable replacement evidence."""
     if context.get("prepared_answer"):
         return set()
 
@@ -181,64 +231,53 @@ def masked_citation_ids(question, context, models, by_id):
     if country is None or len(models) != 1:
         return set()
 
-    filtered = mask_country_rows(question, [context], models)[0]
-    before = context["text"].splitlines()
-    after = filtered["text"].splitlines()
-
-    if before == after:
+    # Production passes the exact rows recorded at the generation call.
+    # The optional fallback also supports standalone diagnostic tests.
+    if masked_lines is None:
+        filtered = mask_country_rows(question, [context], models)[0]
+        masked_lines = masked_row_lines(context, filtered)
+    if not masked_lines:
         return set()
 
-    blocked = set()
-    valid = set()
-
-    for old, new in zip(before, after):
-        parts = old.split(" | ")
+    blocked = _matched_rows(context, masked_lines, by_id)
+    valid_lines = []
+    for line in context["text"].splitlines():
+        if line in masked_lines:
+            continue
+        parts = line.split(" | ")
         if len(parts) != 3:
             continue
-
-        label, value, scope = parts
-        groups = parse_scope(scope)
-
-        if old != new and MASK in new:
-            blocked.add((label, scope))
-        elif groups and applies(groups, country, models[0]):
-            valid.add((label, scope))
-
-    if not blocked or not valid:
-        return set()
-
-    sources = []
-
-    for cid in context.get("citation_chunk_ids") or [context["chunk_id"]]:
-        row = by_id.get(cid)
-        if not row or row.get("chunk_type") != "table_row":
-            continue
-
-        cells = list((row.get("cells") or {}).values())
-        if len(cells) == 3:
-            sources.append((cid, (cells[0], cells[2]), row))
-
+        groups = parse_scope(parts[2])
+        if groups and applies(groups, country, models[0]):
+            valid_lines.append(line)
+    valid = _matched_rows(context, valid_lines, by_id)
+    cited = set(context.get("citation_chunk_ids") or [context["chunk_id"]])
     remove = set()
-
-    for cid, key, row in sources:
-        if key not in blocked:
+    for cid, row in blocked.items():
+        if cid not in cited:
             continue
-
+        location = _table_location(row)
+        # Without document/page identity it is unsafe to assume a shared table.
+        if location[0] is None or location[1] is None:
+            continue
+        label, _, scope = row["cells"].values()
+        groups = parse_scope(scope)
+        if groups is not None:
+            if applies(groups, country, models[0]):
+                continue
+        elif not re.fullmatch(MODEL_LIST, scope) or models[0] in re.findall(MODEL, scope):
+            continue
+        notes = _notes(row)
+        if notes is None:
+            continue
         replacements = [
-            other for _, other_key, other in sources
-            if other_key in valid and other_key[0] == key[0]
+            _notes(other) for other_id, other in valid.items()
+            if other_id in cited
+            and next(iter(other["cells"].values())) == label
+            and _table_location(other) == location
         ]
-
-        if not replacements:
+        if not replacements or any(note is None for note in replacements):
             continue
-
-        retained_notes = {
-            note
-            for other in replacements
-            for note in other.get("footnotes", [])
-        }
-
-        if set(row.get("footnotes", [])).issubset(retained_notes):
+        if notes.issubset(set().union(*replacements)):
             remove.add(cid)
-
     return remove
