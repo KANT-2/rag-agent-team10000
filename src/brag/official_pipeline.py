@@ -123,6 +123,8 @@ def _validate_retrieval_config(cfg: dict) -> None:
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise ValueError(f"retrieval.context_group_tail_chars 는 0 이상의 정수여야 합니다: {value!r}")
     # 2026-11-27 인용한 메시지 행의 쪽 자리(기본 false = 지금과 같은 요청)
+    if not isinstance(cfg.get("context_qsg_fourth_slot", False), bool):
+        raise ValueError("retrieval.context_qsg_fourth_slot must be boolean")
     if not isinstance(cfg.get("context_message_row_slot", False), bool):
         raise ValueError(
             f"retrieval.context_message_row_slot 는 boolean 이어야 합니다: {cfg['context_message_row_slot']!r}")
@@ -1932,7 +1934,7 @@ def _budget_extra_indices(question: str, contexts: list[dict], selected: list[in
     return added
 
 
-def _budget_context_indices(question: str, contexts: list[dict], models: list[str],
+def _budget_context_indices_base(question: str, contexts: list[dict], models: list[str],
                             fill: list[int] | None = None) -> list[int]:
     """Keep the strongest retrieval results and fill remaining slots with question-matched pages.
     fill(빈 목록)을 주면 맨 끝의 낱말 채움이 고른 번호를 고른 순서대로 그 목록에 더한다(앞 세 근거·모델 근거·비교 짝·
@@ -1993,6 +1995,162 @@ def _budget_context_indices(question: str, contexts: list[dict], models: list[st
         if fill is not None:
             fill.append(index)
     return sorted(selected)
+
+
+def _qsg_wired_cable_scope(question, candidate, model, terms):
+    """Verify an unresolved QSG cable item against explicit source scope."""
+    query = strip_models(question)
+
+    if not (
+        "유선" in query
+        and "케이블" in query
+        and re.search(r"네트워크|LAN|이더넷", query, re.I)
+    ):
+        return False
+
+    family = document_for(model)
+
+    if candidate.get("document_id") not in companion_documents().get(family, ()):
+        return False
+
+    decisions = []
+
+    for raw in (candidate.get("text") or "").splitlines():
+        line = raw.strip()
+
+        if not line.startswith("•") or "케이블" not in line:
+            continue
+
+        if re.search(r"USB|무선", line, re.I):
+            continue
+
+        if not re.search(
+            r"유선\s*네트워크|이더넷|10BASE-T|100BASE-TX",
+            line, re.I
+        ):
+            continue
+
+        if sum(word in line.casefold() for word in terms) < 2:
+            continue
+
+        # Explicit model list at the end of this particular item.
+        suffix = re.search(r"\(([^()]*)\)\s*\.?$", line)
+
+        model_pattern = r"(?:DCP|MFC|HL)-[A-Z]\d{3,4}[A-Z]+"
+
+        if suffix and re.fullmatch(
+            model_pattern + r"(?:\s*/\s*" + model_pattern + r")*",
+            suffix.group(1),
+            re.I
+        ):
+            found = detect_models(suffix.group(1))
+            decisions.append(
+                not found["unknown"] and model in found["targets"]
+            )
+            continue
+
+        # Conditional scope must be confirmed by an authoritative LAN row.
+        if re.search(r"유선\s*네트워크\s*모델만\s*해당", line):
+            scopes = []
+
+            for chunk in _main_chunks():
+                if chunk.get("document_id") != family:
+                    continue
+                if chunk.get("chunk_type") != "table_row":
+                    continue
+                if chunk.get("models_source") != "table_cell_models":
+                    continue
+
+                for row in (chunk.get("text") or "").splitlines():
+                    if not re.match(
+                        r"^\s*LAN(?:\s*\([^)]*\))?\s*\|",
+                        row, re.I
+                    ):
+                        continue
+                    if not re.search(
+                        r"10BASE-T|100BASE-TX|이더넷",
+                        row, re.I
+                    ):
+                        continue
+
+                    scopes.append(
+                        set(chunk.get("applicable_models") or [])
+                    )
+
+            decisions.append(
+                bool(scopes) and all(model in scope for scope in scopes)
+            )
+            continue
+
+        decisions.append(False)
+
+    return bool(decisions) and all(decisions)
+
+
+def _budget_context_indices(question: str, contexts: list[dict], models: list[str],
+                            fill: list[int] | None = None) -> list[int]:
+    """Preserve an omitted QSG only when scope and relevance are confirmed."""
+    selected = _budget_context_indices_base(
+        question, contexts, models, fill
+    )
+    if not CONFIG["retrieval"].get("context_qsg_fourth_slot", False):
+        return selected
+    if len(contexts) < 4 or 3 in selected or len(models) != 1:
+        return selected
+
+    # Protect quoted message handling (PR #75) and brochure requests.
+    if MENU_LABEL.findall(question) and MESSAGE_WORD.search(
+        MENU_LABEL.sub(" ", question)
+    ):
+        return selected
+    if mentions_brochure(question):
+        return selected
+
+    candidate = contexts[3]
+    document = candidate.get("document_id", "")
+    family = document_for(models[0])
+    if "_qsg_" not in document or document not in companion_documents().get(family, ()):
+        return selected
+
+    source, scope = _anchor_scope(candidate)
+    if source not in EXPLICIT_MODEL_SOURCES | {"document_default", "unresolved"}:
+        return selected
+    if models[0] not in scope:
+        return selected
+    if _excludes_asked_models(candidate, set(models), require_all=True):
+        return selected
+
+    # Require meaningful word overlap with the actual context body.
+    generic = {'제품', '사용', '방법', '설정', '연결', '가능', '지원', '경우', '필요'}
+    terms = {
+        w.casefold()
+        for w in query_words(strip_models(question))
+        if len(w) >= 2
+    } - generic
+    body = {
+        w.casefold()
+        for w in query_words(strip_models(candidate.get("text") or ""))
+    }
+    if source == "unresolved":
+        if not _qsg_wired_cable_scope(
+            question, candidate, models[0], terms
+        ):
+            return selected
+    elif len(terms & body) < 2:
+        return selected
+
+    # Do not displace previously selected additional evidence.
+    before_extra = _budget_extra_indices(question, contexts, selected, models)
+    if 3 in before_extra:
+        return selected
+
+    updated = sorted(selected + [3])
+    after_extra = _budget_extra_indices(question, contexts, updated, models)
+    if before_extra != after_extra:
+        return selected
+
+    return updated
+
 
 
 # ---------------------------------------------------------------- 인용한 메시지 행의 쪽 자리 (2026-11-27)
