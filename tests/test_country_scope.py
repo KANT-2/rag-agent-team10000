@@ -291,3 +291,45 @@ class CountryScopeTests(unittest.TestCase):
         self.assertEqual(entry["context_number"], 5)
         self.assertEqual(entry["masked_chunk_ids"], ["a", "b"])
         self.assertEqual(entry["unresolved_row_count"], 0)
+
+    def rendered_footnote_fixture(self):
+        from brag.context_builder import mark_footnotes
+        context, by_id = self.citation_fixture()
+        for cid, value in (("a", "5,000"), ("b", "1,200"), ("c", "3,000")):
+            row = by_id[cid]
+            row["cells"]["col2"] = f"약 {value}페이지 1 2"
+            row["footnotes"] = ["주1) ISO/IEC 19752", "주2) A4/Letter 단면 페이지"]
+        context["text"] = "\n".join(
+            " | ".join(mark_footnotes(cell, {"1", "2"}) for cell in by_id[cid]["cells"].values())
+            for cid in ("a", "b", "c")
+        )
+        return context, by_id
+
+    def test_rendered_footnote_marks_resolve_exact_original_rows(self):
+        context, by_id = self.rendered_footnote_fixture()
+        self.assertIn("약 1,200페이지 (주1) (주2)", context["text"])
+        lines = masked_row_lines(context, mask_country_rows(self.question(B), [context], [B])[0])
+        self.assertEqual(masked_chunk_ids(context, lines, by_id), ["a", "b"])
+        self.assertEqual(masked_citation_ids(self.question(B), context, [B], by_id,
+                                           masked_lines=lines), {"a", "b"})
+
+    def test_wrong_rendered_footnote_number_preserves_citation(self):
+        context, by_id = self.rendered_footnote_fixture()
+        context["text"] = context["text"].replace("1,200페이지 (주1) (주2)",
+                                                  "1,200페이지 (주1) (주3)")
+        self.assertEqual(masked_citation_ids(self.question(B), context, [B], by_id), {"a"})
+
+    def test_different_rendered_value_preserves_citation(self):
+        context, by_id = self.rendered_footnote_fixture()
+        context["text"] = context["text"].replace("1,200페이지", "1,201페이지")
+        self.assertEqual(masked_citation_ids(self.question(B), context, [B], by_id), {"a"})
+
+    def test_unverified_footnote_numbers_preserve_citation(self):
+        context, by_id = self.rendered_footnote_fixture()
+        by_id["b"]["footnotes"] = ["주1) ISO/IEC 19752"]
+        self.assertEqual(masked_citation_ids(self.question(B), context, [B], by_id), {"a"})
+
+    def test_raw_and_rendered_duplicate_preserve_citation(self):
+        context, by_id = self.rendered_footnote_fixture()
+        context["text"] += "\n" + " | ".join(by_id["b"]["cells"].values())
+        self.assertEqual(masked_citation_ids(self.question(B), context, [B], by_id), {"a"})

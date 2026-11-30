@@ -3,6 +3,8 @@
 import re
 from collections import Counter, defaultdict
 
+from .context_builder import footnote_lines, mark_footnotes
+
 COUNTRIES = {
     "\ud55c\uad6d": "KR",
     "\ub300\ud55c\ubbfc\uad6d": "KR",
@@ -189,6 +191,7 @@ def _matched_rows(context: dict, lines: list[str], by_id: dict) -> dict:
     """Resolve complete rendered rows to unique source IDs; preserve ambiguous rows."""
     counts = Counter(context["text"].splitlines())
     sources = defaultdict(list)
+    appearances = {}
     members = context.get("context_chunk_ids") or context.get("citation_chunk_ids") or [context["chunk_id"]]
     for cid in dict.fromkeys(members):
         row = by_id.get(cid)
@@ -196,12 +199,22 @@ def _matched_rows(context: dict, lines: list[str], by_id: dict) -> dict:
             continue
         cells = list((row.get("cells") or {}).values())
         if len(cells) == 3 and all(isinstance(cell, str) and cell for cell in cells):
-            sources[" | ".join(cells)].append((cid, row))
+            variants = {" | ".join(cells)}
+            # Use the existing renderer, not fuzzy matching or removal of digits.
+            # Only row-owned footnotes are sufficient to authorize a variant.
+            notes = _notes(row)
+            if notes:
+                numbers = set(footnote_lines({"text": "\n".join(sorted(notes))}))
+                variants.add(" | ".join(mark_footnotes(cell, numbers) for cell in cells))
+            appearances[cid] = sum(counts[variant] for variant in variants)
+            for variant in variants:
+                sources[variant].append((cid, row))
     matched = {}
     for line in dict.fromkeys(lines):
         if counts[line] == 1 and len(sources[line]) == 1:
             cid, row = sources[line][0]
-            matched[cid] = row
+            if appearances[cid] == 1:
+                matched[cid] = row
     return matched
 
 
