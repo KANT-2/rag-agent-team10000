@@ -3184,3 +3184,12 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
   - MS27-36 처럼 다른 모델에만 있는 문구를 묻는 질문은 요청이 같아도 4회 중 1회 답했다. 스위치와 상관없이 `main` 에도 있는 '근거 없는데 답함' 유형으로 보인다(요청에 다른 모델의 메시지 행이 들어 있다). 따로 살펴야 한다.
   - 채점은 AI 채점이고 같은 답도 세션에 따라 ±1점쯤 흔들린다.
 - 다음: 안중섭이 정하면 `configs/official.yaml` 의 값을 `true` 로 바꾸는 커밋을 더한다(값을 고정한 시험 `test_official_config_is_off_and_valid` 도 함께 바꾼다). 영향이 가는 곳: 검색·근거 고르기(양성용), 생성 입력(장충만), 설정 해시·토큰·평가 묶음(조영우), PC 공식 서버 교체(안중섭).
+
+### 2026-11-30 09:20 KST — Claude (요청: 안중섭) · 메시지 행 스위치 `context_message_row_slot` 켬, PR 올림 (머지는 11/30 13:00 최종 제출 뒤)
+
+- 왜: 안중섭이 11/30 09:14 KST 결정 카드에서 "켠 채로 PR 올리기"를 골랐다(근거: 위 2026-11-27 23:40 기록의 실제 API 실측).
+- 한 일: `configs/official.yaml` 의 `retrieval.context_message_row_slot` 을 `true` 로 바꾸고, 값을 고정한 시험을 `test_official_config_is_on_and_valid`(True)로 바꾸고, `docs/data_contract.md` 7절의 값 설명을 고쳤다(앞 커밋 `4434139`). 코드는 바꾸지 않았다.
+- 변경 파일: `configs/official.yaml`, `tests/test_message_row_slot.py`, `docs/data_contract.md`, `AI_WORKLOG.md`(이 기록).
+- 검증(실측): 전체 단위 테스트 789개 OK(켠 상태). 켠 설정을 읽은 값과 `src/` 는 실제 API 로 잰 비교 브랜치 `r10m`(`413da08`)과 같다. `runner.config_hash(configs/official.yaml)`: main `f73e87e` 0ea7bde4ec50 → 이 브랜치 bc2f4b3eb3e2.
+- 미해결: 팀 체크리스트(PR #72 `reports/1130_final_checklist.md`)대로 11/30 13:00 최종 제출은 `f73e87e` 로 하고, 이 PR 은 그 뒤에 리뷰·머지한다. PR #72 와는 `AI_WORKLOG.md` 끝에 덧붙인 기록끼리 겹쳐서, #72 가 먼저 머지되면 이 PR 을 그 위에 맞추어야 한다. PR #73·main 과는 겹치지 않는다(`git merge-tree` 실측).
+- 다음: 양성용 리뷰(검색·근거 고르기), 장충만·조영우 확인. 머지하면 포털이 기록하는 main 커밋이 바뀌므로, 그 뒤 제출이 있으면 서버 PC 를 새 커밋으로 다시 띄운다.
