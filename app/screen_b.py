@@ -1,20 +1,23 @@
-"""시안 B(3단 패널) 화면 — 공식 Team Agent API 응답을 그대로 보여 준다.
+"""질문·답변·해당 요청의 성능을 한 화면에서 확인하는 로컬 UI.
 
 실행 (공식 API 서버가 따로 떠 있어야 한다. 평가용 운영 서버(8001)는 쓰지 않는다):
     python -m uvicorn app.team_agent_api:app --port 8002
     streamlit run app/screen_b.py
 
-탭 두 개: [질문 하나] 3단 화면, [여러 문항 한꺼번에] 목록을 순서대로 보내 표로 확인.
+메뉴: [질문·답변], [여러 문항 실행], [과거 평가 기록].
 화면은 API 키를 갖지 않는다. 키는 API 서버만 읽는다.
 """
 from __future__ import annotations
 
 import csv
 import io
+import importlib
 import json
 import os
 import sys
 import time
+from datetime import datetime, timedelta, timezone
+from uuid import uuid4
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -24,8 +27,25 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(ROOT))
 
-from brag.models import detect_models  # noqa: E402
+from brag.metrics import percentile  # noqa: E402
+from app.screen_support import normalize_question, validate_body, now_kst
+from app import screen_history as history  # noqa: E402
+from app import screen_sessions as session_store  # noqa: E402
+from app import screen_question as question_ui  # noqa: E402
+
+# Long-running local Streamlit sessions can retain an imported UI module.
+# Refresh only this presentation module when its source changes, never the API/pipeline.
+_ui_revision = (ROOT / "app/screen_question.py").stat().st_mtime_ns
+_ui_module_name = "app.screen_question"
+if _ui_module_name not in sys.modules:
+    # Streamlit may evict the module while the app package still keeps its old attribute.
+    question_ui = importlib.import_module(_ui_module_name)
+elif getattr(question_ui, "_source_revision", None) != _ui_revision:
+    question_ui = importlib.reload(sys.modules[_ui_module_name])
+question_ui._source_revision = _ui_revision
+render_question = question_ui.render_question
 
 API_URL = os.environ.get("BRAG_SCREEN_API", "http://127.0.0.1:8002").rstrip("/")
 REQUEST_TIMEOUT_S = 60
@@ -59,21 +79,21 @@ QUESTION_SETS = {
 }
 
 
-def _price() -> dict | None:
+def _price(model: str = "gpt-6-luna") -> dict | None:
     cfg = yaml.safe_load((ROOT / "configs" / "eval.yaml").read_text(encoding="utf-8")) or {}
-    return (cfg.get("prices") or {}).get("gpt-6-luna")
+    return (cfg.get("prices") or {}).get(model)
 
 
 def estimated_cost_value(usage: dict) -> float | None:
-    price = _price()
-    if not price:
+    price = _price(usage.get("model", "gpt-6-luna"))
+    if not price or any(price.get(key) is None for key in ("input_per_1m", "output_per_1m")):
         return None
     return (usage["input_tokens"] * price["input_per_1m"] + usage["output_tokens"] * price["output_per_1m"]) / 1_000_000
 
 
 def estimated_cost(usage: dict) -> str:
     value = estimated_cost_value(usage)
-    return "-" if value is None else f"약 ${value:.5f}"
+    return "미산정" if value is None else f"약 ${value:.5f}"
 
 
 def health() -> bool:
@@ -86,101 +106,35 @@ def health() -> bool:
 def ask(question: str) -> dict:
     """공식 API를 한 번 호출한다. 오류는 거부로 바꾸지 않고 그대로 돌려준다."""
     started = time.perf_counter()
+    request_id = f"screen-{uuid4().hex}"
+    def result(**kwargs):
+        return {"request_id": request_id, "latency_ms": (time.perf_counter() - started) * 1000, **kwargs}
     try:
         response = requests.post(f"{API_URL}/agent/invoke", timeout=REQUEST_TIMEOUT_S,
-                                 json={"question": question, "request_id": f"screen-{time.time_ns()}"})
+                                 json={"question": normalize_question(question), "request_id": request_id})
+    except requests.Timeout:
+        return result(error="응답 대기 시간을 초과했습니다", status="timeout")
     except requests.RequestException as exc:
-        return {"error": f"서버에 연결하지 못했습니다 ({type(exc).__name__})", "latency_ms": None}
-    latency_ms = (time.perf_counter() - started) * 1000
+        return result(error=f"서버에 연결하지 못했습니다 ({type(exc).__name__})", status="connection_error")
     if response.status_code != 200:
-        return {"error": f"서버 오류 {response.status_code}", "latency_ms": latency_ms}
-    return {"body": response.json(), "latency_ms": latency_ms}
-
-
-def metric(label: str, value: str, help_text: str | None = None) -> None:
-    st.markdown(
-        f"<div style='background:var(--secondary-background-color);border-radius:8px;padding:10px 12px;margin-bottom:8px'>"
-        f"<div style='font-size:12px;opacity:.7'>{label}</div><div style='font-size:22px;font-weight:500'>{value}</div>"
-        f"{f'<div style=font-size:11px;opacity:.6>{help_text}</div>' if help_text else ''}</div>",
-        unsafe_allow_html=True,
-    )
+        return result(error=f"서버 오류 {response.status_code}", http_status=response.status_code,
+                      status="timeout" if response.status_code == 504 else "server_error")
+    try:
+        body = response.json()
+    except ValueError:
+        return result(error="서버 응답을 JSON으로 읽을 수 없습니다", status="response_error")
+    if not validate_body(body):
+        return result(error="서버 응답의 필수 항목이 올바르지 않습니다", status="response_error")
+    return result(body=body, status="no_evidence" if body["abstained"] else "answered")
 
 
 # ---------------------------------------------------------------- 질문 하나
 
 
 def single_screen(connected: bool) -> None:
-    if "question" not in st.session_state:
-        st.session_state.question = ""
-    if "result" not in st.session_state:
-        st.session_state.result = None
-
-    left, center, right = st.columns([1, 1.8, 1], gap="medium")
-
-    with left:
-        st.subheader("질문")
-        st.session_state.question = st.text_area("모델명을 포함해 질문하세요", value=st.session_state.question, height=110,
-                                                 label_visibility="collapsed",
-                                                 placeholder="예: MFC-L2805DW에 NFC가 있나요?")
-        typed = st.session_state.question.strip()
-        too_long = "\n" in typed or len(typed) > MAX_QUESTION_CHARS
-        if too_long:
-            st.warning(f"질문은 한 번에 하나씩 입력해 주세요. 줄바꿈이 있거나 {MAX_QUESTION_CHARS}자를 넘으면 보내지 않습니다. "
-                       "여러 문항은 [여러 문항 한꺼번에] 탭을 쓰세요.")
-        if st.button("질문하기", type="primary", width="stretch",
-                     disabled=not (connected and typed) or too_long):
-            with st.spinner("매뉴얼을 검색하고 답변을 만드는 중…"):
-                st.session_state.result = {"question": typed, **ask(typed)}
-        st.caption("예시 질문")
-        for label, text in EXAMPLES.items():
-            if st.button(label, width="stretch", key=f"ex-{label}"):
-                st.session_state.question = text
-                st.rerun()
-
-    result = st.session_state.result
-
-    with center:
-        st.subheader("답변과 근거")
-        if result is None:
-            st.info("질문을 입력하고 [질문하기]를 누르세요.")
-        elif "error" in result:
-            st.error(f"처리 오류: {result['error']}. 답변 거부가 아니라 서버 문제입니다.")
-        else:
-            body = result["body"]
-            found = detect_models(result["question"])
-            if body["abstained"]:
-                st.warning("설명서에서 확인할 수 없음 (답변 보류)")
-            else:
-                st.success("정상 답변")
-            chips = [f"인식한 기종: {', '.join(found['targets'])}"] if found["targets"] else ["인식한 기종 없음"]
-            if found["out_of_scope"]:
-                chips.append(f"범위 밖: {', '.join(found['out_of_scope'])}")
-            if found["unknown"]:
-                chips.append(f"알 수 없는 모델명: {', '.join(found['unknown'])}")
-            st.caption(" · ".join(chips))
-            st.write(body["answer"])
-            st.markdown("**근거**")
-            if body["evidence"]:
-                st.dataframe([{
-                    "문서": DOC_NAME.get(e["document_id"], e["document_id"]),
-                    "PDF 쪽": e.get("pdf_page"),
-                    "절": e.get("section"),
-                } for e in body["evidence"]], hide_index=True, width="stretch")
-            else:
-                st.write("인용한 근거 없음")
-
-    with right:
-        st.subheader("측정값")
-        if result is not None and "body" in result:
-            usage = result["body"]["usage"]
-            metric("응답 시간", f"{result['latency_ms'] / 1000:.1f}초", "서버 응답까지 걸린 시간")
-            metric("토큰 합계", f"{usage['total_tokens']:,}", f"입력 {usage['input_tokens']:,} · 출력 {usage['output_tokens']:,}")
-            metric("비용 추정", estimated_cost(usage), "Standard 등급 단가 기준 추정")
-            metric("근거 쪽 수", str(len(result["body"]["evidence"])))
-        elif result is not None and result.get("latency_ms"):
-            metric("응답 시간", f"{result['latency_ms'] / 1000:.1f}초")
-        else:
-            st.caption("질문하면 응답 시간과 토큰이 표시됩니다.")
+    render_question(connected, root=ROOT, ask=ask, examples=EXAMPLES, documents=DOC_NAME,
+                    aliases=DOC_ID, cost=estimated_cost, max_chars=MAX_QUESTION_CHARS,
+                    references=load_question_sets(strict=True)[1])
 
 
 # ---------------------------------------------------------------- 여러 문항 한꺼번에
@@ -195,10 +149,11 @@ def _gold_pages(row: dict) -> set[tuple[str, int]]:
 
 
 @st.cache_data(show_spinner=False)
-def load_question_sets() -> tuple[dict[str, list[str]], dict[str, dict]]:
+def load_question_sets(strict=False) -> tuple[dict[str, list[str]], dict[str, dict]]:
     """팀 문항 파일에서 목록(세트별)과 참고 정보(정답 요점·정답 쪽·유형)를 읽는다."""
     sets: dict[str, list[str]] = {}
     info: dict[str, dict] = {}
+    conflicts = set()
     for label, name in QUESTION_SETS.items():
         path = ROOT / name
         sets[label] = []
@@ -210,11 +165,16 @@ def load_question_sets() -> tuple[dict[str, list[str]], dict[str, dict]]:
             row = json.loads(line)
             text = " ".join(row["question"].split())
             sets[label].append(text)
-            info[text] = {
+            item = {
                 "type": row.get("type"),
-                "points": " | ".join(row.get("expected_answer_points") or []),
+                "points": ("\n" if strict else " | ").join(row.get("expected_answer_points") or []),
                 "gold": sorted(_gold_pages(row)),
             }
+            if strict and text in info and info[text] != item:
+                conflicts.add(text)
+            info[text] = item
+    for question in conflicts:
+        info.pop(question, None)
     return sets, info
 
 
@@ -231,7 +191,7 @@ def _judge(info: dict | None, body: dict) -> tuple[str, str]:
     return check, page
 
 
-def run_batch(questions: list[str], info: dict[str, dict], workers: int, table, bar) -> list[dict]:
+def run_batch(questions: list[str], info: dict[str, dict], workers: int, table, bar, on_result=None) -> list[dict]:
     rows: list[dict] = []
     done = 0
 
@@ -246,7 +206,8 @@ def run_batch(questions: list[str], info: dict[str, dict], workers: int, table, 
             if "error" in result:
                 row = {"번호": result["index"], "질문": result["question"], "상태": f"오류: {result['error']}",
                        "자동 확인": "-", "근거 쪽": "-", "답변": "", "인용": "", "응답(초)": None,
-                       "입력 토큰": None, "출력 토큰": None, "정답 요점(참고)": (info.get(result["question"]) or {}).get("points", "")}
+                       "입력 토큰": None, "출력 토큰": None, "정답 요점(참고)": (info.get(result["question"]) or {}).get("points", ""),
+                       "오류 유형": result.get("status", "server_error")}
             else:
                 body = result["body"]
                 check, page = _judge(info.get(result["question"]), body)
@@ -259,8 +220,11 @@ def run_batch(questions: list[str], info: dict[str, dict], workers: int, table, 
                     "응답(초)": round(result["latency_ms"] / 1000, 2),
                     "입력 토큰": body["usage"]["input_tokens"], "출력 토큰": body["usage"]["output_tokens"],
                     "정답 요점(참고)": (info.get(result["question"]) or {}).get("points", ""),
+                    "오류 유형": None,
                 }
             rows.append(row)
+            if on_result is not None:
+                on_result(result, rows)
             bar.progress(done / len(questions), text=f"{done}/{len(questions)}개 완료")
             table.dataframe(rows, hide_index=True, width="stretch", height=360)
     return rows
@@ -277,7 +241,7 @@ def summarize(rows: list[dict]) -> None:
     times = sorted(r["응답(초)"] for r in ok if r["응답(초)"] is not None)
     tokens_in = sum(r["입력 토큰"] or 0 for r in ok)
     tokens_out = sum(r["출력 토큰"] or 0 for r in ok)
-    p95 = times[min(len(times) - 1, int(len(times) * 0.95))] if times else None
+    p95 = percentile(times, 95)
 
     c = st.columns(4)
     c[0].metric("처리", f"{len(rows)}개", f"오류 {errors}개")
@@ -289,8 +253,9 @@ def summarize(rows: list[dict]) -> None:
                 help="정답 쪽이 인용에 하나라도 있으면 일치. 다른 쪽도 답을 뒷받침할 수 있어 참고용입니다.")
     d[1].metric("응답 시간 평균 / P95", f"{sum(times) / len(times):.1f} / {p95:.1f}초" if times else "-")
     d[2].metric("토큰 합계", f"{tokens_in + tokens_out:,}", f"평균 {(tokens_in + tokens_out) // max(len(ok), 1):,}")
-    cost = (tokens_in * (_price() or {}).get("input_per_1m", 0) + tokens_out * (_price() or {}).get("output_per_1m", 0)) / 1_000_000
-    d[3].metric("비용 추정", f"약 ${cost:.4f}", help="Standard 등급 단가 기준 추정")
+    cost = estimated_cost_value({"input_tokens": tokens_in, "output_tokens": tokens_out}) if ok else None
+    d[3].metric("생성 비용 추정", "미산정" if cost is None else f"약 ${cost:.4f}",
+                help="정상 응답에서 기록된 생성 토큰의 Standard 단가 추정. 실패·임베딩 사용량 미포함.")
 
 
 def to_csv(rows: list[dict]) -> bytes:
@@ -334,11 +299,37 @@ def batch_screen(connected: bool) -> None:
         bar = st.progress(0.0, text="시작")
         table = st.empty()
         started = time.perf_counter()
-        st.session_state["batch_rows"] = run_batch(questions, info, workers, table, bar)
+        run = {"batch_id": f"batch-{uuid4().hex}", "started_at": now_kst(),
+               "planned": len(questions), "workers": workers, "records": [], "complete": False}
+        strict_info = load_question_sets(strict=True)[1]
+        save_failed = False
+        def journal(result, rows):
+            nonlocal save_failed
+            record = dict(result, created_at=now_kst(), reference=strict_info.get(result["question"]))
+            run["records"].append(record)
+            run.update(rows=rows, seconds=time.perf_counter() - started)
+            try:
+                history.save_batch(ROOT, run)
+            except (OSError, ValueError):
+                save_failed = True
+        st.session_state["batch_rows"] = run_batch(questions, strict_info, workers, table, bar, on_result=journal)
         st.session_state["batch_seconds"] = time.perf_counter() - started
+        run.update(complete=True, seconds=st.session_state["batch_seconds"])
+        try:
+            history.save_batch(ROOT, run)
+        except (OSError, ValueError):
+            save_failed = True
+        if save_failed:
+            st.warning("일괄 실행 저장 중 오류가 있었습니다. CSV로 별도 보관해 주세요.")
         bar.empty()
         table.empty()
 
+    if "batch_rows" not in st.session_state:
+        saved = history.load_batches(ROOT)
+        if saved:
+            st.session_state["batch_rows"] = saved[0]["rows"]
+            st.session_state["batch_seconds"] = saved[0].get("seconds", 0)
+            st.caption("최근 저장한 일괄 실행 복원 · " + ("완료" if saved[0].get("complete") else "중단된 실행"))
     rows = st.session_state.get("batch_rows")
     if rows:
         st.subheader("결과")
@@ -348,12 +339,9 @@ def batch_screen(connected: bool) -> None:
         st.dataframe(rows, hide_index=True, width="stretch", height=520)
         st.download_button("결과 CSV로 저장", to_csv(rows), file_name="screen_batch_result.csv", mime="text/csv")
         st.divider()
-        files = load_metric_files()
-        previous = st.selectbox("성능 분석에서 비교할 이전 평가 (reports/)", ["선택 안 함", *files], key="batch_prev",
-                                help="고르면 이번 실행과 같은 지표의 증감이 카드에 붙습니다.")
-        render_dashboard(group_from_rows(rows), files[previous] if previous != "선택 안 함" else {}, "이번 실행의 성능 분석")
+        render_dashboard(group_from_rows(rows), {}, "이번 실행의 성능 분석")
         st.caption("이번 실행의 표에서 바로 셀 수 있는 값만 보여 줍니다. 정답·근거 정확도는 채점이 필요해 '채점 대기'로 두고, "
-                   "Hit@5는 정답 쪽이 있는 문항만 센 값이라 평가 도구의 값과 다를 수 있습니다.")
+                   "인용 페이지 적중률은 인용과 정답 페이지를 비교한 값이며, 검색 Hit@5가 아닙니다.")
 
 
 # ---------------------------------------------------------------- 성능 분석
@@ -382,31 +370,112 @@ def load_metric_files() -> dict[str, dict]:
     return found
 
 
+def load_run_metadata(run_id: str) -> dict:
+    path = ROOT / "runs" / run_id / "run_meta.json"
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+        return value if isinstance(value, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def comparison_compatibility(left: dict, right: dict) -> tuple[bool, str]:
+    """Only evaluation inputs and scoring rules must match; pipeline configs may differ."""
+    required = ("questions_sha256", "question_ids", "eval_config")
+    missing = [key for key in required if not left.get(key) or not right.get(key)]
+    if missing:
+        return False, "평가 조건 메타데이터가 부족합니다."
+    if left["questions_sha256"] != right["questions_sha256"] or left["question_ids"] != right["question_ids"]:
+        return False, "질문 묶음 또는 문항 순서가 다릅니다."
+    if left["eval_config"] != right["eval_config"]:
+        return False, "제한 시간·재시도·검색 k 등 평가 규칙이 다릅니다."
+    if any(left.get(key) != right.get(key) for key in ("grading_policy", "grading_version", "scoring_version")):
+        return False, "기록된 채점 기준 또는 버전이 다릅니다."
+    return True, "질문 해시·문항 순서·평가 규칙이 같습니다."
+
+
+def report_time(meta: dict) -> datetime | None:
+    value = meta.get("started_at")
+    if not isinstance(value, str):
+        return None
+    try:
+        stamp = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    kst = timezone(timedelta(hours=9))
+    return stamp.astimezone(kst) if stamp.tzinfo else stamp.replace(tzinfo=kst)
+
+
+def report_version(meta: dict) -> str:
+    git = meta.get("git")
+    commit = git.get("commit") if isinstance(git, dict) else None
+    if isinstance(commit, str) and commit:
+        return commit
+    config = meta.get("config_hash")
+    return config if isinstance(config, str) and config else "미확인"
+
+
+TREND_METRICS = (("답변 정확도", "answer_accuracy"), ("근거 정확도", "evidence_accuracy"), ("Hit@5", "hit_at_5"))
+
+
+def report_trend(files: dict, metadata: dict, names: list[str], picked: str) -> list[dict]:
+    points = []
+    for name in names:
+        stamp = report_time(metadata[name])
+        if stamp is None or not comparison_compatibility(metadata[picked], metadata[name])[0]:
+            continue
+        values = {label: files[name].get(key) for label, key in TREND_METRICS}
+        values = {label: value if type(value) in (int, float) and 0 <= value <= 1 else None
+                  for label, value in values.items()}
+        if any(value is not None for value in values.values()):
+            points.append({"실행 시각": stamp, "실행 ID": name, **values})
+    return sorted(points, key=lambda row: (row["실행 시각"], row["실행 ID"]))
+
+
+def render_report_trend(points: list[dict]) -> None:
+    import altair as alt
+
+    st.markdown("#### 성능 변화 추이")
+    labels = [label for label, _ in TREND_METRICS
+              if sum(point[label] is not None for point in points) >= 2]
+    if len(points) < 2 or not labels:
+        st.caption("실행 시각과 평가 조건이 확인되고 같은 지표가 측정된 기록이 2건 이상이면 표시합니다.")
+        return
+    rows = [
+        {"실행 시각": point["실행 시각"].strftime("%Y-%m-%d %H:%M:%S"),
+         "실행 ID": point["실행 ID"], "지표": label, "비율": point[label]}
+        for point in points for label in labels
+    ]
+    palette = {"답변 정확도": "#215cbd", "근거 정확도": "#08745d", "Hit@5": "#986000"}
+    chart = alt.Chart(alt.Data(values=rows)).mark_line(
+        point=True, invalid="break-paths-filter-domains",
+    ).encode(
+        x=alt.X("실행 시각:T", title="실행 시각 (KST)", axis=alt.Axis(format="%m/%d %H:%M")),
+        y=alt.Y("비율:Q", scale=alt.Scale(domain=[0, 1]), axis=alt.Axis(format=".0%"), title=None),
+        color=alt.Color("지표:N", scale=alt.Scale(domain=labels, range=[palette[label] for label in labels]),
+                        legend=alt.Legend(orient="top", title=None)),
+        tooltip=["실행 ID:N", "실행 시각:N", "지표:N", alt.Tooltip("비율:Q", format=".1%")],
+    ).properties(height=220)
+    st.altair_chart(chart, width="stretch", theme=None)
+    st.caption(f"문항과 평가 규칙이 일치하는 기록 {len(points)}건 · 미측정 값은 비워 둡니다.")
+
+
 def _pct(value: float | None) -> str:
     return "측정 안 됨" if value is None else f"{value * 100:.1f}%".replace(".0%", "%")
 
 
 def stat_card(label: str, value: float | None, *, prev: float | None = None, note: str | None = None,
-              color: str = "#4c78ff", text: str | None = None, lower_is_better: bool = False) -> None:
+              tone: str = "blue", text: str | None = None, lower_is_better: bool = False) -> str:
     shown = text if text is not None else _pct(value)
-    bar = ""
-    if value is not None and text is None:
-        bar = (f"<div style='height:6px;background:rgba(128,128,128,.25);border-radius:3px;margin-top:8px'>"
-               f"<div style='width:{max(0, min(1, value)) * 100:.0f}%;height:100%;background:{color};border-radius:3px'></div></div>")
-    extra = note or ""
+    delta = None
     if value is not None and prev is not None and text is None:
         diff = (value - prev) * 100
         good = (diff < 0) if lower_is_better else (diff > 0)
         arrow = "→" if diff == 0 else ("↑" if diff > 0 else "↓")
-        paint = "#7a8" if diff == 0 else ("#4caf50" if good else "#e57373")
-        extra = f"<span style='color:{paint}'>{arrow} {abs(diff):.1f}%p</span> 이전 평가 대비"
-    st.markdown(
-        f"<div style='border:1px solid rgba(128,128,128,.3);border-radius:10px;padding:14px 16px;margin-bottom:10px'>"
-        f"<div style='font-size:13px;opacity:.75'>{label}</div>"
-        f"<div style='font-size:30px;font-weight:600;line-height:1.3'>{shown}</div>{bar}"
-        f"<div style='font-size:12px;opacity:.75;margin-top:6px'>{extra}</div></div>",
-        unsafe_allow_html=True,
-    )
+        tone_key = "neutral" if diff == 0 else ("good" if good else "bad")
+        delta = (f"{arrow} {abs(diff):.1f}%p · 비교 실행 기준", tone_key)
+    return question_ui.metric_card(label, shown, note or "", ratio=value if text is None else None,
+                                   tone=tone, delta=delta)
 
 
 def diagnose(group: dict) -> list[tuple[str, str, str]]:
@@ -446,9 +515,96 @@ def diagnose(group: dict) -> list[tuple[str, str, str]]:
 
 
 def performance_screen() -> None:
+    kind = st.radio("기록 유형", ["개별 질문 기록", "여러 문항 기록", "기존 평가 보고서"], horizontal=True)
+    if kind == "개별 질문 기록":
+        records, reviews, judgments, skipped = history.load_questions(ROOT, include_archived=True)
+        if skipped:
+            st.warning(f"읽을 수 없는 기록 {skipped}건 · 원본 보존")
+        if not records:
+            st.info("저장된 개별 질문 기록이 없습니다.")
+            return
+        sessions, session_skipped = session_store.load_sessions(history.storage_root(ROOT), records)
+        skipped += session_skipped
+        request_sessions = {rid: session for session in sessions for rid in session["request_ids"]}
+        filter_cols = st.columns([2, 1, 1])
+        query = filter_cols[0].text_input("기록 검색", placeholder="질문 또는 대화 이름")
+        state_filter = filter_cols[1].selectbox("상태", ["전체", "성공", "실패", "보관됨"])
+        model_values = sorted({history.model_scope(r)[0] for r in records})
+        model_filter = filter_cols[2].selectbox("생성 모델", ["전체", *model_values])
+        normalized_query = normalize_question(query).casefold()
+        filtered = []
+        for item in records:
+            session = request_sessions.get(item["request_id"], {})
+            is_archived = bool(session.get("archived"))
+            if state_filter == "성공" and not item.get("body"):
+                continue
+            if state_filter == "실패" and item.get("body"):
+                continue
+            if state_filter == "보관됨" and not is_archived:
+                continue
+            if model_filter != "전체" and history.model_scope(item)[0] != model_filter:
+                continue
+            haystack = f"{item.get('question', '')} {session.get('title', '')}".casefold()
+            if normalized_query and normalized_query not in haystack:
+                continue
+            filtered.append(item)
+        if not filtered:
+            st.info("검색·필터 조건에 맞는 개별 기록이 없습니다.")
+            return
+        records = filtered
+        by_id = {r["request_id"]: r for r in records}
+        ids = list(reversed(list(by_id)))
+        rid = st.selectbox("저장된 질문", ids, format_func=lambda k: (
+            ("보관 · " if request_sessions.get(k, {}).get("archived") else "")
+            + f"{request_sessions.get(k, {}).get('title', '세션 미확인')} · {by_id[k]['question'][:60]}"))
+        record = by_id[rid]
+        scope = history.model_scope(record)
+        condition = session_store.condition_summary([record])
+        st.caption(f"생성 모델: {scope[0]} · 임베딩 모델: {scope[1]} · 파이프라인 버전: {condition['pipeline_version']}")
+        st.caption("개별 실행의 보조 지표입니다. 여기서는 선택한 한 건만 집계하며 공식 보고서와 합산하지 않습니다.")
+        question_ui.render_metrics(record, estimated_cost, [record], review_override=reviews.get(rid, {}), ai_override=judgments.get(rid, {}))
+        st.markdown("**질문**")
+        st.write(record["question"])
+        if record.get("body"):
+            st.markdown(record["body"]["answer"])
+            question_ui.render_sources(ROOT, record, DOC_NAME, DOC_ID)
+        else:
+            st.error(record.get("error", "처리 실패"))
+        if judgments.get(rid):
+            with st.expander("AI 보조 채점 상세"):
+                question_ui.render_judgment_details(judgments[rid])
+        if reviews.get(rid):
+            with st.expander("직접 채점 기록"):
+                st.write(reviews[rid])
+        st.download_button("개별 기록 JSON 저장", json.dumps({"result": record, "review": reviews.get(rid), "ai_judgment": judgments.get(rid)}, ensure_ascii=False, indent=2), file_name=f"{rid}.json", mime="application/json")
+        return
+    if kind == "여러 문항 기록":
+        runs = history.load_batches(ROOT)
+        if not runs:
+            st.info("저장된 일괄 실행 기록이 없습니다.")
+            return
+        left, right = st.columns([2, 1])
+        batch_query = normalize_question(left.text_input("일괄 기록 검색", placeholder="실행 ID 또는 질문 내용")).casefold()
+        batch_state = right.selectbox("실행 상태", ["전체", "완료", "중단"])
+        runs = [run for run in runs if
+                (not batch_query or batch_query in (run["batch_id"] + " " + json.dumps(run.get("rows", []), ensure_ascii=False)).casefold())
+                and (batch_state == "전체" or (batch_state == "완료") == bool(run.get("complete")))]
+        if not runs:
+            st.info("검색·필터 조건에 맞는 일괄 기록이 없습니다.")
+            return
+        by_id = {r["batch_id"]: r for r in runs}
+        rid = st.selectbox("일괄 실행 선택", list(by_id), format_func=lambda k: f"{by_id[k].get('started_at', '')} · {len(by_id[k]['rows'])}건")
+        run = by_id[rid]
+        st.caption("일괄 실행 보조 평가 · " + ("완료" if run.get("complete") else "중단된 실행"))
+        summarize(run["rows"])
+        st.dataframe(run["rows"], hide_index=True, width="stretch")
+        render_dashboard(group_from_rows(run["rows"]), {}, "저장된 일괄 실행 성능")
+        st.download_button("일괄 기록 JSON 저장", json.dumps(run, ensure_ascii=False, indent=2), file_name=f"{rid}.json", mime="application/json")
+        return
     files = load_metric_files()
-    sample_mode = st.toggle("화면 설계 예시 보기 (가상 수치)", value=not files,
+    sample_mode = st.toggle("화면 설계 예시 보기 (가상 수치)", value=False,
                             help="실제 측정이 아니라 화면 배치를 보여 주는 예시입니다.")
+    trend = None
     if sample_mode:
         group, prev, title = SAMPLE, SAMPLE_PREV, "Brother RAG 성능 분석"
         st.caption("화면 설계 예시 · 아래 수치는 가상 평가 데이터입니다.")
@@ -456,13 +612,52 @@ def performance_screen() -> None:
         if not files:
             st.info("reports/ 폴더에 *.metrics.json 이 없습니다. python scripts/score_run.py runs/<run_id> 로 만들어 주세요.")
             return
-        names = list(files)
+        metadata = {name: load_run_metadata(name) for name in files}
+        filters = st.columns([2, 1, 1])
+        report_query = normalize_question(filters[0].text_input("평가 기록 검색", placeholder="실행 ID 검색")).casefold()
+        dataset_values = sorted({meta.get("questions_path") or "미확인" for meta in metadata.values()})
+        dataset_filter = filters[1].selectbox("문항 유형", ["전체", *dataset_values])
+        model_values = sorted({((meta.get("pipeline_config") or {}).get("generation") or {}).get("model") or "미확인"
+                               for meta in metadata.values()})
+        model_filter = filters[2].selectbox("평가 모델", ["전체", *model_values])
+        dates = {name: stamp.date().isoformat() if (stamp := report_time(meta)) else "미확인"
+                 for name, meta in metadata.items()}
+        versions = {name: report_version(meta) for name, meta in metadata.items()}
+        date_col, version_col = st.columns(2)
+        date_filter = date_col.selectbox("실행 날짜 (KST)", ["전체", *sorted(set(dates.values()), reverse=True)])
+        version_filter = version_col.selectbox("버전", ["전체", *sorted(set(versions.values()))],
+                                              format_func=lambda version: version[:12])
+        names = [name for name in files if (not report_query or report_query in name.casefold())
+                 and (dataset_filter == "전체" or (metadata[name].get("questions_path") or "미확인") == dataset_filter)
+                 and (model_filter == "전체" or (((metadata[name].get("pipeline_config") or {}).get("generation") or {}).get("model") or "미확인") == model_filter)
+                 and (date_filter == "전체" or dates[name] == date_filter)
+                 and (version_filter == "전체" or versions[name] == version_filter)]
+        if not names:
+            st.info("검색·필터 조건에 맞는 평가 보고서가 없습니다.")
+            return
         left, right = st.columns(2)
         picked = left.selectbox("평가 결과", names, help="reports/ 의 *.metrics.json (최근 파일 먼저)")
-        previous = right.selectbox("비교할 이전 평가", ["선택 안 함", *[n for n in names if n != picked]])
-        group, prev = files[picked], (files[previous] if previous != "선택 안 함" else {})
+        comparison_names = [name for name in names if name != picked
+                            and comparison_compatibility(metadata[picked], metadata[name])[0]]
+        previous = right.selectbox("비교할 이전 평가", ["선택 안 함", *comparison_names])
+        group, prev = files[picked], {}
+        st.caption(f"저장된 실행 ID: {picked} · 선택한 평가 묶음의 과거 기록")
+        picked_meta = metadata[picked]
+        st.caption(f"실행 시각: {picked_meta.get('started_at', '미기록')} · 설정 해시: {picked_meta.get('config_hash', '미기록')} · "
+                   f"버전: {versions[picked][:12]} · 문항: {picked_meta.get('questions_path', '미확인')}")
+        if not comparison_names:
+            st.caption("현재 필터에서 평가 조건이 일치하는 비교 기록이 없습니다.")
+        if previous != "선택 안 함":
+            prev = files[previous]
+            st.caption("비교 기준 · 질문 해시, 문항 순서와 기록된 평가 규칙 일치")
+            st.dataframe([{"평가 기록": name, "문항 수": data.get("n_questions"),
+                           "답변 정확도": _pct(data.get("answer_accuracy")), "근거 정확도": _pct(data.get("evidence_accuracy"))}
+                          for name, data in ((picked, group), (previous, files[previous]))], hide_index=True)
         title = "Brother RAG 성능 분석"
+        trend = report_trend(files, metadata, names, picked)
     render_dashboard(group, prev, title, sample_mode)
+    if trend is not None:
+        render_report_trend(trend)
 
 
 def group_from_rows(rows: list[dict]) -> dict:
@@ -476,19 +671,26 @@ def group_from_rows(rows: list[dict]) -> dict:
     times = sorted(r["응답(초)"] for r in ok if r["응답(초)"] is not None)
     tokens = [(r["입력 토큰"] or 0) + (r["출력 토큰"] or 0) for r in ok]
     group: dict = {
-        "n_questions": len(rows), "n_attempted": len(rows), "errors": len(rows) - len(ok), "timeouts": 0,
+        "n_questions": len(rows), "n_attempted": len(rows),
+        "errors": sum(1 for r in rows if str(r["상태"]).startswith("오류") and r.get("오류 유형") != "timeout"),
+        "timeouts": sum(1 for r in rows if r.get("오류 유형") == "timeout"),
+        "metric_basis": "api_citations",
         "answer_accuracy": None, "answer_accuracy_pending": len(answered), "evidence_accuracy": None,
         "unjust_refusals": sum(1 for r in ok if r["자동 확인"] == "부당 거부"),
         "answered_without_citation_rate": (sum(1 for r in answered if not r["인용"]) / len(answered)) if answered else None,
     }
     if pages:
-        group["hit_at_5"] = sum(1 for p in pages if p == "일치") / len(pages)
-        group["hit_at_5_denominator"] = len(pages)
+        group["citation_page_hit_rate"] = sum(1 for p in pages if p == "일치") / len(pages)
+        group["citation_page_denominator"] = len(pages)
     if normal + leaked:
-        group["abstention_accuracy"] = normal / (normal + leaked)
+        group["no_evidence_refusal_rate"] = normal / (normal + leaked)
         group["no_evidence_answer_rate"] = leaked / (normal + leaked)
+    known = [r for r in rows if r.get("자동 확인") in {"답함", "부당 거부", "정상 거부", "근거 없음인데 답함"}]
+    if known:
+        group["abstention_accuracy"] = sum(r["자동 확인"] in {"답함", "정상 거부"} for r in known) / len(known)
+        group["abstention_accuracy_denominator"] = len(known)
     if times:
-        group["latency"] = {"p95_ms": times[min(len(times) - 1, int(len(times) * 0.95))] * 1000}
+        group["latency"] = {"p95_ms": percentile([t * 1000 for t in times], 95)}
     if tokens:
         group["usage"] = {"avg_total_tokens": sum(tokens) / len(tokens)}
     return group
@@ -503,66 +705,62 @@ def render_dashboard(group: dict, prev: dict, title: str, sample_mode: bool = Fa
     usage = group.get("usage") or {}
     avg = usage.get("avg_total_tokens")
     top[2].markdown(f"**문항당 토큰**  \n{f'{avg:,.0f}' if avg else '측정 안 됨'}")
-    st.divider()
     st.markdown("#### 핵심 성능 지표")
     accuracy = group.get("answer_accuracy")
     graded_only = group.get("answer_accuracy_graded_only")
-    row1 = st.columns(3)
-    with row1[0]:
-        stat_card("정답 정확도", accuracy if accuracy is not None else None, prev=prev.get("answer_accuracy"),
-                  text=None if accuracy is not None else "채점 대기",
-                  note=None if accuracy is not None else (f"지금까지 채점한 문항만 {_pct(graded_only)}" if graded_only is not None else None))
-    with row1[1]:
-        evidence = group.get("evidence_accuracy")
-        stat_card("근거 정확도", evidence, prev=prev.get("evidence_accuracy"), color="#5fa85f",
-                  text=None if evidence is not None else "채점 대기")
-    with row1[2]:
-        hit = group.get("hit_at_5")
-        denominator = group.get("hit_at_5_denominator")
-        stat_card("Hit@5", hit, prev=prev.get("hit_at_5"), color="#5fa85f",
-                  note=f"정답 쪽이 있는 {denominator}문항 기준" if denominator else None)
-    row2 = st.columns(3)
-    with row2[0]:
-        stat_card("Recall@5", group.get("recall_at_5"), prev=prev.get("recall_at_5"), color="#c8842c",
-                  note=None if group.get("recall_at_5") is not None else "현재 평가 도구가 계산하지 않음")
-    with row2[1]:
-        stat_card("Precision@5", group.get("precision_at_5"), prev=prev.get("precision_at_5"), color="#c8842c",
-                  note=None if group.get("precision_at_5") is not None else "현재 평가 도구가 계산하지 않음")
-    with row2[2]:
-        stat_card("MRR", group.get("mrr"), prev=prev.get("mrr"),
-                  note=None if group.get("mrr") is not None else "현재 평가 도구가 계산하지 않음")
-    row3 = st.columns(3)
-    with row3[0]:
-        stat_card("답변 거부 평가", group.get("abstention_accuracy"), prev=prev.get("abstention_accuracy"),
-                  note=None if group.get("abstention_accuracy") is not None else "근거 없는 문항이 없음")
-    with row3[1]:
-        rate = group.get("no_evidence_answer_rate")
-        stat_card("근거 없는데 답한 비율", rate, prev=prev.get("no_evidence_answer_rate"), color="#e57373",
-                  lower_is_better=True, note=None if rate is not None else "측정 안 됨")
-    with row3[2]:
-        p95 = (group.get("latency") or {}).get("p95_ms")
-        stat_card("P95 응답 시간", None, text="측정 안 됨" if p95 is None else f"{p95 / 1000:.1f}초")
-    st.divider()
+    evidence = group.get("evidence_accuracy")
+    citation_basis = group.get("metric_basis") == "api_citations"
+    hit_key = "citation_page_hit_rate" if citation_basis else "hit_at_5"
+    denominator = group.get("citation_page_denominator" if citation_basis else "hit_at_5_denominator")
+    p95 = (group.get("latency") or {}).get("p95_ms")
+    question_ui.metric_grid([
+        stat_card("답변 정확도", accuracy, prev=prev.get("answer_accuracy"),
+                  text="채점 대기" if accuracy is None else None,
+                  note=f"채점한 문항만 {_pct(graded_only)}" if accuracy is None and graded_only is not None else None),
+        stat_card("근거 정확도", evidence, prev=prev.get("evidence_accuracy"), tone="green",
+                  text="채점 대기" if evidence is None else None),
+        stat_card("인용 페이지 적중률" if citation_basis else "Hit@5", group.get(hit_key), prev=prev.get(hit_key),
+                  note=f"정답 쪽이 있는 {denominator}문항 기준" if denominator else None),
+        stat_card("답변 거부 평가", group.get("abstention_accuracy"), prev=prev.get("abstention_accuracy")),
+        stat_card("근거 없는데 답한 비율", group.get("no_evidence_answer_rate"),
+                  prev=prev.get("no_evidence_answer_rate"), tone="amber", lower_is_better=True),
+        stat_card("P95 응답 시간", None, text="측정 안 됨" if p95 is None else f"{p95 / 1000:.2f}초"),
+    ])
+    with st.expander("상세 검색 지표"):
+        question_ui.metric_grid([stat_card(label, group.get(key), prev=prev.get(key)) for label, key in
+                                 (("Recall@5", "recall_at_5"), ("Precision@5", "precision_at_5"), ("MRR", "mrr"))])
     st.markdown("#### 종합 성능 진단")
     icons = {"ok": "✅", "warn": "⚠️", "info": "ℹ️"}
     for level, headline, detail in diagnose(group):
         st.markdown(f"{icons[level]} **{headline}**  \n{detail}")
     if not sample_mode:
-        st.caption("측정값은 reports/ 의 *.metrics.json 을 그대로 읽습니다. 값이 없는 지표는 비워 두고 추측하지 않습니다.")
+        st.caption("선택한 기록의 측정값만 표시합니다. 값이 없는 지표는 비워 두고 추측하지 않습니다.")
 
 
 # ---------------------------------------------------------------- 본문
 
-st.set_page_config(page_title="Brother RAG Agent — 만팀", layout="wide")
-st.title("Brother 프린터·복합기 기술지원 RAG Agent")
-connected = health()
-st.caption(f"공식 API 응답을 그대로 표시합니다 · 서버 {API_URL} · "
-           + ("연결됨" if connected else "연결 안 됨 — API 서버를 먼저 켜 주세요"))
+def main() -> None:
+    st.set_page_config(page_title="Brother RAG Analytics", page_icon="📄", layout="wide")
+    st.markdown("<style>" + (ROOT / "app/screen_style.css").read_text(encoding="utf-8") + "</style>", unsafe_allow_html=True)
+    connected = health()
+    with st.sidebar:
+        st.markdown('<div class="screen-brand">Brother <span>RAG Analytics</span></div>', unsafe_allow_html=True)
+        menu = st.radio("화면", ["질문·답변", "여러 문항 실행", "과거 평가 기록"], label_visibility="collapsed")
+    if menu == "질문·답변":
+        single_screen(connected)
+    elif menu == "여러 문항 실행":
+        st.title("여러 문항 실행")
+        batch_screen(connected)
+    else:
+        st.title("과거 평가 기록")
+        st.info("저장된 평가 묶음의 기록입니다. 방금 질문한 답변의 점수가 아니며, 현재 코드의 성능을 보장하지 않습니다.")
+        performance_screen()
+    with st.sidebar.expander("서버 연결 안내"):
+        st.caption("질문 서버 연결됨" if connected else "질문 서버 연결 안 됨")
+        st.caption(f"질문 API: {API_URL}")
+        st.code(".\\.venv\\Scripts\\python.exe -m uvicorn app.team_agent_api:app --host 127.0.0.1 --port 8002", language="powershell")
+        st.button("연결 다시 확인")
 
-tab_single, tab_batch, tab_perf = st.tabs(["질문 하나", "여러 문항 한꺼번에", "성능 분석"])
-with tab_single:
-    single_screen(connected)
-with tab_batch:
-    batch_screen(connected)
-with tab_perf:
-    performance_screen()
+
+if __name__ == "__main__":
+    main()

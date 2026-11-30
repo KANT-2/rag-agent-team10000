@@ -1,0 +1,11 @@
+# 로컬 화면 전용. 공식 답변/평가 API 설정과 독립적이다.
+judge:
+  default_enabled: false       # 화면에서 켜고 질문을 전송한 경우에만 추가 호출
+  model: gpt-6-luna
+  timeout_s: 35
+  max_output_tokens: 1000
+  max_source_pages: 8
+  max_page_chars: 8000
+  max_total_chars: 28000
+  reasoning_effort: none
+  # SDK 재시도 없음. 질문 한 건당 채점 호출 최대 1회.
