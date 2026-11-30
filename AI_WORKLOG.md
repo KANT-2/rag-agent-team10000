@@ -3114,3 +3114,20 @@ Codex가 `C:\dev\rag-teamwork`에 접근하지 못해서, Codex가 읽을 수 �
 - 검증(실측): 전체 단위 테스트 731개 OK(앞 커밋 726개). 변이 3개(예외 글을 다시 넣음 → 7건 실패, 우리 오류의 글을 모두 믿음 → 1건 실패, 종류를 보지 않고 꼴만 봄 → 1건 실패) 모두 잡혔다. 실제 API: 미실행.
 - 미해결: 오류의 원인 사슬(`raise … from exc`)에는 원래 예외가 남는다. 지금 코드에는 그 사슬을 글로 찍는 곳이 없다(`src/brag`, `scripts` 에서 `traceback`·`exc_info`·`logger.exception` 을 찾아 0건, 실측).
 - 다음: 안중섭이 2차 제출 전에 머지하기로 정했다(18:00 KST 카드). 머지 뒤 PC 공식 서버를 새 커밋으로 다시 켠다.
+
+### 2026-11-30 12:48 KST — Claude (요청: 조영우) · FINAL 공식 제출 (제출 번호 94, 커밋 `8ab1535`)
+
+- 왜: 12:36 KST까지 제출이 안 된 상태에서 조영우가 "지금 git 기준으로 로컬 최신화해서 우리가 제출"하기로 정했다. 원래 계획(안중섭 서버 PC, 커밋 `f73e87e`)과 다르다. #75가 09:38 승인 뒤 main에 머지되어 있었으므로 제출 커밋은 #75를 포함한다. PR #76은 넣지 않았다(제출 뒤 결정).
+- 한 일(조영우 PC):
+  - `git checkout main` + `git pull --ff-only` → `8ab15352c80b287d2b5262448a5eba9ef595eb1f`(Merge PR #75), 작업 트리 깨끗(미추적 보고서 2개만).
+  - 브로슈어 조각 SHA-256 `6544DE73…C667`(체크리스트 값과 같음), `companion_chunks.jsonl` 있음, `BRAG_OFFICIAL_RETRIEVAL`·`BRAG_OFFICIAL_GENERATION` 비어 있음, `.env`에 키 있음(값은 보지 않음).
+  - 질의 임베딩 캐시는 지우지 않고 `indexes/query_embeddings.sqlite3.bak_1130`으로 이름만 바꿔 빈 캐시로 시작.
+  - 서버: `uvicorn app.team_agent_api:app --host 0.0.0.0 --port 8001`, 시작 12:44:37 KST, 덮어쓰기 경고 없음. 외부 주소: Cloudflare 빠른 터널(trycloudflare).
+  - 포털: Agent 설정 Endpoint를 `http://10.2.160.111:8003`(이전 등록값)에서 터널 주소로 변경, 인증 없음 → 연결 확인 → 사전 테스트 → 공식 제출.
+- 검증(실측):
+  - 단위 테스트 `python -B -m unittest discover -s tests`: 789개 OK.
+  - 로컬·터널 `/health`: `{"status":"ok"}`.
+  - 포털 사전 테스트 12:47 KST 전 항목 PASS(/health 109ms, invoke HTTP 200, 계약 v2, gpt-6-luna·text-embedding-3-small, 4,047ms).
+  - 포털 제출 화면: 오늘 0/1회, 제출 Commit `8ab15352c80b`, 접수 중 → **"공식 제출이 접수되었습니다. (제출 번호 94)"**, 시각 2026-11-30 12:48:30 KST, 상태 "대기 중", 1회 차감.
+- 미해결: 평가 결과(점수)는 이 기록 시점에 미확정. 결과가 나올 때까지 조영우 PC의 서버(8001)와 터널을 끄거나 재우면 안 된다. 서버 `logs/`에는 FINAL 요청이 남으므로 커밋하지 않는다.
+- 다음: 결과가 나오면 점수(Answer/Evidence/Hit@5 등 집계 지표만)를 이 기록 아래와 `docs/final_presentation.md`에 추가. 실패하면 제출 번호 94와 시각으로 포털 Q&A에 문의. #76은 결과 확인 뒤 머지 여부 결정.
