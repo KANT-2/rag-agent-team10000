@@ -69,6 +69,20 @@ def _merge_in_document_order(existing: list[str], added: list[str], pos: dict) -
     return result
 
 
+def add_context_chunks(context: dict, by_id: dict, index: PageIndex, chunks) -> dict:
+    """쪽 묶음에 없는 청크(chunks: 그 쪽 또는 다음 쪽의 청크)를 문서 위치 순서 자리에 넣는다(2026-11-27,
+    retrieval.context_message_row_slot). 글은 기본 표시로 다시 만들고(같은 쪽 조각 + 다음 쪽 이어짐), 넣은 청크는
+    전달·인용 ID 에 함께 넣는다. 넣을 것이 없거나 쪽 묶음이 아닌 근거(청크 그대로·표 사실)는 그대로 돌려준다."""
+    have = context.get("context_chunk_ids") or []
+    added = [c["chunk_id"] for c in chunks if c["chunk_id"] not in have]
+    if not have or not added:
+        return context
+    updated = {**context, "context_chunk_ids": _merge_in_document_order(have, added, index.pos),
+               "citation_chunk_ids": list(dict.fromkeys(
+                   [*(context.get("citation_chunk_ids") or [context["chunk_id"]]), *added]))}
+    return render_page_context(updated, by_id, DEFAULT_RENDER, index)
+
+
 def supplement_same_page_procedure(
     contexts: list[dict], by_id: dict, index: PageIndex, model: str,
     limit_chars: int, render: RenderOptions,
