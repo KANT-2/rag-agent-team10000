@@ -543,9 +543,16 @@ def continued_row(c: dict, index: "PageIndex") -> dict | None:
     return previous if gap or dangling else None
 
 
-def _continues_next_page(c: dict, index: "PageIndex") -> bool:
+def continuing_row(c: dict, index: "PageIndex") -> dict | None:
+    """c(표 행)가 다음 쪽으로 이어지면 그 이어지는 행(다음 쪽에서 그 절의 첫 조각이고 continued_row 가 c 인 행), 아니면 None."""
     following = _first_of_group(c, index, 1)
-    return following is not None and (continued_row(following, index) or {}).get("chunk_id") == c["chunk_id"]
+    if following is not None and (continued_row(following, index) or {}).get("chunk_id") == c["chunk_id"]:
+        return following
+    return None
+
+
+def _continues_next_page(c: dict, index: "PageIndex") -> bool:
+    return continuing_row(c, index) is not None
 
 
 def table_row_line(c: dict, index: "PageIndex", render: RenderOptions, numbers=None) -> str:
